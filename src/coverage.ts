@@ -23,16 +23,22 @@ const log = logging.createLogger('ctest-coverage');
  *
  * If a coverage information file cannot be opened, a warning is logged and the file is skipped.
  */
-export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoFiles: string[], coverageData: WeakMap<vscode.FileCoverage, vscode.FileCoverageDetail[]>) {
+export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoFiles: string[], coverageData: WeakMap<vscode.FileCoverage, vscode.FileCoverageDetail[]>, strict = false) {
     for (const coverageInfoFile of coverageInfoFiles) {
         let contents: Uint8Array;
         try {
             contents = await vscode.workspace.fs.readFile(vscode.Uri.file(coverageInfoFile));
         } catch (e) {
+            if (strict) {
+                throw new Error(localize('test.coverageInfoFileUnreadable', 'Could not open coverage info file: {0}: {1}', coverageInfoFile, String(e)));
+            }
             log.warning(localize('test.openCoverageInfoFile', 'Could not open coverage info file: {0}. Skipping...', coverageInfoFile));
             return;
         }
         const sections = await lcovParser({ from: contents });
+        if (strict && (!Array.isArray(sections) || sections.length === 0)) {
+            throw new Error(localize('test.coverageInfoFileInvalid', 'Coverage info file contains no valid coverage data: {0}', coverageInfoFile));
+        }
         for (const section of sections) {
             const coverage = new vscode.FileCoverage(vscode.Uri.file(platformNormalizePath(section.path.trim())),
                 new vscode.TestCoverageCount(

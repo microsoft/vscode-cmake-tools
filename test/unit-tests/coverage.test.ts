@@ -2,6 +2,8 @@ import { handleCoverageInfoFiles } from "@cmt/coverage";
 import * as vscode from "vscode";
 import { expect, getTestResourceFilePath } from "@test/util";
 import * as path from "path";
+import * as os from "os";
+import * as fs from "fs";
 
 suite('Coverage Handling', () => {
 
@@ -37,5 +39,24 @@ suite('Coverage Handling', () => {
 
         expect(coverageDetail![1].executed).to.eq(1);
         expect((coverageDetail![1].location as vscode.Position).line).to.eq(3);
+    });
+
+    test('runner coverage reports missing or empty LCOV output', async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
+        const emptyFile = path.join(directory, 'empty.info');
+        fs.writeFileSync(emptyFile, '');
+        try {
+            for (const file of [path.join(directory, 'missing.info'), emptyFile]) {
+                let error: unknown;
+                try {
+                    await handleCoverageInfoFiles({} as vscode.TestRun, [file], new WeakMap(), true);
+                } catch (e) {
+                    error = e;
+                }
+                expect(error, file).to.be.instanceOf(Error);
+            }
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
     });
 });

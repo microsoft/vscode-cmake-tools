@@ -367,15 +367,16 @@ export { CMakeValue, cmakeify } from '@cmt/cmakeValue';
  * and CMake won't forward signals to its children. This function lists the children of the
  * CMake process and sends signals to them as well.
  * @param child The child process to terminate.
+ * @param force Force termination instead of requesting an interrupt.
  * @returns A promise that resolves to true when the process and its descendants have been terminated.
  */
-export async function termProc(child: child_process.ChildProcess) {
+export async function termProc(child: child_process.ChildProcess, force = false) {
     // Stopping the process isn't as easy as it may seem. cmake --build will
     // spawn child processes, and CMake won't forward signals to its
     // children. As a workaround, we list the children of the cmake process
     // and also send signals to them.
     if (child.pid) {
-        await _killTree(child.pid);
+        await _killTree(child.pid, force);
     }
     return true;
 }
@@ -384,7 +385,7 @@ export async function termProc(child: child_process.ChildProcess) {
  * Recursively kills a process and its child processes.
  * @param pid The process ID to kill.
  */
-async function _killTree(pid: number) {
+async function _killTree(pid: number, force = false) {
     if (process.platform !== 'win32') {
         let children: number[] = [];
         const stdout = (await execute('pgrep', ['-P', pid.toString()], null, { silent: true }).result).stdout.trim();
@@ -393,11 +394,11 @@ async function _killTree(pid: number) {
         }
         for (const other of children) {
             if (other) {
-                await _killTree(other);
+                await _killTree(other, force);
             }
         }
         try {
-            process.kill(pid, 'SIGINT');
+            process.kill(pid, force ? 'SIGKILL' : 'SIGINT');
         } catch (e: any) {
             if (e.code === 'ESRCH') {
                 // Do nothing. We're okay.
@@ -409,7 +410,14 @@ async function _killTree(pid: number) {
         // Because reasons, Node's proc.kill doesn't work on killing child
         // processes transitively. We have to do a sad and manually kill the
         // task using taskkill.
-        child_process.exec(`taskkill /pid ${pid.toString()} /T /F`);
+        if (force) {
+            const result = await execute('taskkill', ['/pid', pid.toString(), '/T', '/F'], null, { silent: true }).result;
+            if (result.retc !== 0) {
+                throw new Error(localize('terminate.process.tree.failed', 'Failed to terminate process tree {0}: {1}', pid, result.stderr));
+            }
+        } else {
+            child_process.exec(`taskkill /pid ${pid.toString()} /T /F`);
+        }
     }
 }
 
