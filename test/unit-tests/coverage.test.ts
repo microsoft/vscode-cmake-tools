@@ -59,4 +59,37 @@ suite('Coverage Handling', () => {
             fs.rmSync(directory, { recursive: true, force: true });
         }
     });
+
+    test('runner coverage rejects malformed records before publishing any file', async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
+        const invalid = path.join(directory, 'invalid.info');
+        const published: vscode.FileCoverage[] = [];
+        const run = { name: '', addCoverage: (coverage: vscode.FileCoverage) => {
+            published.push(coverage);
+        } } as vscode.TestRun;
+        try {
+            for (const contents of [
+                'SF:/tmp/test.cpp\nDA:1,not-a-number\nend_of_record\n',
+                'SF:/tmp/test.cpp\nDA:1,1\n',
+                'SF:\nDA:1,1\nend_of_record\n',
+                'SF:/tmp/test.cpp\nBRDA:1,0,0,invalid\nend_of_record\n',
+                'SF:/tmp/test.cpp\nend_of_record\n',
+                'SF:/tmp/test.cpp\nDA:1,1\nLF:1\nLH:2\nend_of_record\n',
+                'SF:/tmp/test.cpp\nDA:1,1\nLF:1\nLH:0\nend_of_record\n',
+                'SF:/tmp/test.cpp\nDA:1,999999999999999999999999\nLF:1\nLH:1\nend_of_record\n'
+            ]) {
+                fs.writeFileSync(invalid, contents);
+                let error: unknown;
+                try {
+                    await handleCoverageInfoFiles(run, [getTestResourceFilePath('lcov.info'), invalid], new WeakMap(), true);
+                } catch (e) {
+                    error = e;
+                }
+                expect(error, contents).to.be.instanceOf(Error);
+                expect(published).to.be.empty;
+            }
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true });
+        }
+    });
 });

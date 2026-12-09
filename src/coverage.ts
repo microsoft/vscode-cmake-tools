@@ -10,6 +10,71 @@ const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 
 const log = logging.createLogger('ctest-coverage');
 
+function validRunnerLcov(contents: Uint8Array): boolean {
+    let inRecord = false;
+    let records = 0;
+    for (const rawLine of Buffer.from(contents).toString('utf8').split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('#') || line.startsWith('TN:')) {
+            continue;
+        }
+        if (line.startsWith('SF:')) {
+            if (inRecord || !line.slice(3).trim()) {
+                return false;
+            }
+            inRecord = true;
+            continue;
+        }
+        if (line === 'end_of_record') {
+            if (!inRecord) {
+                return false;
+            }
+            inRecord = false;
+            records++;
+            continue;
+        }
+        if (!inRecord) {
+            return false;
+        }
+        if (/^(FNF|FNH|BRF|BRH|LF|LH):\d+$/.test(line)
+            || /^DA:[1-9]\d*,\d+(?:,[^,\s]+)?$/.test(line)
+            || /^BRDA:[1-9]\d*,e?\d+,.+,(?:\d+|-)$/.test(line)
+            || /^FN:[1-9]\d*,.+$/.test(line)
+            || /^FNDA:\d+,.+$/.test(line)
+            || /^FNL:\d+,[1-9]\d*(?:,[1-9]\d*)?$/.test(line)
+            || /^FNA:\d+,\d+,.+$/.test(line)
+            || /^VER:.+$/.test(line)) {
+            continue;
+        }
+        return false;
+    }
+    return records > 0 && !inRecord;
+}
+
+interface LcovCounts {
+    hit: number;
+    instrumented: number;
+    details: { line: number; hit: number }[];
+}
+
+interface LcovSection {
+    path: string;
+    lines: LcovCounts;
+    branches: LcovCounts & { details: { line: number; hit: number; branch: string }[] };
+    functions: LcovCounts & { details: { line: number; hit: number; name: string }[] };
+}
+
+function validParsedRunnerLcov(sections: LcovSection[]): boolean {
+    const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+    return sections.length > 0 && sections.some(section =>
+        section.lines.instrumented > 0 || section.branches.instrumented > 0 || section.functions.instrumented > 0)
+        && sections.every(section => !!section.path.trim() && [section.lines, section.branches, section.functions].every(counts =>
+            validCount(counts.hit) && validCount(counts.instrumented) && counts.hit <= counts.instrumented
+            && counts.details.length === counts.instrumented
+            && counts.details.filter(detail => detail.hit > 0).length === counts.hit
+            && counts.details.every(detail => Number.isSafeInteger(detail.line) && detail.line > 0 && validCount(detail.hit))));
+}
+
 /**
  * Processes coverage information files and updates the provided test run with coverage data.
  *
@@ -24,6 +89,7 @@ const log = logging.createLogger('ctest-coverage');
  * If a coverage information file cannot be opened, a warning is logged and the file is skipped.
  */
 export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoFiles: string[], coverageData: WeakMap<vscode.FileCoverage, vscode.FileCoverageDetail[]>, strict = false) {
+    const pendingCoverage: vscode.FileCoverage[] = [];
     for (const coverageInfoFile of coverageInfoFiles) {
         let contents: Uint8Array;
         try {
@@ -35,8 +101,11 @@ export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoF
             log.warning(localize('test.openCoverageInfoFile', 'Could not open coverage info file: {0}. Skipping...', coverageInfoFile));
             return;
         }
-        const sections = await lcovParser({ from: contents });
-        if (strict && (!Array.isArray(sections) || sections.length === 0)) {
+        if (strict && !validRunnerLcov(contents)) {
+            throw new Error(localize('test.coverageInfoFileMalformed', 'Coverage info file contains invalid coverage data: {0}', coverageInfoFile));
+        }
+        const sections: LcovSection[] = await lcovParser({ from: contents });
+        if (strict && (!Array.isArray(sections) || !validParsedRunnerLcov(sections))) {
             throw new Error(localize('test.coverageInfoFileInvalid', 'Coverage info file contains no valid coverage data: {0}', coverageInfoFile));
         }
         for (const section of sections) {
@@ -79,7 +148,14 @@ export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoF
                     lineBranches.get(line.line) ?? []));
             }
             coverageData.set(coverage, [...statements, ...declarations]);
-            run.addCoverage(coverage);
+            if (strict) {
+                pendingCoverage.push(coverage);
+            } else {
+                run.addCoverage(coverage);
+            }
         }
+    }
+    for (const coverage of pendingCoverage) {
+        run.addCoverage(coverage);
     }
 }

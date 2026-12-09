@@ -18,7 +18,7 @@ import { ProjectController } from '@cmt/projectController';
 import { extensionManager } from '@cmt/extension';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { handleCoverageInfoFiles } from '@cmt/coverage';
-import { executeCoverageRunner } from '@cmt/coverageRunner';
+import { CoverageRunnerError, CoverageRunnerResult, executeCoverageRunner } from '@cmt/coverageRunner';
 import { CommandResult } from 'vscode-cmake-tools';
 import { FailurePattern, FailurePatternsConfig } from '@cmt/config';
 
@@ -974,7 +974,7 @@ export class CTestDriver implements vscode.Disposable {
         }
     };
 
-    private async runCTestHelper(tests: vscode.TestItem[], run: vscode.TestRun, cancellation: vscode.CancellationToken, driver?: CMakeDriver, ctestPath?: string, ctestArgs?: string[], customizedTask: boolean = false, consumer?: proc.CommandConsumer, testsToRun?: string[], entryPoint: RunCTestHelperEntryPoint = RunCTestHelperEntryPoint.RunTests, coverageErrors?: string[]): Promise<CommandResult> {
+    private async runCTestHelper(tests: vscode.TestItem[], run: vscode.TestRun, cancellation: vscode.CancellationToken, driver?: CMakeDriver, ctestPath?: string, ctestArgs?: string[], customizedTask: boolean = false, consumer?: proc.CommandConsumer, testsToRun?: string[], entryPoint: RunCTestHelperEntryPoint = RunCTestHelperEntryPoint.RunTests, coverageErrors?: Map<string, string[]>): Promise<CommandResult> {
         let returnCode: number = 0;
         const driverMap = new Map<string, { driver: CMakeDriver; ctestPath: string; ctestArgs: string[]; tests: vscode.TestItem[] }>();
 
@@ -1098,7 +1098,8 @@ export class CTestDriver implements vscode.Disposable {
                     returnCode = -1;
                 }
 
-                if (cancellation.isCancellationRequested && coverageErrors && uniqueDriver.config.coverageRunner) {
+                if (cancellation.isCancellationRequested && coverageErrors
+                    && uniqueDriver.config.coverageRunner !== null && uniqueDriver.config.coverageRunner !== undefined) {
                     for (const test of targetTests ?? driver.tests) {
                         run.skipped(test);
                     }
@@ -1147,54 +1148,87 @@ export class CTestDriver implements vscode.Disposable {
 
     private async runCTestForCoverage(driver: CMakeDriver, ctestPath: string, ctestArgs: string[], testNames: string[],
         cancellation: vscode.CancellationToken, customizedTask: boolean, consumer?: proc.CommandConsumer,
-        coverageErrors?: string[]): Promise<{ results?: CTestResults; failed: boolean; error?: string }> {
-        if (!coverageErrors || !driver.config.coverageRunner) {
+        coverageErrors?: Map<string, string[]>): Promise<{ results?: CTestResults; failed: boolean; error?: string }> {
+        if (!coverageErrors || driver.config.coverageRunner === null || driver.config.coverageRunner === undefined) {
             return { results: await this.runCTestImpl(driver, ctestPath, ctestArgs, cancellation, customizedTask, consumer), failed: false };
         }
 
         const runner = driver.config.coverageRunner;
+        const errors = coverageErrors.get(driver.sourceDir) ?? [];
+        coverageErrors.set(driver.sourceDir, errors);
         try {
             const previousPath = await this.currentCTestResultsPath(driver);
             const previousStat = previousPath ? await fs.tryStat(previousPath) : null;
-            const outcome = await executeCoverageRunner(driver, runner, ctestPath, ctestArgs, testNames,
-                cancellation, consumer ?? new CTestOutputLogger());
+            let outcome: CoverageRunnerResult | undefined;
+            let runnerFailed = false;
+            try {
+                outcome = await executeCoverageRunner(driver, runner, ctestPath, ctestArgs, testNames,
+                    cancellation, consumer ?? new CTestOutputLogger());
+            } catch (error) {
+                if (cancellation.isCancellationRequested) {
+                    throw error;
+                }
+                if (!(error instanceof CoverageRunnerError)) {
+                    throw error;
+                }
+                if (!error.outcome) {
+                    const message = localize('coverage.runner.failed', 'Coverage runner failed: {0}', String(error));
+                    errors.push(message);
+                    const resultsPath = await this.currentCTestResultsPath(driver);
+                    const currentStat = resultsPath ? await fs.tryStat(resultsPath) : null;
+                    if (resultsPath && currentStat && (resultsPath !== previousPath || !previousStat
+                        || currentStat.mtimeMs !== previousStat.mtimeMs || currentStat.ctimeMs !== previousStat.ctimeMs
+                        || currentStat.size !== previousStat.size)) {
+                        try {
+                            const xml = await parseXmlString<MessyResults>((await fs.readFile(resultsPath)).toString());
+                            if (xml.Site?.Testing?.[0]?.EndTestTime?.[0] && xml.Site.Testing[0].EndDateTime?.[0]) {
+                                return { results: cleanupResultsXml(xml), failed: true, error: message };
+                            }
+                        } catch (readError) {
+                            log.warning(localize('coverage.ctest.results.recovery.failed', 'Could not recover CTest results after the coverage runner failed: {0}', String(readError)));
+                        }
+                    }
+                    return { failed: true, error: message };
+                }
+                runnerFailed = true;
+                errors.push(localize('coverage.runner.failed', 'Coverage runner failed: {0}', String(error)));
+                outcome = error.outcome;
+            }
             if (!outcome) {
                 return { failed: true };
             }
-            if (outcome.collectorExitCode !== 0) {
-                coverageErrors.push(localize('coverage.collector.failed', 'Coverage collector failed with exit code {0}.', outcome.collectorExitCode));
+            if (outcome.collectorExitCode !== null && outcome.collectorExitCode !== 0) {
+                errors.push(localize('coverage.collector.failed', 'Coverage collector failed with exit code {0}.', outcome.collectorExitCode));
             }
             if (outcome.ctestExitCode === null) {
                 const error = localize('coverage.ctest.not.started', 'The coverage runner could not complete CTest.');
-                coverageErrors.push(error);
+                errors.push(error);
                 return { failed: true, error };
             }
             log.info(localize('ctest.finished.with.code', 'CTest finished with return code {0}', outcome.ctestExitCode));
             const resultsPath = await this.currentCTestResultsPath(driver);
             const currentStat = resultsPath ? await fs.tryStat(resultsPath) : null;
-            if (!resultsPath || !currentStat || (resultsPath === previousPath && previousStat
-                && currentStat.mtimeMs === previousStat.mtimeMs && currentStat.ctimeMs === previousStat.ctimeMs
-                && currentStat.size === previousStat.size)) {
-                const error = localize('coverage.ctest.results.missing', 'CTest did not produce fresh test results during the coverage run.');
-                coverageErrors.push(error);
+            if (!resultsPath || !currentStat) {
+                const error = localize('coverage.ctest.results.absent', 'CTest did not produce test results during the coverage run.');
+                errors.push(error);
                 return { failed: true, error };
             }
             const results = await readTestResultsFile(resultsPath);
             if (!results) {
                 const error = localize('coverage.ctest.results.invalid', 'CTest produced invalid test results during the coverage run.');
-                coverageErrors.push(error);
+                errors.push(error);
                 return { failed: true, error };
             }
             if (outcome.ctestExitCode !== 0 && !results.site.testing.test.some(test => test.status !== 'passed' && !isDisabledTest(test))) {
-                coverageErrors.push(localize('coverage.ctest.failed', 'CTest failed with exit code {0}, without reporting a failing test.', outcome.ctestExitCode));
+                errors.push(localize('coverage.ctest.failed', 'CTest failed with exit code {0}, without reporting a failing test.', outcome.ctestExitCode));
             }
-            return { results, failed: outcome.ctestExitCode !== 0 || outcome.collectorExitCode !== 0 };
+            return { results, failed: runnerFailed || outcome.ctestExitCode !== 0 || outcome.collectorExitCode !== 0 };
         } catch (error) {
             if (cancellation.isCancellationRequested) {
                 return { failed: true };
             }
             const message = localize('coverage.runner.failed', 'Coverage runner failed: {0}', String(error));
-            coverageErrors.push(message);
+            errors.push(message);
             return { failed: true, error: message };
         }
     }
@@ -1804,27 +1838,30 @@ export class CTestDriver implements vscode.Disposable {
         return true;
     }
 
-    private async handleCoverageOnProjects(run: vscode.TestRun, projectCoverageConfigs: ProjectCoverageConfig[]) {
+    private async handleCoverageOnProjects(run: vscode.TestRun, projectCoverageConfigs: ProjectCoverageConfig[]): Promise<boolean> {
         // Currently only LCOV coverage info files are supported
+        let failed = false;
         for (const projectCoverageConfig of projectCoverageConfigs) {
             if (projectCoverageConfig.coverageInfoFiles.length === 0) {
                 log.warning(localize('test.noCoverageInfoFiles', 'No coverage info files for CMake project {0}. No coverage data will be analyzed for this project.', projectCoverageConfig.project.sourceDir));
                 continue;
             }
-            const expandedCoverageInfoFiles = await Promise.all(projectCoverageConfig.coverageInfoFiles.map(async (coverageInfoFile: string) => expandString(coverageInfoFile, projectCoverageConfig.driver.expansionOptions)));
             try {
-                await handleCoverageInfoFiles(run, expandedCoverageInfoFiles, this.coverageData, !!projectCoverageConfig.driver.config.coverageRunner);
+                const expandedCoverageInfoFiles = await Promise.all(projectCoverageConfig.coverageInfoFiles.map(async (coverageInfoFile: string) => expandString(coverageInfoFile, projectCoverageConfig.driver.expansionOptions)));
+                const runner = projectCoverageConfig.driver.config.coverageRunner;
+                await handleCoverageInfoFiles(run, expandedCoverageInfoFiles, this.coverageData, runner !== null && runner !== undefined);
             } catch (error) {
-                if (!projectCoverageConfig.driver.config.coverageRunner) {
+                if (projectCoverageConfig.driver.config.coverageRunner === null || projectCoverageConfig.driver.config.coverageRunner === undefined) {
                     throw error;
                 }
                 const message = localize('coverage.output.failed', 'Could not process coverage output: {0}', String(error));
                 log.error(message);
                 run.appendOutput(util.normalizeCRLF(message) + '\r\n');
                 void vscode.window.showErrorMessage(message);
-                throw new Error(message);
+                failed = true;
             }
         }
+        return failed;
     }
 
     private async coverageCTestHelper(tests: vscode.TestItem[], run: vscode.TestRun, cancellation: vscode.CancellationToken): Promise<number> {
@@ -1857,19 +1894,20 @@ export class CTestDriver implements vscode.Disposable {
                 }
             }
         }
-        const coverageErrors: string[] = [];
+        const coverageErrors = new Map<string, string[]>();
         const runResult = await this.runCTestHelper(tests, run, cancellation, undefined, undefined, undefined, false, undefined, undefined, RunCTestHelperEntryPoint.TestExplorer, coverageErrors);
-        if (cancellation.isCancellationRequested && projectCoverageConfigs.some(config => !!config.driver.config.coverageRunner)) {
+        if (cancellation.isCancellationRequested && projectCoverageConfigs.some(config => config.driver.config.coverageRunner !== null && config.driver.config.coverageRunner !== undefined)) {
             return -1;
         }
-        if (coverageErrors.length > 0) {
-            const message = coverageErrors.join('\n');
+        const messages = [...coverageErrors.values()].flat();
+        if (messages.length > 0) {
+            const message = messages.join('\n');
             log.error(message);
             run.appendOutput(util.normalizeCRLF(message) + '\r\n');
             void vscode.window.showErrorMessage(message);
-            return -1;
         }
-        for (const projectCoverageConfig of projectCoverageConfigs) {
+        const successfulProjects = projectCoverageConfigs.filter(config => !(coverageErrors.get(config.driver.sourceDir)?.length));
+        for (const projectCoverageConfig of successfulProjects) {
             if (projectCoverageConfig.postRunCoverageTarget) {
                 log.info(localize('test.buildingPostRunCoverageTarget', 'Building the postRunCoverageTarget \'{0}\' for project {1} after the tests have run with coverage.', projectCoverageConfig.postRunCoverageTarget, projectCoverageConfig.project.sourceDir));
                 const rc = await projectCoverageConfig.project.build([projectCoverageConfig.postRunCoverageTarget]);
@@ -1880,8 +1918,8 @@ export class CTestDriver implements vscode.Disposable {
             }
         }
 
-        await this.handleCoverageOnProjects(run, projectCoverageConfigs);
-        return runResult.exitCode;
+        const outputFailed = await this.handleCoverageOnProjects(run, successfulProjects);
+        return messages.length > 0 || outputFailed ? -1 : runResult.exitCode;
     }
 
     private async runTestHandler(request: vscode.TestRunRequest, cancellation: vscode.CancellationToken, isCoverageRun = false) {
