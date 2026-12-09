@@ -378,7 +378,7 @@ suite('CTest test', () => {
                 args[10].set(directory, ['collector failed']);
                 return { exitCode: -1 };
             });
-            const coverage = sandbox.stub(controller as any, 'handleCoverageOnProjects').resolves(false);
+            const coverage = sandbox.stub(controller as any, 'handleCoverageOnProjects').resolves(true);
             sandbox.stub(vscode.window, 'showErrorMessage').resolves(undefined);
             const result = await (controller as any).coverageCTestHelper([{ folder: directory }, { folder: otherDir }],
                 { appendOutput: () => {} }, cancellation.token);
@@ -401,9 +401,38 @@ suite('CTest test', () => {
                 published.push(coverage);
             } };
             const controller = new CTestDriver({} as any);
-            const failed = await (controller as any).handleCoverageOnProjects(run, configs);
-            expect(failed).to.equal(true);
+            const succeeded = await (controller as any).handleCoverageOnProjects(run, configs);
+            expect(succeeded).to.equal(false);
             expect(published).to.have.length(1);
+        });
+
+        test('reports success when runner coverage output is valid', async () => {
+            const driver = makeDriver(() => undefined);
+            const configs = [{ project: { sourceDir: directory }, driver, coverageInfoFiles: [getTestResourceFilePath('lcov.info')] }];
+            const published: vscode.FileCoverage[] = [];
+            const run = { addCoverage: (coverage: vscode.FileCoverage) => {
+                published.push(coverage);
+            } };
+            const controller = new CTestDriver({} as any);
+            const succeeded = await (controller as any).handleCoverageOnProjects(run, configs);
+            expect(succeeded).to.equal(true);
+            expect(published).to.have.length(1);
+        });
+
+        test('propagates coverage processing success and failure', async () => {
+            const driver = { ...makeDriver(() => undefined), config: {
+                coverageRunner: { command: 'runner' }, preRunCoverageTarget: null,
+                postRunCoverageTarget: null, coverageInfoFiles: []
+            } };
+            const project = { sourceDir: directory, getCMakeDriverInstance: async () => driver };
+            const controller = new CTestDriver({} as any, { getProjectForFolder: async () => project } as any);
+            sandbox.stub(controller as any, 'getTestRootFolder').returns(directory);
+            sandbox.stub(controller as any, 'runCTestHelper').resolves({ exitCode: 0 });
+            const coverage = sandbox.stub(controller as any, 'handleCoverageOnProjects');
+            coverage.resolves(true);
+            expect(await (controller as any).coverageCTestHelper([{}], {}, cancellation.token)).to.equal(0);
+            coverage.resolves(false);
+            expect(await (controller as any).coverageCTestHelper([{}], {}, cancellation.token)).to.equal(-1);
         });
 
         test('collector failures are surfaced and do not run the post-coverage target', async () => {

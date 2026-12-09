@@ -1840,7 +1840,7 @@ export class CTestDriver implements vscode.Disposable {
 
     private async handleCoverageOnProjects(run: vscode.TestRun, projectCoverageConfigs: ProjectCoverageConfig[]): Promise<boolean> {
         // Currently only LCOV coverage info files are supported
-        let failed = false;
+        let succeeded = true;
         for (const projectCoverageConfig of projectCoverageConfigs) {
             if (projectCoverageConfig.coverageInfoFiles.length === 0) {
                 log.warning(localize('test.noCoverageInfoFiles', 'No coverage info files for CMake project {0}. No coverage data will be analyzed for this project.', projectCoverageConfig.project.sourceDir));
@@ -1858,10 +1858,10 @@ export class CTestDriver implements vscode.Disposable {
                 log.error(message);
                 run.appendOutput(util.normalizeCRLF(message) + '\r\n');
                 void vscode.window.showErrorMessage(message);
-                failed = true;
+                succeeded = false;
             }
         }
-        return failed;
+        return succeeded;
     }
 
     private async coverageCTestHelper(tests: vscode.TestItem[], run: vscode.TestRun, cancellation: vscode.CancellationToken): Promise<number> {
@@ -1918,8 +1918,8 @@ export class CTestDriver implements vscode.Disposable {
             }
         }
 
-        const outputFailed = await this.handleCoverageOnProjects(run, successfulProjects);
-        return messages.length > 0 || outputFailed ? -1 : runResult.exitCode;
+        const outputSucceeded = await this.handleCoverageOnProjects(run, successfulProjects);
+        return messages.length > 0 || !outputSucceeded ? -1 : runResult.exitCode;
     }
 
     private async runTestHandler(request: vscode.TestRunRequest, cancellation: vscode.CancellationToken, isCoverageRun = false) {
