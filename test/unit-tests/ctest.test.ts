@@ -435,6 +435,28 @@ suite('CTest test', () => {
             expect(await (controller as any).coverageCTestHelper([{}], {}, cancellation.token)).to.equal(-1);
         });
 
+        test('skips post-coverage processing when a runner is cancelled', async () => {
+            const driver = { ...makeDriver(() => undefined), config: {
+                coverageRunner: { command: 'runner' }, preRunCoverageTarget: null,
+                postRunCoverageTarget: 'post', coverageInfoFiles: []
+            } };
+            const build = sandbox.stub().resolves({ exitCode: 0 });
+            const project = { sourceDir: directory, getCMakeDriverInstance: async () => driver, build };
+            const controller = new CTestDriver({} as any, { getProjectForFolder: async () => project } as any);
+            sandbox.stub(controller as any, 'getTestRootFolder').returns(directory);
+            const runCTest = sandbox.stub(controller as any, 'runCTestHelper').callsFake(async () => {
+                cancellation.cancel();
+                return { exitCode: 0 };
+            });
+            const coverage = sandbox.stub(controller as any, 'handleCoverageOnProjects').resolves(true);
+
+            const result = await (controller as any).coverageCTestHelper([{}], {}, cancellation.token);
+            expect(runCTest.calledOnce).to.equal(true);
+            expect(result).to.equal(-1);
+            expect(build.called).to.equal(false);
+            expect(coverage.called).to.equal(false);
+        });
+
         test('collector failures are surfaced and do not run the post-coverage target', async () => {
             const driver = { ...makeDriver(() => undefined), config: {
                 coverageRunner: { command: 'runner' }, preRunCoverageTarget: null,
