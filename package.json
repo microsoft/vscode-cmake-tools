@@ -4476,6 +4476,11 @@
       }
     ]
   },
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
   "_moduleAliases": {
     "@cmt": "out/src/",
     "@test": "out/test/"
