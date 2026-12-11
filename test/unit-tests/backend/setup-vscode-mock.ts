@@ -74,6 +74,7 @@ const originalLoad = (Module as any)._load;
                 }
                 dispose() {}
             },
+            Task: class {},
             TreeItem: class {},
             TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
             ThemeIcon: class {
