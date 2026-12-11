@@ -4575,7 +4575,7 @@
     "iconv-lite": "^0.6.2",
     "js-yaml": "^4.3.2",
     "json5": "^2.2.2",
-    "minimatch": "^11.0.1",
+    "minimatch": "^11.0.10",
     "minimist": "^1.2.6",
     "open": "^7.4.1",
     "p-limit": "^3.1.0",
