@@ -5,7 +5,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
-import { TestMessage } from "vscode";
+import { Range, TestMessage, Uri } from "vscode";
 
 suite('CTest test', () => {
     test('CTest discovery uses the selected test preset environment', async () => {
@@ -575,5 +575,144 @@ suite('CTest test', () => {
                 sourceFileLine: undefined
             }
         ]);
+    });
+
+    suite('fillDriverMap resolves driver info once per project', () => {
+        const sandbox = sinon.createSandbox();
+
+        // Minimal fake vscode.TestItems: a project root node and leaf tests under it.
+        const makeRoot = (id: string) => ({ id, parent: undefined, uri: undefined, range: undefined, children: { size: 1 } });
+        const makeLeaf = (id: string, root: ReturnType<typeof makeRoot>) => ({
+            id,
+            parent: root,
+            uri: Uri.file(`${root.id}/test.cpp`),
+            range: new Range(0, 0, 0, 0),
+            children: { size: 0 }
+        });
+        const makeLeaves = (root: ReturnType<typeof makeRoot>, count: number) =>
+            Array.from({ length: count }, (_, i) => makeLeaf(`${root.id}_test_${i}`, root));
+
+        // A fake CMake project whose driver is identified by its source directory.
+        const makeProject = (sourceDir: string) => {
+            const driver = { sourceDir, cmakePathFromPreset: undefined };
+            return { driver, getCMakeDriverInstance: sandbox.stub().resolves(driver) };
+        };
+
+        let projects: Map<string, ReturnType<typeof makeProject>>;
+        let getProjectForFolder: sinon.SinonStub;
+        let getCTestPath: sinon.SinonStub;
+        let getCTestArgs: sinon.SinonStub;
+        let errored: string[];
+        let run: any;
+        let ctestDriver: CTestDriver;
+
+        const fillDriverMap = async (tests: any[], driver?: any, ctestPath?: string, ctestArgs?: string[]) => {
+            const driverMap = new Map<string, { driver: any; ctestPath: string; ctestArgs: string[]; tests: any[] }>();
+            await (ctestDriver as any).fillDriverMap(tests, run, undefined, driverMap, driver, ctestPath, ctestArgs);
+            return driverMap;
+        };
+
+        setup(() => {
+            projects = new Map();
+            getProjectForFolder = sandbox.stub().callsFake(async (folder: string) => projects.get(folder));
+            getCTestPath = sandbox.stub().resolves('/usr/bin/ctest');
+            errored = [];
+            run = { appendOutput: () => {}, errored: (t: any) => errored.push(t.id) };
+            ctestDriver = new CTestDriver({ getCTestPath } as any, { getProjectForFolder } as any);
+            getCTestArgs = sandbox.stub(ctestDriver as any, 'getCTestArgs').resolves(['-T', 'test']);
+        });
+
+        teardown(() => sandbox.restore());
+
+        test('looks up the driver, ctest path, and ctest args once for many tests in one project', async () => {
+            const project = makeProject('/project1');
+            projects.set('/project1', project);
+            const tests = makeLeaves(makeRoot('/project1'), 50);
+
+            const driverMap = await fillDriverMap(tests);
+
+            expect(getProjectForFolder.callCount).to.eq(1);
+            expect(project.getCMakeDriverInstance.callCount).to.eq(1);
+            expect(getCTestPath.callCount).to.eq(1);
+            expect(getCTestArgs.callCount).to.eq(1);
+            expect([...driverMap.keys()]).to.deep.eq(['/project1']);
+            expect(driverMap.get('/project1')!.tests).to.deep.eq(tests);
+            expect(errored).to.be.empty;
+        });
+
+        test('looks up the driver once per project when tests from two projects are interleaved', async () => {
+            const project1 = makeProject('/project1');
+            const project2 = makeProject('/project2');
+            projects.set('/project1', project1);
+            projects.set('/project2', project2);
+            const tests1 = makeLeaves(makeRoot('/project1'), 10);
+            const tests2 = makeLeaves(makeRoot('/project2'), 10);
+            const interleaved = tests1.flatMap((t, i) => [t, tests2[i]]);
+
+            const driverMap = await fillDriverMap(interleaved);
+
+            expect(getProjectForFolder.getCalls().map(c => c.args[0])).to.deep.eq(['/project1', '/project2']);
+            expect(project1.getCMakeDriverInstance.callCount).to.eq(1);
+            expect(project2.getCMakeDriverInstance.callCount).to.eq(1);
+            expect(getCTestPath.callCount).to.eq(2);
+            expect(getCTestArgs.callCount).to.eq(2);
+            expect(driverMap.get('/project1')!.tests).to.deep.eq(tests1);
+            expect(driverMap.get('/project2')!.tests).to.deep.eq(tests2);
+            expect(errored).to.be.empty;
+        });
+
+        test('marks every test of a project whose lookup fails as errored, looking it up only once', async () => {
+            // No project registered for '/missing', so getProjectDriver throws "No project found".
+            const tests = makeLeaves(makeRoot('/missing'), 5);
+
+            const driverMap = await fillDriverMap(tests);
+
+            expect(getProjectForFolder.callCount).to.eq(1);
+            expect(getCTestPath.callCount).to.eq(0);
+            expect(getCTestArgs.callCount).to.eq(0);
+            expect(errored).to.deep.eq(tests.map(t => t.id));
+            expect(driverMap.size).to.eq(0);
+        });
+
+        test('a failed lookup for one project does not affect another project', async () => {
+            const project1 = makeProject('/project1');
+            projects.set('/project1', project1);
+            const good = makeLeaves(makeRoot('/project1'), 3);
+            const bad = makeLeaves(makeRoot('/missing'), 3);
+
+            const driverMap = await fillDriverMap([...bad, ...good]);
+
+            expect(getProjectForFolder.callCount).to.eq(2);
+            expect(errored).to.deep.eq(bad.map(t => t.id));
+            expect([...driverMap.keys()]).to.deep.eq(['/project1']);
+            expect(driverMap.get('/project1')!.tests).to.deep.eq(good);
+        });
+
+        test('marks every test as errored once when the ctest path cannot be resolved', async () => {
+            projects.set('/project1', makeProject('/project1'));
+            getCTestPath.resolves(null);
+            const tests = makeLeaves(makeRoot('/project1'), 4);
+
+            const driverMap = await fillDriverMap(tests);
+
+            expect(getProjectForFolder.callCount).to.eq(1);
+            expect(getCTestPath.callCount).to.eq(1);
+            expect(getCTestArgs.callCount).to.eq(0);
+            expect(errored).to.deep.eq(tests.map(t => t.id));
+            expect(driverMap.size).to.eq(0);
+        });
+
+        test('skips all lookups when the caller provides the driver, ctest path, and ctest args', async () => {
+            const project = makeProject('/project1');
+            const tests = makeLeaves(makeRoot('/project1'), 5);
+
+            const driverMap = await fillDriverMap(tests, project.driver, '/opt/ctest', ['--provided']);
+
+            expect(getProjectForFolder.callCount).to.eq(0);
+            expect(getCTestPath.callCount).to.eq(0);
+            expect(getCTestArgs.callCount).to.eq(0);
+            expect(driverMap.get('/project1')).to.deep.include({ ctestPath: '/opt/ctest', ctestArgs: ['--provided'] });
+            expect(driverMap.get('/project1')!.tests).to.deep.eq(tests);
+        });
     });
 });
