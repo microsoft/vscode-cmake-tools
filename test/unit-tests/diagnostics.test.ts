@@ -282,6 +282,61 @@ suite('Diagnostics', () => {
         expect(diag.message).to.eq(`unused parameter ‘v’ [-Wunused-parameter]`);
         expect(diag.severity).to.eq('warning');
     });
+    test('Parsing gfortran warning with a note', async () => {
+        // gfortran -fno-diagnostics-show-caret capitalizes "Warning" and "Error", but not "note"
+        build_consumer.config.updatePartial({ enabledOutputParsers: [ 'gcc' ] });
+        const lines = [
+            '/some/path/file.f03:123:45: Warning: \'j\' may be used uninitialized [-Wmaybe-uninitialized]',
+            '/some/path/file.f03:123:44: note: \'j\' was declared here'
+        ];
+        feedLines(build_consumer, [], lines);
+        expect(build_consumer.compilers.gcc.diagnostics).to.have.length(1);
+        const diag = build_consumer.compilers.gcc.diagnostics[0];
+        expect(diag.file).to.eq('/some/path/file.f03');
+        expect(diag.location.start.line).to.eq(122);
+        expect(diag.location.start.character).to.eq(44);
+        expect(diag.message).to.eq('\'j\' may be used uninitialized [-Wmaybe-uninitialized]');
+        expect(diag.severity).to.eq('warning');
+        expect(diag.related).to.have.length(1);
+        expect(diag.related[0].message).to.eq('\'j\' was declared here');
+
+        const resolved = await build_consumer.resolveDiagnostics('dummyPath');
+        expect(resolved.length).to.eq(1);
+        expect(resolved[0].diag.severity).to.eq(vscode.DiagnosticSeverity.Warning);
+        expect(resolved[0].diag.relatedInformation).to.have.length(1);
+    });
+    test('Parsing gfortran error', async () => {
+        build_consumer.config.updatePartial({ enabledOutputParsers: [ 'gcc' ] });
+        const lines = ['/some/path/file.f03:2:6: Error: Invalid character in name at (1)'];
+        feedLines(build_consumer, [], lines);
+        expect(build_consumer.compilers.gcc.diagnostics).to.have.length(1);
+        const diag = build_consumer.compilers.gcc.diagnostics[0];
+        expect(diag.file).to.eq('/some/path/file.f03');
+        expect(diag.location.start.line).to.eq(1);
+        expect(diag.location.start.character).to.eq(5);
+        expect(diag.message).to.eq('Invalid character in name at (1)');
+        expect(diag.severity).to.eq('error');
+
+        const resolved = await build_consumer.resolveDiagnostics('dummyPath');
+        expect(resolved.length).to.eq(1);
+        expect(resolved[0].diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
+    });
+    test('Parsing gfortran fatal error', async () => {
+        build_consumer.config.updatePartial({ enabledOutputParsers: [ 'gcc' ] });
+        const lines = ['/some/path/file.f03:2:7: Fatal Error: Cannot open module file \'nosuchmod.mod\' for reading at (1): No such file or directory'];
+        feedLines(build_consumer, [], lines);
+        expect(build_consumer.compilers.gcc.diagnostics).to.have.length(1);
+        const diag = build_consumer.compilers.gcc.diagnostics[0];
+        expect(diag.file).to.eq('/some/path/file.f03');
+        expect(diag.location.start.line).to.eq(1);
+        expect(diag.location.start.character).to.eq(6);
+        expect(diag.message).to.eq('Cannot open module file \'nosuchmod.mod\' for reading at (1): No such file or directory');
+        expect(diag.severity).to.eq('error');
+
+        const resolved = await build_consumer.resolveDiagnostics('dummyPath');
+        expect(resolved.length).to.eq(1);
+        expect(resolved[0].diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
+    });
     test('Parsing non-diagnostic', async () => {
         const lines = ['/usr/include/c++/10/bits/stl_vector.h:98:47: optimized: basic block part vectorized using 32 byte vectors'];
         feedLines(build_consumer, [], lines);
