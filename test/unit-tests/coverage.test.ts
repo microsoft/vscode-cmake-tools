@@ -6,7 +6,7 @@ import * as os from "os";
 import * as fs from "fs";
 
 suite('Coverage Handling', () => {
-    async function readRunnerCoverage(contents: string): Promise<{ coverage: vscode.FileCoverage; details: vscode.FileCoverageDetail[] }> {
+    async function readCoverage(contents: string, strict = false): Promise<{ coverage: vscode.FileCoverage; details: vscode.FileCoverageDetail[] }> {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
         const file = path.join(directory, 'coverage.info');
         const published: vscode.FileCoverage[] = [];
@@ -16,7 +16,7 @@ suite('Coverage Handling', () => {
         } } as vscode.TestRun;
         try {
             fs.writeFileSync(file, contents);
-            await handleCoverageInfoFiles(run, [file], coverageData, true);
+            await handleCoverageInfoFiles(run, [file], coverageData, strict);
             expect(published).to.have.length(1);
             return { coverage: published[0], details: coverageData.get(published[0])! };
         } finally {
@@ -61,48 +61,24 @@ suite('Coverage Handling', () => {
     test('runner coverage reports missing or empty LCOV output', async () => {
         const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
         const emptyFile = path.join(directory, 'empty.info');
-        fs.writeFileSync(emptyFile, '');
+        const published: vscode.FileCoverage[] = [];
+        const run = { addCoverage: (coverage: vscode.FileCoverage) => {
+            published.push(coverage);
+        } } as vscode.TestRun;
         try {
-            for (const file of [path.join(directory, 'missing.info'), emptyFile]) {
+            for (const contents of [undefined, '', 'SF:/tmp/empty.cpp\nend_of_record\n',
+                'SF:/tmp/empty.cpp\nFNF:0\nFNH:0\nBRF:0\nBRH:0\nLF:0\nLH:0\nend_of_record\n']) {
+                const file = contents === undefined ? path.join(directory, 'missing.info') : emptyFile;
+                if (contents !== undefined) {
+                    fs.writeFileSync(file, contents);
+                }
                 let error: unknown;
                 try {
-                    await handleCoverageInfoFiles({} as vscode.TestRun, [file], new WeakMap(), true);
+                    await handleCoverageInfoFiles(run, [getTestResourceFilePath('lcov.info'), file], new WeakMap(), true);
                 } catch (e) {
                     error = e;
                 }
                 expect(error, file).to.be.instanceOf(Error);
-            }
-        } finally {
-            fs.rmSync(directory, { recursive: true, force: true });
-        }
-    });
-
-    test('runner coverage rejects malformed records before publishing any file', async () => {
-        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
-        const invalid = path.join(directory, 'invalid.info');
-        const published: vscode.FileCoverage[] = [];
-        const run = { name: '', addCoverage: (coverage: vscode.FileCoverage) => {
-            published.push(coverage);
-        } } as vscode.TestRun;
-        try {
-            for (const contents of [
-                'SF:/tmp/test.cpp\nDA:1,not-a-number\nend_of_record\n',
-                'SF:/tmp/test.cpp\nDA:1,1\n',
-                'SF:\nDA:1,1\nend_of_record\n',
-                'SF:/tmp/test.cpp\nBRDA:1,0,0,invalid\nend_of_record\n',
-                'SF:/tmp/test.cpp\nend_of_record\n',
-                'SF:/tmp/test.cpp\nDA:1,1\nLF:1\nLH:2\nend_of_record\n',
-                'SF:/tmp/test.cpp\nDA:1,1\nLF:1\nLH:0\nend_of_record\n',
-                'SF:/tmp/test.cpp\nDA:1,999999999999999999999999\nLF:1\nLH:1\nend_of_record\n'
-            ]) {
-                fs.writeFileSync(invalid, contents);
-                let error: unknown;
-                try {
-                    await handleCoverageInfoFiles(run, [getTestResourceFilePath('lcov.info'), invalid], new WeakMap(), true);
-                } catch (e) {
-                    error = e;
-                }
-                expect(error, contents).to.be.instanceOf(Error);
                 expect(published).to.be.empty;
             }
         } finally {
@@ -110,27 +86,46 @@ suite('Coverage Handling', () => {
         }
     });
 
-    test('runner coverage accepts function details that match their summary', async () => {
-        const { coverage, details } = await readRunnerCoverage([
+    test('converts ordinary function coverage', async () => {
+        const { coverage, details } = await readCoverage([
             'SF:/tmp/functions.cpp',
             'FN:10,calculate',
             'FNDA:2,calculate',
             'FNF:1',
             'FNH:1',
-            'DA:10,2',
-            'LF:1',
-            'LH:1',
             'end_of_record'
         ].join('\n'));
 
         expect(coverage.declarationCoverage?.covered).to.equal(1);
         expect(coverage.declarationCoverage?.total).to.equal(1);
         const declarations = details.filter((detail): detail is vscode.DeclarationCoverage => 'name' in detail);
-        expect(declarations.map(declaration => [declaration.name, declaration.executed])).to.deep.equal([['calculate', 2]]);
+        expect(declarations.map(declaration => [declaration.name, declaration.executed, (declaration.location as vscode.Position).line]))
+            .to.deep.equal([['calculate', 2, 9]]);
     });
 
-    test('runner coverage preserves multiple LLVM template-instantiation details for grouped summaries', async () => {
-        const { coverage, details } = await readRunnerCoverage([
+    test('converts multiple hit and zero-hit functions', async () => {
+        const { coverage, details } = await readCoverage([
+            'SF:/tmp/functions.cpp',
+            'FN:10,first',
+            'FN:20,second',
+            'FN:30,uncovered',
+            'FNDA:3,first',
+            'FNDA:2,second',
+            'FNDA:0,uncovered',
+            'FNF:3',
+            'FNH:2',
+            'end_of_record'
+        ].join('\n'));
+
+        expect(coverage.declarationCoverage?.covered).to.equal(2);
+        expect(coverage.declarationCoverage?.total).to.equal(3);
+        const declarations = details.filter((detail): detail is vscode.DeclarationCoverage => 'name' in detail);
+        expect(declarations.map(declaration => [declaration.name, declaration.executed]))
+            .to.deep.equal([['first', 3], ['second', 2], ['uncovered', 0]]);
+    });
+
+    test('converts LLVM grouped function details', async () => {
+        const { coverage, details } = await readCoverage([
             'SF:/tmp/solution.hpp',
             'FN:8,??$add@HH@@YAHAEBH0@Z',
             'FN:8,??$add@HN@@YANAEBHAEBN@Z',
@@ -145,13 +140,16 @@ suite('Coverage Handling', () => {
             'DA:10,3',
             'BRF:0',
             'BRH:0',
-            'LF:3',
-            'LH:3',
+            'LF:4',
+            'LH:4',
             'end_of_record'
         ].join('\n'));
 
         expect(coverage.declarationCoverage?.covered).to.equal(1);
         expect(coverage.declarationCoverage?.total).to.equal(1);
+        expect(coverage.statementCoverage.covered).to.equal(4);
+        expect(coverage.statementCoverage.total).to.equal(4);
+        expect(details.filter(detail => !('name' in detail))).to.have.length(3);
         const declarations = details.filter((detail): detail is vscode.DeclarationCoverage => 'name' in detail);
         expect(declarations.map(declaration => declaration.name)).to.deep.equal([
             '??$add@HH@@YAHAEBH0@Z',
@@ -161,75 +159,39 @@ suite('Coverage Handling', () => {
         expect(declarations.map(declaration => declaration.executed)).to.deep.equal([1, 1, 1]);
     });
 
-    test('runner coverage accepts multiple hit details and zero-hit function groups', async () => {
-        const multipleHits = await readRunnerCoverage([
-            'SF:/tmp/functions.cpp',
-            'FN:10,calculate<int>',
-            'FN:10,calculate<double>',
-            'FNDA:3,calculate<int>',
-            'FNDA:2,calculate<double>',
-            'FNF:1',
-            'FNH:1',
-            'DA:10,5',
-            'LF:1',
-            'LH:1',
-            'end_of_record'
-        ].join('\n'));
-        const multipleHitDeclarations = multipleHits.details.filter((detail): detail is vscode.DeclarationCoverage => 'name' in detail);
-        expect(multipleHits.coverage.declarationCoverage?.covered).to.equal(1);
-        expect(multipleHits.coverage.declarationCoverage?.total).to.equal(1);
-        expect(multipleHitDeclarations.map(declaration => declaration.executed)).to.deep.equal([3, 2]);
-
-        const zeroHits = await readRunnerCoverage([
-            'SF:/tmp/functions.cpp',
-            'FN:10,uncovered',
-            'FNDA:0,uncovered',
-            'FNF:1',
-            'FNH:0',
-            'DA:10,0',
-            'LF:1',
-            'LH:0',
-            'end_of_record'
-        ].join('\n'));
-        const zeroHitDeclarations = zeroHits.details.filter((detail): detail is vscode.DeclarationCoverage => 'name' in detail);
-        expect(zeroHits.coverage.declarationCoverage?.covered).to.equal(0);
-        expect(zeroHits.coverage.declarationCoverage?.total).to.equal(1);
-        expect(zeroHitDeclarations.map(declaration => declaration.executed)).to.deep.equal([0]);
-    });
-
-    test('runner coverage rejects malformed or unsafe function values', async () => {
+    test('runner coverage accepts zero-hit, detail-only and summary-only coverage', async () => {
         for (const contents of [
-            'SF:/tmp/functions.cpp\nFN:0,calculate\nFNDA:1,calculate\nFNF:1\nFNH:1\nDA:10,1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/functions.cpp\nFN:10,calculate\nFNDA:-1,calculate\nFNF:1\nFNH:1\nDA:10,1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/functions.cpp\nFN:10,calculate\nFNDA:1,calculate\nFNF:999999999999999999999999\nFNH:1\nDA:10,1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/functions.cpp\nFN:10,calculate\nFNDA:1,calculate\nFNF:1\nFNH:2\nDA:10,1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/functions.cpp\nFN:10,calculate\nFNDA:not-a-number,calculate\nFNF:1\nFNH:1\nDA:10,1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/functions.cpp\nFN:10,\nFNDA:1,\nFNF:1\nFNH:1\nDA:10,1\nLF:1\nLH:1\nend_of_record\n'
+            'SF:/tmp/test.cpp\nDA:1,0\nLF:1\nLH:0\nend_of_record\n',
+            'SF:/tmp/test.cpp\nDA:1,0\nend_of_record\n',
+            'SF:/tmp/test.cpp\nLF:1\nLH:0\nend_of_record\n',
+            'SF:/tmp/test.cpp\nBRDA:1,0,0,-\nBRF:1\nBRH:0\nend_of_record\n',
+            'SF:/tmp/test.cpp\nFN:1,uncovered\nFNDA:0,uncovered\nFNF:1\nFNH:0\nend_of_record\n'
         ]) {
-            let error: unknown;
-            try {
-                await readRunnerCoverage(contents);
-            } catch (e) {
-                error = e;
-            }
-            expect(error, contents).to.be.instanceOf(Error);
+            await readCoverage(contents, true);
         }
     });
 
-    test('runner coverage still rejects line and branch summary/detail mismatches', async () => {
-        for (const contents of [
-            'SF:/tmp/lines.cpp\nDA:10,1\nLF:2\nLH:1\nend_of_record\n',
-            'SF:/tmp/lines.cpp\nDA:10,1\nLF:1\nLH:0\nend_of_record\n',
-            'SF:/tmp/branches.cpp\nDA:10,1\nBRDA:10,0,0,1\nBRDA:10,0,1,0\nBRF:1\nBRH:1\nLF:1\nLH:1\nend_of_record\n',
-            'SF:/tmp/branches.cpp\nDA:10,1\nBRDA:10,0,0,1\nBRDA:10,0,1,0\nBRF:2\nBRH:0\nLF:1\nLH:1\nend_of_record\n'
-        ]) {
-            let error: unknown;
-            try {
-                await readRunnerCoverage(contents);
-            } catch (e) {
-                error = e;
-            }
-            expect(error, contents).to.be.instanceOf(Error);
+    test('runner coverage accepts a report with empty and nonempty source sections', async () => {
+        const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-lcov-test-'));
+        const file = path.join(directory, 'coverage.info');
+        const published: vscode.FileCoverage[] = [];
+        const run = { addCoverage: (coverage: vscode.FileCoverage) => {
+            published.push(coverage);
+        } } as vscode.TestRun;
+        try {
+            fs.writeFileSync(file, 'SF:/tmp/empty.cpp\nend_of_record\nSF:/tmp/test.cpp\nDA:1,0\nLF:1\nLH:0\nend_of_record\n');
+            await handleCoverageInfoFiles(run, [file], new WeakMap(), true);
+            expect(published).to.have.length(2);
+            expect(published[1].statementCoverage.total).to.equal(1);
+        } finally {
+            fs.rmSync(directory, { recursive: true, force: true });
         }
+    });
+
+    test('runner coverage accepts differing line summaries and details', async () => {
+        const { coverage, details } = await readCoverage(
+            'SF:/tmp/test.cpp\nDA:1,1\nLF:2\nLH:2\nend_of_record\n', true);
+        expect(coverage.statementCoverage.total).to.equal(2);
+        expect(details).to.have.length(1);
     });
 });

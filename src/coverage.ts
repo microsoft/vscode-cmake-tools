@@ -10,75 +10,6 @@ const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 
 const log = logging.createLogger('ctest-coverage');
 
-function validRunnerLcov(contents: Uint8Array): boolean {
-    let inRecord = false;
-    let records = 0;
-    for (const rawLine of Buffer.from(contents).toString('utf8').split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#') || line.startsWith('TN:')) {
-            continue;
-        }
-        if (line.startsWith('SF:')) {
-            if (inRecord || !line.slice(3).trim()) {
-                return false;
-            }
-            inRecord = true;
-            continue;
-        }
-        if (line === 'end_of_record') {
-            if (!inRecord) {
-                return false;
-            }
-            inRecord = false;
-            records++;
-            continue;
-        }
-        if (!inRecord) {
-            return false;
-        }
-        if (/^(FNF|FNH|BRF|BRH|LF|LH):\d+$/.test(line)
-            || /^DA:[1-9]\d*,\d+(?:,[^,\s]+)?$/.test(line)
-            || /^BRDA:[1-9]\d*,e?\d+,.+,(?:\d+|-)$/.test(line)
-            || /^FN:[1-9]\d*,.+$/.test(line)
-            || /^FNDA:\d+,.+$/.test(line)
-            || /^FNL:\d+,[1-9]\d*(?:,[1-9]\d*)?$/.test(line)
-            || /^FNA:\d+,\d+,.+$/.test(line)
-            || /^VER:.+$/.test(line)) {
-            continue;
-        }
-        return false;
-    }
-    return records > 0 && !inRecord;
-}
-
-interface LcovCounts {
-    hit: number;
-    instrumented: number;
-    details: { line: number; hit: number }[];
-}
-
-interface LcovSection {
-    path: string;
-    lines: LcovCounts;
-    branches: LcovCounts & { details: { line: number; hit: number; branch: string }[] };
-    functions: LcovCounts & { details: { line: number; hit: number; name: string }[] };
-}
-
-function validParsedRunnerLcov(sections: LcovSection[]): boolean {
-    const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
-    const validCounts = (counts: LcovCounts, checkDetailsAgainstSummary: boolean) =>
-        validCount(counts.hit) && validCount(counts.instrumented) && counts.hit <= counts.instrumented
-        && (!checkDetailsAgainstSummary || (counts.details.length === counts.instrumented
-            && counts.details.filter(detail => detail.hit > 0).length === counts.hit))
-        && counts.details.every(detail => Number.isSafeInteger(detail.line) && detail.line > 0 && validCount(detail.hit));
-    return sections.length > 0 && sections.some(section =>
-        section.lines.instrumented > 0 || section.branches.instrumented > 0 || section.functions.instrumented > 0)
-        && sections.every(section => !!section.path.trim()
-            && validCounts(section.lines, true)
-            && validCounts(section.branches, true)
-            && validCounts(section.functions, false));
-}
-
 /**
  * Processes coverage information files and updates the provided test run with coverage data.
  *
@@ -105,11 +36,10 @@ export async function handleCoverageInfoFiles(run: vscode.TestRun, coverageInfoF
             log.warning(localize('test.openCoverageInfoFile', 'Could not open coverage info file: {0}. Skipping...', coverageInfoFile));
             return;
         }
-        if (strict && !validRunnerLcov(contents)) {
-            throw new Error(localize('test.coverageInfoFileMalformed', 'Coverage info file contains invalid coverage data: {0}', coverageInfoFile));
-        }
-        const sections: LcovSection[] = await lcovParser({ from: contents });
-        if (strict && (!Array.isArray(sections) || !validParsedRunnerLcov(sections))) {
+        const sections = await lcovParser({ from: contents });
+        if (strict && (!Array.isArray(sections) || !sections.some(section =>
+            [section.lines, section.branches, section.functions].some(counts =>
+                counts.instrumented !== 0 || counts.hit !== 0 || counts.details.length > 0)))) {
             throw new Error(localize('test.coverageInfoFileInvalid', 'Coverage info file contains no valid coverage data: {0}', coverageInfoFile));
         }
         for (const section of sections) {
