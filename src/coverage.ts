@@ -66,13 +66,17 @@ interface LcovSection {
 
 function validParsedRunnerLcov(sections: LcovSection[]): boolean {
     const validCount = (value: number) => Number.isSafeInteger(value) && value >= 0;
+    const validCounts = (counts: LcovCounts, checkDetailsAgainstSummary: boolean) =>
+        validCount(counts.hit) && validCount(counts.instrumented) && counts.hit <= counts.instrumented
+        && (!checkDetailsAgainstSummary || (counts.details.length === counts.instrumented
+            && counts.details.filter(detail => detail.hit > 0).length === counts.hit))
+        && counts.details.every(detail => Number.isSafeInteger(detail.line) && detail.line > 0 && validCount(detail.hit));
     return sections.length > 0 && sections.some(section =>
         section.lines.instrumented > 0 || section.branches.instrumented > 0 || section.functions.instrumented > 0)
-        && sections.every(section => !!section.path.trim() && [section.lines, section.branches, section.functions].every(counts =>
-            validCount(counts.hit) && validCount(counts.instrumented) && counts.hit <= counts.instrumented
-            && counts.details.length === counts.instrumented
-            && counts.details.filter(detail => detail.hit > 0).length === counts.hit
-            && counts.details.every(detail => Number.isSafeInteger(detail.line) && detail.line > 0 && validCount(detail.hit))));
+        && sections.every(section => !!section.path.trim()
+            && validCounts(section.lines, true)
+            && validCounts(section.branches, true)
+            && validCounts(section.functions, false));
 }
 
 /**
