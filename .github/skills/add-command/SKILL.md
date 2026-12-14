@@ -17,7 +17,7 @@ Recipe for adding a new `cmake.*` command to CMake Tools.
 | `package.json` | Command declaration in `contributes.commands` + optional menu entries |
 | `package.nls.json` | English title string |
 | `src/extension.ts` | Method name in `funs` array + handler method on `ExtensionManager` |
-| `CHANGELOG.md` | Entry under the current version |
+| `CHANGELOG.md` | Entry under the unreleased heading described in the [CHANGELOG guidance](../../copilot-instructions.md#changelog-entries-for-user-visible-changes) |
 
 ---
 
@@ -183,7 +183,7 @@ async myCommand() {
 
 ## Step 5 — Add a CHANGELOG entry
 
-Add an entry under the current version in `CHANGELOG.md`, in the `Features:` section.
+Add an entry under the unreleased heading described in the [CHANGELOG guidance](../../copilot-instructions.md#changelog-entries-for-user-visible-changes) in `CHANGELOG.md`, in the `Features:` section.
 
 ---
 

@@ -42,15 +42,15 @@ The PR body must include:
 
 ### 3. CHANGELOG Entry
 
-Every PR must add an entry to `CHANGELOG.md`.
+Add one entry to `CHANGELOG.md` for a user-visible fix, improvement or feature. Routine dependency or security bumps, CI or pipeline maintenance, localization imports, tests and agent guidance do not need an entry by themselves.
 
 #### Where to insert
 
-Insert the entry under the **most recent (topmost) version heading** in `CHANGELOG.md`. The first version heading looks like `## <version>` (e.g., `## 1.23`). Always add the new entry at the **bottom** of the appropriate section (i.e., after all existing entries in that section).
+Insert the entry under the chosen unreleased version heading in `CHANGELOG.md`. The first version heading looks like `## <version>` (e.g., `## 1.23`). Always add the new entry at the **bottom** of the appropriate section (i.e., after all existing entries in that section).
 
 #### Which section
 
-Place the entry in exactly one of these three sections, creating the section if it does not already exist under the current version:
+Place the entry in exactly one of these three sections, creating the section if it does not already exist under the chosen unreleased version heading:
 
 | Section | Use when… |
 |---|---|
@@ -73,7 +73,7 @@ Where `<Description>` starts with a present-tense verb describing the user-visib
 - The **GitHub issue** it solves: `[#<issue number>](https://github.com/microsoft/vscode-cmake-tools/issues/<issue number>)`
 - Or the **PR** itself: `[#<pr number>](https://github.com/microsoft/vscode-cmake-tools/pull/<pr number>)`
 
-An entry may optionally credit an external contributor at the end: `[@user](https://github.com/user)`.
+Credit outside contributors at the end of the entry: `[@user](https://github.com/user)`.
 
 **Examples:**
 
@@ -91,8 +91,8 @@ Bug Fixes:
 
 #### What NOT to do
 
-- Do **not** add a new version heading — use the existing topmost one.
-- Do **not** place the entry under an older version.
+- For PRs to `main`, use the topmost heading if it is unreleased. If it has shipped or the PR targets a release branch, ask a maintainer which heading to use.
+- Do not add entries to a released section. Check release tags and branch history because heading text can differ from the tag.
 - Do **not** use past tense (write "Fix …", not "Fixed …").
 - Do **not** omit the issue or PR link.
 
@@ -154,7 +154,7 @@ Verify that the PR includes adequate tests for the changes:
 
 Check whether the change requires documentation updates:
 
-- **New or changed settings**: Must be reflected in all three locations — `package.json` (`contributes.configuration`), `src/config.ts` (`ConfigurationReader`), and `docs/cmake-settings.md`.
+- **New or changed settings**: Must be reflected in `package.json` (`contributes.configuration`), `src/config.ts` (`ConfigurationReader`), and `docs/cmake-settings.md` (run `yarn generate-docs` for new settings, verify each has its own row, and edit changed descriptions, defaults or options by hand).
 - **New commands**: Must be documented in `package.json` (`contributes.commands`) and referenced in the relevant docs page under `docs/`.
 - **User-visible behavior changes**: If the change alters how a feature works (not just fixes a bug), check whether `docs/` pages describing that feature need updating.
 - **Extensibility changes**: If `src/api.ts` or public types change, update `EXTENSIBILITY.md`.
@@ -166,7 +166,7 @@ When reviewing or preparing a PR:
 
 1. **Check the title** — rewrite it if it is vague or missing context.
 2. **Check the description** — ensure it explains what, why, and (if needed) how.
-3. **Check `CHANGELOG.md`** — verify an entry exists under the current version in the correct section with the correct format. If missing, add one.
+3. **Check `CHANGELOG.md`**: for a user-visible change, verify one entry exists under an unreleased version heading in the correct section with the correct format. If the topmost heading on main is unreleased, add a missing entry there. If it has shipped or the PR targets a release branch, ask a maintainer which heading to use.
 4. **Check correctness** — review code for logical errors, missing mode/generator handling, cross-platform issues, and error handling gaps.
 5. **Check regression risks** — identify areas where the change could break existing behavior and flag missing test coverage for critical paths.
 6. **Check pattern adherence** — verify the change follows established import, logging, localization, settings access, and architectural conventions.

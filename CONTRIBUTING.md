@@ -33,7 +33,7 @@ Follow the [Typescript Coding guidelines](https://github.com/Microsoft/TypeScrip
 
 ### Changelog
 
-Please update the CHANGELOG.md file as part of your pull request. Follow the style within that file and give yourself credit for the changes you make.
+For a user-visible fix, improvement or feature, add an entry to [CHANGELOG.md](CHANGELOG.md), follow its style and give yourself credit for the changes you make. If the topmost heading has shipped or your PR targets a release branch, ask a maintainer which heading to use.
 
 ### Adding/Updating package.json dependencies
  
