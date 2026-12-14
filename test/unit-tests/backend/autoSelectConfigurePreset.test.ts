@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { type ConfigurePreset, getConfigurePresetToSelectOnInit, getOnlySelectableConfigurePreset } from '@cmt/presets/preset';
+import { ConfigurePreset, getConfigurePresetToSelectOnInit, getOnlySelectableConfigurePreset } from '@cmt/presets/preset';
 
 function configurePreset(name: string, extra: Partial<ConfigurePreset> = {}): ConfigurePreset {
     return { name, ...extra };
