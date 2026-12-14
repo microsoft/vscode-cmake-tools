@@ -7,16 +7,19 @@ on:
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
       # Checks-out your repository under $GITHUB_WORKSPACE, so your job can access it
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js environment
-        uses: actions/setup-node@v2.1.2
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           check-latest: true
@@ -26,21 +29,23 @@ jobs:
         run: echo "sha=$(git rev-parse --short ${GITHUB_SHA})" >> $GITHUB_OUTPUT
 
       - name: Update the package version
-        uses: jacobtomlinson/gha-find-replace@master
+        uses: jacobtomlinson/gha-find-replace@f1069b438f125e5395d84d1c6fd3b559a7880cb5 # 3.0.5
         with:
           find: "\"version\": \"(\\d+\\.\\d+\\.\\d+)\""
           replace: "\"version\": \"$1-${{ steps.get-short-sha.outputs.sha }}\""
           include: "package.json"
           exclude: ".git"
 
+      - name: Install dependencies
+        run: bash ./.github/scripts/yarn-install.sh
+
       - name: Build the VSIX
-        run:  |
-          yarn install
+        run: |
           yarn run compile-production
           yarn run package
 
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cmake-tools.vsix
           path: ./cmake-tools.vsix
