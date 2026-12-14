@@ -193,7 +193,7 @@ export function findProjectByFolder<T extends { folderName: string; folderPath: 
         if (!first) {
             first = project;
         }
-        // A workspace folder at the root normalizes to '', so its length is 0.
+        // A workspace folder at the POSIX root normalizes to '', so its length is 0.
         const workspaceFolder = platformNormalizePath(project.workspaceFolder.uri.fsPath);
         const contains = normalizedFolder === workspaceFolder || normalizedFolder.startsWith(workspaceFolder + path.posix.sep);
         if (contains && workspaceFolder.length > ownerLen) {

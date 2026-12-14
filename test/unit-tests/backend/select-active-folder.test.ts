@@ -74,6 +74,7 @@ suite('findProjectByFolder', () => {
         const innerCopy = projectStub(sourceDir, inner);
 
         expect(findProjectByFolder([outerCopy, innerCopy], sourceDir)).to.equal(innerCopy);
+        expect(findProjectByFolder([innerCopy, outerCopy], sourceDir)).to.equal(innerCopy);
     });
 
     test('does not treat a workspace folder as containing a sibling that starts with its name', () => {
@@ -82,8 +83,10 @@ suite('findProjectByFolder', () => {
         const sourceDir = path.join(app2, 'armgcc');
         const appCopy = projectStub(sourceDir, app);
         const app2Copy = projectStub(sourceDir, app2);
+        const otherCopy = projectStub(sourceDir, path.join(root, 'other'));
 
         expect(findProjectByFolder([appCopy, app2Copy], sourceDir)).to.equal(app2Copy);
+        expect(findProjectByFolder([otherCopy, appCopy], sourceDir)).to.equal(otherCopy);
     });
 
     test('selects the copy of the workspace folder that is the path itself', () => {
