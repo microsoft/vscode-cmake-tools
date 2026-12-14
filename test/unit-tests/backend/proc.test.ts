@@ -22,7 +22,9 @@ suite('Process argument safety', () => {
     });
 
     teardown(() => {
-        fs.rmSync(directory, { recursive: true, force: true });
+        // On Windows, another process (such as an endpoint security agent) can keep a freshly copied executable
+        // open briefly after it exits, so removal retries on EBUSY/EPERM instead of failing the remaining tests.
+        fs.rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     });
 
     async function checkArguments(shell: ExecutionOptions['shell'], values = args): Promise<void> {
