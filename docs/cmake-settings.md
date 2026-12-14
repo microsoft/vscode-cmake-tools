@@ -177,6 +177,7 @@ The following built-in variables are expanded in supported `cmake.*` settings on
 |`${workspaceFolder}` | The full path to the workspace root directory. |
 |`${sourceDirectory}` | The full path to the root CMakeLists.txt. (not substituted for `cmake.sourceDirectory`, `cmake.cmakePath`, `cmake.ctestPath`, or in Kits) |
 |`${workspaceRootFolderName}`| The name of the leaf directory in the workspace directory path.|
+|`${buildDirectory}`| The full path to the active CMake binary/build directory. This follows the currently selected configure preset or configured build directory.|
 |`${buildType}`|The current CMake build type. For example: `Debug`, `Release`, `MinSizeRel`, `RelWithDebInfo`|
 |`${buildKit}`| The current CMake kit full name. For example: `GCC 7.3.0`|
 |`${buildKitVendor}`| The current CMake kit vendor name. Possible values: `GCC`, `MSVC`, `Clang` and so on|
