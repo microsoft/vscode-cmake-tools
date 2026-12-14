@@ -1,5 +1,10 @@
 # What's New?
 
+## 1.26
+
+Bug Fixes:
+- Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
+
 ## 1.25.10
 
 Features:
