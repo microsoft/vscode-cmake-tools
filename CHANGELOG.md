@@ -3,12 +3,14 @@
 ## 1.26
 
 Improvements:
+- Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 
 Bug Fixes:
 - Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
 - Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
 - Remove latency in remote/tunnel setups when using the Test Explorer to run all tests in a test suite. If build before run is set, the extension would sit for a delay proportional to the number of tests after completing a successful build before calling ctest to start executing the tests. [#5180](https://github.com/microsoft/vscode-cmake-tools/issues/5180) [@mzhu48](https://github.com/mzhu48)
+- Fix configure failing when `cmake.generator` or `cmake.preferredGenerators` names a generator with incorrect casing (for example `ninja` instead of `Ninja`). The name is now normalized to the canonical CMake generator name. [#917](https://github.com/microsoft/vscode-cmake-tools/issues/917) [@krishmittal1301](https://github.com/krishmittal1301)
 
 ## 1.25.10
 

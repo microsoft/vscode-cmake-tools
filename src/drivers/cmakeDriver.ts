@@ -900,7 +900,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         // generator to be used via the `cmake.generator` setting.
         if (this.config.generator) {
             this._generator = {
-                name: this.config.generator,
+                name: this.normalizeGeneratorName(this.config.generator),
                 platform: this.config.platform || undefined,
                 toolset: this.config.toolset || undefined
             };
@@ -1130,13 +1130,25 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
 
     /**
+     * CMake generator names are case-sensitive; map a name to the canonical casing
+     * of a known generator (e.g. "ninja" -> "Ninja"). Unknown names are returned unchanged.
+     */
+    normalizeGeneratorName(name: string): string {
+        const lowerName = name.toLowerCase();
+        // Xcode is only usable on macOS, so it is not part of cmakeGenerators; include it here for casing only.
+        return [...this.cmakeGenerators, 'Xcode'].find(g => g.toLowerCase() === lowerName) ?? name;
+    }
+
+    /**
      * Picks the best generator to use on the current system
      */
     async findBestGenerator(preferredGenerators: CMakeGenerator[]): Promise<CMakeGenerator | null> {
         log.debug(localize('trying.to.detect.generator', 'Trying to detect generator supported by system'));
         const platform = process.platform;
 
-        for (const gen of preferredGenerators) {
+        for (const preferredGen of preferredGenerators) {
+            const canonicalName = this.normalizeGeneratorName(preferredGen.name);
+            const gen: CMakeGenerator = canonicalName === preferredGen.name ? preferredGen : { ...preferredGen, name: canonicalName };
             const gen_name = gen.name;
             const generator_present = await (async (): Promise<boolean> => {
                 if (gen_name === 'Ninja' || gen_name === 'Ninja Multi-Config') {
