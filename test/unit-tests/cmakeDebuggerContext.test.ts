@@ -56,4 +56,19 @@ suite('cmake:cmakeDebuggerAvailable context', () => {
 
         expect(debuggerContextCalls().map(c => c.args[2])).to.deep.equal([true, false]);
     });
+
+    test('does not skip a true request while a false update is in flight', async () => {
+        await setCMakeDebuggerAvailableContext(true);
+        executeCommand.resetHistory();
+
+        let releaseFalse!: () => void;
+        executeCommand.onFirstCall().returns(new Promise<void>(resolve => releaseFalse = resolve));
+
+        const pendingFalse = setCMakeDebuggerAvailableContext(false);
+        const pendingTrue = setCMakeDebuggerAvailableContext(true);
+        releaseFalse();
+        await Promise.all([pendingFalse, pendingTrue]);
+
+        expect(debuggerContextCalls().map(c => c.args[2])).to.deep.equal([false, true]);
+    });
 });
