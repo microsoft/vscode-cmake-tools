@@ -82,7 +82,7 @@ suite('Select the only configure preset on initialization', () => {
             onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
             workspaceContext: { value: {
                 config: { useCMakePresets: 'auto', environment: {}, configureEnvironment: {}, allowCommentsInPresetsFile: false, allowUnsupportedPresetsVersions: false, languageServerOnlyMode: !!options.languageServerOnlyMode, onChange: () => ({ dispose: () => {} }) },
-                state: { getConfigurePresetName: () => options.remembered }
+                state: { getConfigurePresetName: () => options.remembered ?? null }
             } },
             setUseCMakePresets: { value: async function (this: any, value: boolean) {
                 this._useCMakePresets = value;
@@ -129,6 +129,10 @@ suite('Select the only configure preset on initialization', () => {
 
     test('Selects the remembered configure preset when asked to select the only one', async () => {
         expect(await switchToPresets(['p1', 'p2'], true, { remembered: 'p2' })).to.deep.equal(['p2']);
+    });
+
+    test('Selects the remembered configure preset when not asked to select the only one', async () => {
+        expect(await switchToPresets(['p1', 'p2'], undefined, { remembered: 'p2' })).to.deep.equal(['p2']);
     });
 
     test('Does not select the only configure preset in language-server-only mode', async () => {
