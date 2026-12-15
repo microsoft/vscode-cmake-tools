@@ -511,3 +511,10 @@ set_target_properties(t PROPERTIES OUTPUT_NAME version.exe FOLDER libs/bin)
 target_sources(mylib PRIVATE test.cpp Log.cpp)
 my_function(test.cpp Log.cpp type.cpp value.h)
 install(FILES test.cpp Log.cpp DESTINATION bin)
+
+# Issue #5189: embedded brackets must not start a multi-line bracket argument.
+set(VAR a[=[tail
+)
+message(STATUS "after")
+set(VAR [[a real
+bracket argument]])

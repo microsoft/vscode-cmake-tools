@@ -101,7 +101,7 @@
     },
     "bracketArgument": {
       "name": "variable.parameter.cmake",
-      "begin": "\\[(=*)\\[",
+      "begin": "(?<![^\\s(])\\[(=*)\\[",
       "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.cmake" } },
       "end": "\\]\\1\\]",
       "endCaptures": { "0": { "name": "punctuation.definition.string.end.cmake" } }

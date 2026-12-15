@@ -58,6 +58,17 @@ function toJavaScriptRegex(pattern: GrammarPattern): RegExp {
 }
 
 suite('[CMake grammar highlighting]', () => {
+    test('bracket arguments only start at argument boundaries (#5189)', () => {
+        const bracketArgument = loadGrammar().repository.bracketArgument;
+        const opener = new RegExp(bracketArgument.begin!);
+        for (const argument of ['[[text]]', 'set([=[name]=]', 'set(VAR [==[value]==]']) {
+            expect(argument).to.match(opener);
+        }
+        for (const argument of ['set(VAR a[=[tail', 'message(STATUS prefix[[tail', 'set(VAR x[==[tail']) {
+            expect(argument).to.not.match(opener);
+        }
+    });
+
     test('add_library/add_executable arguments are scoped by a dedicated rule (#5083)', () => {
         const grammar = loadGrammar();
         const scopedTargetCommand = grammar.repository.scopedTargetCommand;
