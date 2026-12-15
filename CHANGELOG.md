@@ -11,6 +11,7 @@ Bug Fixes:
 - Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
 - Remove latency in remote/tunnel setups when using the Test Explorer to run all tests in a test suite. If build before run is set, the extension would sit for a delay proportional to the number of tests after completing a successful build before calling ctest to start executing the tests. [#5180](https://github.com/microsoft/vscode-cmake-tools/issues/5180) [@mzhu48](https://github.com/mzhu48)
 - Fix configure failing when `cmake.generator` or `cmake.preferredGenerators` names a generator with incorrect casing (for example `ninja` instead of `Ninja`). The name is now normalized to the canonical CMake generator name. [#917](https://github.com/microsoft/vscode-cmake-tools/issues/917) [@krishmittal1301](https://github.com/krishmittal1301)
+- Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
 
 ## 1.25.10
 
