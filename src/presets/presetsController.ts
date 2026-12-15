@@ -63,12 +63,12 @@ export class PresetsController implements vscode.Disposable {
             return util.normalizeAndVerifySourceDir(dir, expansionOpts);
         };
 
-        presetsController._presetsParser = new PresetsParser(project.folderPath, await expandSourceDir(project.sourceDir), project.workspaceFolder.uri.fsPath, presetsController.reportPresetsFileErrors, presetsController.showPresetsFileVersionError, (filePath: string) => {
+        presetsController._presetsParser = new PresetsParser(project.folderPath, await expandSourceDir(project.sourceDir), project.workspaceFolder.uri.fsPath, presetsController.reportPresetsFileErrors, (file: string) => presetsController.showPresetsFileVersionError(file), (filePath: string) => {
             collections.presets.set(
                 vscode.Uri.file(filePath),
                 undefined
             );
-        }, presetsController._presetsChangedEmitter.fire, presetsController._userPresetsChangedEmitter.fire);
+        }, (presets: preset.PresetsFile | undefined) => presetsController._presetsChangedEmitter.fire(presets), (presets: preset.PresetsFile | undefined) => presetsController._userPresetsChangedEmitter.fire(presets));
 
         // Pass cmake.environment and cmake.configureEnvironment settings so that $penv{} in preset
         // include paths can resolve variables defined in VS Code settings.
@@ -227,6 +227,13 @@ export class PresetsController implements vscode.Disposable {
             this._suppressWatcherReapply = false;
         };
         this._reapplyInProgress = this._reapplyInProgress.then(doReapply, doReapply);
+        return this._reapplyInProgress;
+    }
+
+    /**
+     * Resolves when the last presets reload has finished, and rejects if it failed.
+     */
+    waitForReapply(): Promise<void> {
         return this._reapplyInProgress;
     }
 
@@ -486,6 +493,12 @@ export class PresetsController implements vscode.Disposable {
 
                 if (before.length === 0) {
                     log.debug(localize('user.selected.config.preset', 'User selected configure preset {0}', JSON.stringify(newPreset.name)));
+                    // A kits folder switches to presets now, which disposes the CMake driver; finish that before loading the preset.
+                    try {
+                        await this.project.doUseCMakePresetsChange();
+                    } catch (e) {
+                        rollbar.exception(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), e as Error);
+                    }
                     await this.setConfigurePreset(newPreset.name);
                 }
             }
@@ -1603,7 +1616,12 @@ export class PresetsController implements vscode.Disposable {
             localize('presets.version.error', 'CMakePresets version 1 is not supported. How would you like to proceed?'),
             useKitsVars, changePresets);
         if (result === useKitsVars) {
-            void vscode.workspace.getConfiguration('cmake', this.workspaceFolder.uri).update('useCMakePresets', 'never');
+            // The presets reload waits for this, so a switch to presets that waits for the reload sees the new setting.
+            try {
+                await vscode.workspace.getConfiguration('cmake', this.workspaceFolder.uri).update('useCMakePresets', 'never');
+            } catch (e) {
+                rollbar.exception(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), e as Error);
+            }
         } else {
             await vscode.workspace.openTextDocument(vscode.Uri.file(file));
         }
