@@ -9,6 +9,7 @@ import { CMakeProject } from '@cmt/cmakeProject';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsFile } from '@cmt/presets/preset';
 import { PresetsController } from '@cmt/presets/presetsController';
+import rollbar from '@cmt/rollbar';
 
 /**
  * Tests for PresetsController file watcher behavior.
@@ -510,5 +511,18 @@ suite('PresetsController callbacks passed to PresetsParser', () => {
         presetsController = await PresetsController.init(project, {} as KitsController, false);
 
         expect(folderUpdate.calledOnceWithExactly('useCMakePresets', 'never')).to.be.true;
+    });
+
+    test('The presets controller still initializes when "Use kits and variants" cannot update the setting', async () => {
+        fs.writeFileSync(path.join(tempDir, 'CMakePresets.json'), JSON.stringify({ version: 1 }));
+        sinon.stub(vscode.window, 'showErrorMessage').resolves('Use kits and variants' as any);
+        const reported = sinon.stub(rollbar, 'exception');
+        const error = new Error('settings.json cannot be written');
+        sinon.stub(vscode.workspace, 'getConfiguration').returns({ get: (_section: string, defaultValue?: unknown) => defaultValue, update: () => Promise.reject(error) } as any);
+
+        presetsController = await PresetsController.init(createProject(), {} as KitsController, false);
+
+        expect(reported.calledOnce).to.be.true;
+        expect(reported.firstCall.args[1]).to.equal(error);
     });
 });

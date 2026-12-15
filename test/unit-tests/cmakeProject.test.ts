@@ -97,6 +97,26 @@ suite('CMakeProject useCMakePresets change', () => {
         await change;
     });
 
+    test('Decides again after waiting for the presets reload', async () => {
+        const switched: boolean[] = [];
+        let finishReload!: () => void;
+        const reload = new Promise<void>(resolve => finishReload = resolve);
+        const project = switchingProject('always', () => reload, switched);
+
+        try {
+            // The value the change was started with no longer counts if the setting changes during the wait.
+            const change = project.doUseCMakePresetsChange('always');
+            await new Promise(resolve => setTimeout(resolve, 10));
+            (project as any).workspaceContext.config.useCMakePresets = 'never';
+            finishReload();
+            await change;
+
+            expect(switched).to.deep.equal([]);
+        } finally {
+            (project as any).onDidOpenTextDocumentListener?.dispose();
+        }
+    });
+
     // Only the CMakeUserPresets.json case depends on the wait: for CMakePresets.json the first event already comes
     // with the file read. The case is kept so that the change does not break it.
     for (const fileName of ['CMakePresets.json', 'CMakeUserPresets.json']) {
@@ -234,6 +254,72 @@ suite('CMakeProject useCMakePresets change', () => {
             (project as any).onDidOpenTextDocumentListener?.dispose();
         }
     });
+
+    // For CMakeUserPresets.json the switch decides before the version question is answered, for CMakePresets.json after it.
+    for (const fileName of ['CMakePresets.json', 'CMakeUserPresets.json']) {
+        test(`Stays with kits when "Use kits and variants" is chosen for a version 1 ${fileName}`, async () => {
+            const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cmake-presets-change-'));
+            const switched: boolean[] = [];
+            // The test runs the reload that the file watcher would start, so the watchers must not start another one.
+            sinon.stub(vscode.workspace, 'createFileSystemWatcher').returns({
+                onDidChange: () => ({ dispose: () => {} }),
+                onDidCreate: () => ({ dispose: () => {} }),
+                onDidDelete: () => ({ dispose: () => {} }),
+                dispose: () => {}
+            } as any);
+            sinon.stub(vscode.window, 'showErrorMessage').resolves('Use kits and variants' as any);
+            const config: any = { useCMakePresets: 'auto', environment: {}, configureEnvironment: {}, allowCommentsInPresetsFile: false, allowUnsupportedPresetsVersions: false, onChange: () => ({ dispose: () => {} }) };
+            const project: any = Object.create(CMakeProject.prototype, {
+                folderPath: { value: folder },
+                sourceDir: { value: folder },
+                workspaceFolder: { value: { uri: vscode.Uri.file(folder) } },
+                isMultiProjectFolder: { value: false },
+                configurePreset: { value: undefined },
+                minCMakeVersion: { value: undefined, writable: true },
+                wasUsingCMakePresets: { value: false, writable: true },
+                _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+                onDidOpenTextDocumentListener: { value: undefined, writable: true },
+                presetsController: { value: undefined, writable: true },
+                initializeKitOrPresets: { value: async () => {} },
+                onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
+                workspaceContext: { value: { config } },
+                setUseCMakePresets: { value: async (value: boolean) => {
+                    switched.push(value);
+                } }
+            });
+            let controller: PresetsController | undefined;
+            try {
+                controller = await PresetsController.init(project, {} as KitsController, false);
+                project.presetsController = controller;
+                // Like the listeners that CMakeProject.init subscribes.
+                project.onPresetsChanged(() => void project.doUseCMakePresetsChange());
+                project.onUserPresetsChanged(() => void project.doUseCMakePresetsChange());
+                // Writing the setting takes a moment; the project then reacts to the changed setting.
+                sinon.stub(vscode.workspace, 'getConfiguration').returns({
+                    get: (_section: string, defaultValue?: unknown) => defaultValue,
+                    update: async (_key: string, value: string) => {
+                        await new Promise(resolve => setTimeout(resolve, 50));
+                        config.useCMakePresets = value;
+                        void project.doUseCMakePresetsChange(value);
+                    }
+                } as any);
+
+                fs.writeFileSync(path.join(folder, fileName), JSON.stringify({ version: 1, configurePresets: [] }));
+                // What the file watcher does when the file is created.
+                await controller.reapplyPresets();
+                await new Promise(resolve => setTimeout(resolve, 100));
+                await project._useCMakePresetsChangeInProgress;
+
+                expect(config.useCMakePresets).to.equal('never');
+                expect(switched).to.deep.equal([]);
+            } finally {
+                project.onDidOpenTextDocumentListener?.dispose();
+                controller?.dispose();
+                sinon.restore();
+                fs.rmSync(folder, { recursive: true, force: true });
+            }
+        });
+    }
 
     test('A disposed project no longer switches when a presets file is created', async () => {
         const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cmake-presets-change-'));

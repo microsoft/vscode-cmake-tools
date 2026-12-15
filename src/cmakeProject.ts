@@ -1477,21 +1477,22 @@ export class CMakeProject {
     // since a change to presets waits for the reload.
     async doUseCMakePresetsChange(useCMakePresets?: string) {
         const doChange = async () => {
-            if (useCMakePresets === undefined) {
-                useCMakePresets = this.workspaceContext.config.useCMakePresets;
+            const shouldUseCMakePresets = async (setting: string) => setting === 'always' ? true : setting === 'never' ? false : this.hasPresetsFiles();
+            let usingCMakePresets = await shouldUseCMakePresets(useCMakePresets ?? this.workspaceContext.config.useCMakePresets);
+
+            if (usingCMakePresets && usingCMakePresets !== this.wasUsingCMakePresets) {
+                // The presets changed events fire while the presets are being reloaded, before all presets files
+                // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
+                try {
+                    await this.presetsController.waitForReapply();
+                } catch {
+                    // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
+                }
+                // The reload may have waited for the user, who can choose kits there. Decide again with the current setting.
+                usingCMakePresets = await shouldUseCMakePresets(this.workspaceContext.config.useCMakePresets);
             }
-            const usingCMakePresets = useCMakePresets === 'always' ? true : useCMakePresets === 'never' ? false : await this.hasPresetsFiles();
 
             if (usingCMakePresets !== this.wasUsingCMakePresets) {
-                if (usingCMakePresets) {
-                    // The presets changed events fire while the presets are being reloaded, before all presets files
-                    // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
-                    try {
-                        await this.presetsController.waitForReapply();
-                    } catch {
-                        // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
-                    }
-                }
                 this.wasUsingCMakePresets = usingCMakePresets;
                 await this.setUseCMakePresets(usingCMakePresets);
                 await this.initializeKitOrPresets();

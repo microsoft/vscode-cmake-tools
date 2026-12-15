@@ -1630,7 +1630,12 @@ export class PresetsController implements vscode.Disposable {
             localize('presets.version.error', 'CMakePresets version 1 is not supported. How would you like to proceed?'),
             useKitsVars, changePresets);
         if (result === useKitsVars) {
-            void vscode.workspace.getConfiguration('cmake', this.workspaceFolder.uri).update('useCMakePresets', 'never');
+            // The presets reload waits for this, so a switch to presets that waits for the reload sees the new setting.
+            try {
+                await vscode.workspace.getConfiguration('cmake', this.workspaceFolder.uri).update('useCMakePresets', 'never');
+            } catch (e) {
+                rollbar.exception(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), e as Error);
+            }
         } else {
             await vscode.workspace.openTextDocument(vscode.Uri.file(file));
         }
