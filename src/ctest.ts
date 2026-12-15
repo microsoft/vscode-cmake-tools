@@ -1174,19 +1174,19 @@ export class CTestDriver implements vscode.Disposable {
                 if (!error.outcome) {
                     const message = localize('coverage.runner.failed', 'Coverage runner failed: {0}', String(error));
                     errors.push(message);
-                    const resultsPath = await this.currentCTestResultsPath(driver);
-                    const currentStat = resultsPath ? await fs.tryStat(resultsPath) : null;
-                    if (resultsPath && currentStat && (resultsPath !== previousPath || !previousStat
-                        || currentStat.mtimeMs !== previousStat.mtimeMs || currentStat.ctimeMs !== previousStat.ctimeMs
-                        || currentStat.size !== previousStat.size)) {
-                        try {
+                    try {
+                        const resultsPath = await this.currentCTestResultsPath(driver);
+                        const currentStat = resultsPath ? await fs.tryStat(resultsPath) : null;
+                        if (resultsPath && currentStat && (resultsPath !== previousPath || !previousStat
+                            || currentStat.mtimeMs !== previousStat.mtimeMs || currentStat.ctimeMs !== previousStat.ctimeMs
+                            || currentStat.size !== previousStat.size)) {
                             const xml = await parseXmlString<MessyResults>((await fs.readFile(resultsPath)).toString());
                             if (xml.Site?.Testing?.[0]?.EndTestTime?.[0] && xml.Site.Testing[0].EndDateTime?.[0]) {
                                 return { results: cleanupResultsXml(xml), failed: true, error: message };
                             }
-                        } catch (readError) {
-                            log.warning(localize('coverage.ctest.results.recovery.failed', 'Could not recover CTest results after the coverage runner failed: {0}', String(readError)));
                         }
+                    } catch (readError) {
+                        log.warning(localize('coverage.ctest.results.recovery.failed', 'Could not recover CTest results after the coverage runner failed: {0}', String(readError)));
                     }
                     return { failed: true, error: message };
                 }

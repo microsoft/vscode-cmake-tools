@@ -345,6 +345,22 @@ suite('CTest test', () => {
             }
         });
 
+        test('preserves the runner error when looking up recovery results fails', async () => {
+            const driver = makeDriver(() =>
+                ({ result: Promise.resolve({ retc: 5, stdout: '', stderr: 'collector crashed' }) }));
+            const controller = new CTestDriver({} as any);
+            const resultsPath = sandbox.stub(controller as any, 'currentCTestResultsPath');
+            resultsPath.onFirstCall().resolves(undefined);
+            resultsPath.onSecondCall().rejects(new Error('result lookup failed'));
+            const errors = new Map<string, string[]>();
+
+            const result = await (controller as any).runCTestForCoverage(driver, 'ctest', [], ['test2'],
+                cancellation.token, false, undefined, errors);
+            expect(result.failed).to.equal(true);
+            expect(result.error).to.contain('collector crashed');
+            expect(errors.get(directory)).to.deep.equal([result.error]);
+        });
+
         test('rejects invalid runner configurations instead of executing CTest directly', async () => {
             const controller = new CTestDriver({} as any);
             const direct = sandbox.stub(controller as any, 'runCTestImpl');
