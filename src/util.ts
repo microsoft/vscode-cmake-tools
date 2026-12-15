@@ -166,6 +166,45 @@ export function heavyNormalizePath(p: string): string {
 }
 
 /**
+ * Finds the project for the folder given to `cmake.selectActiveFolder`.
+ * Folder names are not unique across workspace folders, so the folder path is
+ * accepted as well to tell projects with the same folder name apart (#3538).
+ * A `cmake.sourceDirectory` array in a `.code-workspace` file is read by every
+ * workspace folder, so several projects can have the same folder path. Then the
+ * project of the workspace folder that contains the path wins, the innermost one
+ * if workspace folders are nested. If none contains it, the first project wins.
+ * @param projects The projects to search.
+ * @param folder The folder name or the folder path of the project.
+ * @returns The matching project, or `undefined` if there is none.
+ */
+export function findProjectByFolder<T extends { folderName: string; folderPath: string; workspaceFolder: { uri: { fsPath: string } } }>(projects: T[], folder: string): T | undefined {
+    const byName = projects.find(project => project.folderName === folder);
+    if (byName) {
+        return byName;
+    }
+    const normalizedFolder = platformNormalizePath(folder);
+    let first: T | undefined;
+    let owner: T | undefined;
+    let ownerLen = -1;
+    for (const project of projects) {
+        if (platformNormalizePath(project.folderPath) !== normalizedFolder) {
+            continue;
+        }
+        if (!first) {
+            first = project;
+        }
+        // A workspace folder at the POSIX root normalizes to '', so its length is 0.
+        const workspaceFolder = platformNormalizePath(project.workspaceFolder.uri.fsPath);
+        const contains = normalizedFolder === workspaceFolder || normalizedFolder.startsWith(workspaceFolder + path.posix.sep);
+        if (contains && workspaceFolder.length > ownerLen) {
+            owner = project;
+            ownerLen = workspaceFolder.length;
+        }
+    }
+    return owner ?? first;
+}
+
+/**
  * Resolves the given path relative to the base path and normalizes it.
  * @param inpath The input path to resolve.
  * @param base The base path to resolve against.
