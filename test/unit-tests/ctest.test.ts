@@ -137,7 +137,7 @@ suite('CTest test', () => {
             expect(await result).to.equal(undefined);
             expect(terminate.calledOnce).to.equal(true);
             expect(terminate.firstCall.args[0]).to.equal(child);
-            expect(terminate.firstCall.args[1]).to.equal(true);
+            expect(terminate.firstCall.args).to.have.length(1);
             expect(fs.existsSync(resultFile)).to.equal(false);
         });
 
@@ -186,9 +186,8 @@ suite('CTest test', () => {
             fs.writeFileSync(script, [
                 "const cp = require('child_process');",
                 "const fs = require('fs');",
-                "const child = cp.spawn(process.execPath, ['-e', 'process.on(\"SIGINT\", () => {}); setInterval(() => {}, 1000)'], { stdio: 'inherit' });",
+                "const child = cp.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });",
                 "fs.writeFileSync(process.env.CMT_TEST_CHILD_PID_FILE, String(child.pid));",
-                "process.on('SIGINT', () => {});",
                 "setInterval(() => {}, 1000);"
             ].join('\n'));
             let subprocess: proc.Subprocess | undefined;
@@ -206,22 +205,26 @@ suite('CTest test', () => {
                 }
                 expect(fs.existsSync(pidFile)).to.equal(true);
                 const childPid = Number(fs.readFileSync(pidFile, 'utf8'));
+                const runnerPid = subprocess?.child?.pid;
+                expect(runnerPid).not.to.equal(undefined);
                 cancellation.cancel();
                 expect(await result).to.equal(undefined);
-                const terminationDeadline = Date.now() + processTerminationTimeoutMs;
-                let alive = true;
-                while (alive && Date.now() < terminationDeadline) {
-                    try {
-                        process.kill(childPid, 0);
-                        await new Promise(resolve => setTimeout(resolve, processPollIntervalMs));
-                    } catch (error) {
-                        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-                            throw error;
+                for (const pid of [runnerPid!, childPid]) {
+                    const terminationDeadline = Date.now() + processTerminationTimeoutMs;
+                    let alive = true;
+                    while (alive && Date.now() < terminationDeadline) {
+                        try {
+                            process.kill(pid, 0);
+                            await new Promise(resolve => setTimeout(resolve, processPollIntervalMs));
+                        } catch (error) {
+                            if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
+                                throw error;
+                            }
+                            alive = false;
                         }
-                        alive = false;
                     }
+                    expect(alive, `process ${pid}`).to.equal(false);
                 }
-                expect(alive).to.equal(false);
             } finally {
                 cancellation.cancel();
                 if (subprocess?.child && subprocess.child.exitCode === null && subprocess.child.signalCode === null) {

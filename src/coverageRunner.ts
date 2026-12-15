@@ -90,7 +90,7 @@ export async function executeCoverageRunner(
         }
         const terminate = () => {
             if (child.child && child.child.exitCode === null && child.child.signalCode === null && !termination) {
-                termination = util.termProc(child.child, true).then(() => {}, error => {
+                termination = util.termProc(child.child).then(() => {}, error => {
                     log.error(localize('coverage.runner.termination.failed', 'Failed to terminate the coverage runner: {0}', String(error)));
                 });
             }
