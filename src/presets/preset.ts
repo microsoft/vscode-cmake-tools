@@ -2334,7 +2334,7 @@ export function buildArgs(preset: BuildPreset, tempOverrideArgs?: string[], temp
 
     if (util.isString(preset.__targets)) {
         result.push('--target', preset.__targets);
-    } else if (util.isArrayOfString(preset.__targets)) {
+    } else if (util.isArrayOfString(preset.__targets) && preset.__targets.length > 0) {
         result.push('--target', ...preset.__targets);
     }
 

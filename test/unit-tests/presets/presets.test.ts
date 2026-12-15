@@ -275,6 +275,18 @@ suite('Preset tests', () => {
         expect(args).to.not.include('--parallel');
     });
 
+    test('buildArgs omits --target for an empty target list', () => {
+        const preset: any = {
+            name: 'test',
+            __binarydir: '/path/to/build',
+            __targets: []
+        };
+
+        const args = buildArgs(preset);
+
+        expect(args).to.not.include('--target');
+    });
+
     test('VS dev env auto-detection probes cl for Ninja presets without explicit compilers', () => {
         const autoDetection = getVsDevEnvAutoDetectionInfo({
             name: 'test',
