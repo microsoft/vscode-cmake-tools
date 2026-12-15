@@ -6,6 +6,7 @@
     { "include": "#bracketComment" },
     { "include": "#lineComment" },
     { "include": "#bracketArgument" },
+    { "include": "#escapedUnquoted" },
     { "include": "#quoted" },
     { "include": "#generatorExpression" },
     { "include": "#variableReference" },
@@ -76,13 +77,24 @@
         { "include": "#generatorExpression" }
       ]
     },
-    "unquoted": {
-      "comment": "Begin without consuming text so escape sequences remain inside a single unquoted argument scope. The escape pattern consumes escaped delimiters before the end lookahead can see them.",
+    "escapedUnquoted": {
+      "comment": "Only begin when this argument contains an escape, leaving plain words available for command-specific keyword rules.",
       "name": "string.unquoted.cmake",
-      "begin": "(?=[^\\s()#\"\\\\]|\\\\)",
+      "begin": "(?=[^\\s()#\"\\\\]*\\\\)",
       "end": "(?=\\s|[()#\"]|$)",
       "patterns": [
         { "include": "#escape" },
+        { "include": "#variableReference" },
+        { "include": "#envVariableReference" },
+        { "include": "#cacheVariableReference" }
+      ]
+    },
+    "unquoted": {
+      "comment": "Plain unquoted arguments are scoped between delimiters. Escaped arguments are handled by #escapedUnquoted.",
+      "name": "string.unquoted.cmake",
+      "begin": "[^\\s()#\"\\\\][^\\s()#\"\\\\]*",
+      "end": "(?=\\s|\\(|\\)|#|\"|\\\\|$)",
+      "patterns": [
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" }
@@ -130,14 +142,14 @@
         { "include": "#bracketComment" },
         { "include": "#lineComment" },
         { "include": "#bracketArgument" },
+        { "include": "#escapedUnquoted" },
         { "include": "#quoted" },
         { "include": "#generatorExpression" },
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" },
         { "include": "#boolean" },
-        { "include": "#knownVariables" },
-        { "include": "#unquoted" }
+        { "include": "#knownVariables" }
       ]
     },
     "nestedParens": {

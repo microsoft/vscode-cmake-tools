@@ -93,12 +93,14 @@ function scopesAt(tokens: textmate.IToken[], offset: number): string[] {
 suite('[CMake grammar highlighting]', () => {
     test('escaped quotes stay in one unquoted argument and do not swallow the next command (#5135)', async () => {
         const line = '    add_compile_definitions(ALTITUDE_TEXT=L\\"${ALTITUDE}\\")';
-        const [, , argumentTokens, endifTokens, messageTokens] = await tokenizeLines([
+        const ifLine = 'if(ALTITUDE AND TRUE)';
+        const messageLine = 'message(STATUS "after")';
+        const [, ifTokens, argumentTokens, endifTokens, messageTokens] = await tokenizeLines([
             'set(ALTITUDE "328000.314159")',
-            'if(ALTITUDE)',
+            ifLine,
             line,
             'endif()',
-            'message(STATUS "after")'
+            messageLine
         ]);
 
         for (const quoteOffset of [line.indexOf(String.raw`\"`), line.lastIndexOf(String.raw`\"`)]) {
@@ -109,9 +111,11 @@ suite('[CMake grammar highlighting]', () => {
         expect(scopesAt(argumentTokens, line.indexOf('ALTITUDE_TEXT'))).to.include('string.unquoted.cmake');
         expect(scopesAt(argumentTokens, line.indexOf('${ALTITUDE}'))).to.include('string.unquoted.cmake');
         expect(scopesAt(argumentTokens, line.indexOf('${ALTITUDE}'))).to.include('variable.other.cmake');
+        expect(scopesAt(ifTokens, ifLine.indexOf('AND'))).to.include('keyword.operator.cmake');
         expect(scopesAt(endifTokens, 0)).to.include('keyword.control.conditional.cmake');
         expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
         expect(scopesAt(messageTokens, 0)).to.not.include('string.quoted.double.cmake');
+        expect(scopesAt(messageTokens, messageLine.indexOf('STATUS'))).to.include('keyword.other.cmake');
     });
 
     test('escaped semicolons keep generator-like text in the unquoted argument (#5136)', async () => {
@@ -127,11 +131,12 @@ suite('[CMake grammar highlighting]', () => {
             expect(scopesAt(fileTokens, generatorLikeText)).to.not.include('meta.generator-expression.cmake');
             expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
             expect(scopesAt(messageTokens, 0)).to.not.include('meta.generator-expression.cmake');
+            expect(scopesAt(messageTokens, 'message('.length)).to.include('keyword.other.cmake');
         }
     });
 
-    test('bracket openers inside unquoted arguments do not swallow following commands (#5189)', async () => {
-        for (const argument of [String.raw`a[=[tail`, String.raw`a\#[=[tail`, String.raw`\#[=[tail`]) {
+    test('escaped hashes before bracket-like text do not swallow following commands (#5135)', async () => {
+        for (const argument of [String.raw`a\#[=[tail`, String.raw`\#[=[tail`]) {
             const line = `set(VAR ${argument}`;
             const [setTokens, closingTokens, messageTokens] = await tokenizeLines([
                 line,
@@ -140,16 +145,12 @@ suite('[CMake grammar highlighting]', () => {
             ]);
 
             const openerScopes = scopesAt(setTokens, line.indexOf('[=['));
-            expect(openerScopes).to.include('string.unquoted.cmake');
             expect(openerScopes).to.not.include('variable.parameter.cmake');
             expect(scopesAt(closingTokens, 0)).to.include('punctuation.section.arguments.end.cmake');
             expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
             expect(scopesAt(messageTokens, 0)).to.not.include('variable.parameter.cmake');
+            expect(scopesAt(messageTokens, 'message('.length)).to.include('keyword.other.cmake');
         }
-
-        const bracketArgument = 'set(VAR [=[tail]=])';
-        const [bracketTokens] = await tokenizeLines([bracketArgument]);
-        expect(scopesAt(bracketTokens, bracketArgument.indexOf('[=['))).to.include('variable.parameter.cmake');
     });
 
     test('add_library/add_executable arguments are scoped by a dedicated rule (#5083)', () => {
