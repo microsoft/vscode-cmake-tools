@@ -54,9 +54,10 @@ suite('Select the only configure preset on initialization', () => {
         }
     });
 
-    // Switches a folder that has only a CMakePresets.json with the given presets to presets, with nothing remembered,
-    // and returns the configure presets that were selected.
-    async function switchToPresets(presetNames: string[], autoSelectSinglePreset?: boolean): Promise<string[]> {
+    // Switches a folder that has only a CMakePresets.json with the given presets to presets and returns the configure
+    // presets that were selected. Nothing is remembered and language-server-only mode is off unless options say so.
+    async function switchToPresets(presetNames: string[], autoSelectSinglePreset?: boolean,
+        options: { remembered?: string; languageServerOnlyMode?: boolean } = {}): Promise<string[]> {
         const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'cmake-auto-select-'));
         const selected: string[] = [];
         // No file watcher is needed, the presets file is written before the presets are read.
@@ -80,8 +81,8 @@ suite('Select the only configure preset on initialization', () => {
             presetsController: { value: undefined, writable: true },
             onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
             workspaceContext: { value: {
-                config: { useCMakePresets: 'auto', environment: {}, configureEnvironment: {}, allowCommentsInPresetsFile: false, allowUnsupportedPresetsVersions: false, languageServerOnlyMode: false, onChange: () => ({ dispose: () => {} }) },
-                state: { getConfigurePresetName: () => undefined }
+                config: { useCMakePresets: 'auto', environment: {}, configureEnvironment: {}, allowCommentsInPresetsFile: false, allowUnsupportedPresetsVersions: false, languageServerOnlyMode: !!options.languageServerOnlyMode, onChange: () => ({ dispose: () => {} }) },
+                state: { getConfigurePresetName: () => options.remembered }
             } },
             setUseCMakePresets: { value: async function (this: any, value: boolean) {
                 this._useCMakePresets = value;
@@ -98,6 +99,8 @@ suite('Select the only configure preset on initialization', () => {
                 selected.push(name);
             };
             project.presetsController = controller;
+            // Otherwise a missing selection could come from presets that were not read.
+            expect(await controller.getAllConfigurePresets()).to.have.lengthOf(presetNames.length);
 
             await project.doUseCMakePresetsChange(undefined, autoSelectSinglePreset);
 
@@ -122,5 +125,13 @@ suite('Select the only configure preset on initialization', () => {
 
     test('Does not select the only configure preset when not asked to', async () => {
         expect(await switchToPresets(['p1'])).to.deep.equal([]);
+    });
+
+    test('Selects the remembered configure preset when asked to select the only one', async () => {
+        expect(await switchToPresets(['p1', 'p2'], true, { remembered: 'p2' })).to.deep.equal(['p2']);
+    });
+
+    test('Does not select the only configure preset in language-server-only mode', async () => {
+        expect(await switchToPresets(['p1'], true, { languageServerOnlyMode: true })).to.deep.equal([]);
     });
 });
