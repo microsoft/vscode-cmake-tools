@@ -76,6 +76,7 @@ suite('Select the only configure preset on initialization', () => {
             configurePreset: { value: undefined },
             minCMakeVersion: { value: undefined, writable: true },
             wasUsingCMakePresets: { value: false, writable: true },
+            _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
             _useCMakePresets: { value: false, writable: true },
             onDidOpenTextDocumentListener: { value: undefined, writable: true },
             presetsController: { value: undefined, writable: true },
