@@ -963,7 +963,8 @@ export class CMakeProject {
             this.communicationModeSub,
             this.cmakePathSub,
             this.languageServerOnlyModeSub,
-            this.shellSub
+            this.shellSub,
+            ...this.disposables
         ]) {
             sub.dispose();
         }
@@ -1472,7 +1473,8 @@ export class CMakeProject {
     }
 
     // Concurrent calls are serialized so that an awaited call does not return while a change started by
-    // the presets changed listeners is still running. Don't await this from inside a change.
+    // the presets changed listeners is still running. Don't await this from inside a change or a presets reload,
+    // since a change to presets waits for the reload.
     async doUseCMakePresetsChange(useCMakePresets?: string) {
         const doChange = async () => {
             if (useCMakePresets === undefined) {
@@ -1481,6 +1483,15 @@ export class CMakeProject {
             const usingCMakePresets = useCMakePresets === 'always' ? true : useCMakePresets === 'never' ? false : await this.hasPresetsFiles();
 
             if (usingCMakePresets !== this.wasUsingCMakePresets) {
+                if (usingCMakePresets) {
+                    // The presets changed events fire while the presets are being reloaded, before all presets files
+                    // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
+                    try {
+                        await this.presetsController.waitForReapply();
+                    } catch {
+                        // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
+                    }
+                }
                 this.wasUsingCMakePresets = usingCMakePresets;
                 await this.setUseCMakePresets(usingCMakePresets);
                 await this.initializeKitOrPresets();

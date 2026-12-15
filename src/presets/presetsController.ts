@@ -230,6 +230,13 @@ export class PresetsController implements vscode.Disposable {
         return this._reapplyInProgress;
     }
 
+    /**
+     * Resolves when the last presets reload has finished, and rejects if it failed.
+     */
+    waitForReapply(): Promise<void> {
+        return this._reapplyInProgress;
+    }
+
     private showNameInputBox() {
         return vscode.window.showInputBox({ placeHolder: localize('preset.name', 'Preset name') });
     }
@@ -486,6 +493,12 @@ export class PresetsController implements vscode.Disposable {
 
                 if (before.length === 0) {
                     log.debug(localize('user.selected.config.preset', 'User selected configure preset {0}', JSON.stringify(newPreset.name)));
+                    // A kits folder switches to presets now, which disposes the CMake driver; finish that before loading the preset.
+                    try {
+                        await this.project.doUseCMakePresetsChange();
+                    } catch (e) {
+                        rollbar.exception(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), e as Error);
+                    }
                     await this.setConfigurePreset(newPreset.name);
                 }
             }
