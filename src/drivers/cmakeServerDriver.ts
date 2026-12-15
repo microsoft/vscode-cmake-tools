@@ -120,7 +120,10 @@ export class CMakeServerDriver extends CMakeDriver {
         return this._codeModelChanged.event;
     }
 
+    private _disposed = false;
+
     async asyncDispose() {
+        this._disposed = true;
         this._codeModelChanged.dispose();
         this._progressEmitter.dispose();
 
@@ -135,8 +138,16 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     private async getClient(): Promise<CMakeServerClient> {
-        if (!(await this._cmsClient)) {
-            this._cmsClient = this._startNewClient();
+        const client = await this._cmsClient;
+        // Nobody would shut down a new cmake-server of a disposed driver.
+        if ((!client || client.ended) && !this._disposed) {
+            const started = this._cmsClient = this._startNewClient();
+            started.catch(() => {
+                // Try again next time, and let a kit change or the disposal of the driver go on without cmake-server.
+                if (this._cmsClient === started) {
+                    this._cmsClient = Promise.resolve(null);
+                }
+            });
         }
 
         const client_started = await this._cmsClient;
@@ -180,11 +191,16 @@ export class CMakeServerDriver extends CMakeDriver {
                 }
                 await cl.configure({ cacheArguments: args });
                 await cl.compute();
+                await this._refreshPostConfigure();
             } catch (e) {
                 if (e instanceof ServerError) {
                     log.error(localize('cmake.configure.error', 'Error during CMake configure: {0}', errorToString(e)));
                     if (e.stack) {
                         log.debug(e.stack);
+                    }
+                    if (cl.ended) {
+                        // The configure was canceled or cmake-server crashed, so the next build has to configure again.
+                        this._hadConfigurationChanged = true;
                     }
                     return 1;
                 } else {
@@ -193,7 +209,6 @@ export class CMakeServerDriver extends CMakeDriver {
             } finally {
                 sub.dispose();
             }
-            await this._refreshPostConfigure();
         }
         return 0;
     }
@@ -203,7 +218,17 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     protected async doPostBuild(): Promise<boolean> {
-        await this._refreshPostConfigure();
+        // If cmake-server ended, a new one knows nothing about this project until the next configure.
+        const client = await this._cmsClient;
+        try {
+            if (!client?.ended) {
+                await this._refreshPostConfigure();
+            }
+        } catch (e) {
+            if (!client?.ended) {
+                throw e;
+            }
+        }
         return true;
     }
 

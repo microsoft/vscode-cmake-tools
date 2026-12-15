@@ -5,6 +5,11 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { CMakeProject } from '@cmt/cmakeProject';
+import { CustomBuildTaskTerminal } from '@cmt/cmakeTaskProvider';
+import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
+import { CMakePreconditionProblems } from '@cmt/drivers/cmakeDriver';
+import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
+import { ExtensionManager } from '@cmt/extension';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsController } from '@cmt/presets/presetsController';
 import { ProjectController } from '@cmt/projectController';
@@ -18,6 +23,7 @@ suite('CMakeProject useCMakePresets change', () => {
             workspaceContext: { value: { config: { useCMakePresets: 'never' } } },
             wasUsingCMakePresets: { value: true, writable: true },
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+            cmakeDriver: { value: Promise.resolve(null), writable: true },
             setUseCMakePresets: { value: async () => {} },
             initializeKitOrPresets: {
                 value: async () => {
@@ -46,6 +52,7 @@ suite('CMakeProject useCMakePresets change', () => {
             workspaceContext: { value: { config: { useCMakePresets } } },
             wasUsingCMakePresets: { value: useCMakePresets !== 'always', writable: true },
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+            cmakeDriver: { value: Promise.resolve(null), writable: true },
             presetsController: { value: { waitForReapply } },
             setUseCMakePresets: { value: setUseCMakePresets },
             initializeKitOrPresets: { value: async () => {} },
@@ -142,6 +149,7 @@ suite('CMakeProject useCMakePresets change', () => {
                 wasUsingCMakePresets: { value: false, writable: true },
                 _useCMakePresets: { value: false, writable: true },
                 _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+                cmakeDriver: { value: Promise.resolve(null), writable: true },
                 onDidOpenTextDocumentListener: { value: undefined, writable: true },
                 presetsController: { value: undefined, writable: true },
                 onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
@@ -202,6 +210,7 @@ suite('CMakeProject useCMakePresets change', () => {
             wasUsingCMakePresets: { value: true, writable: true },
             _useCMakePresets: { value: true, writable: true },
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+            cmakeDriver: { value: Promise.resolve(null), writable: true },
             onDidOpenTextDocumentListener: { value: undefined, writable: true },
             presetsController: { value: undefined, writable: true },
             onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
@@ -353,6 +362,7 @@ suite('CMakeProject useCMakePresets change', () => {
                 minCMakeVersion: { value: undefined, writable: true },
                 wasUsingCMakePresets: { value: false, writable: true },
                 _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+                cmakeDriver: { value: Promise.resolve(null), writable: true },
                 onDidOpenTextDocumentListener: { value: undefined, writable: true },
                 presetsController: { value: undefined, writable: true },
                 initializeKitOrPresets: { value: async () => {} },
@@ -419,6 +429,7 @@ suite('CMakeProject useCMakePresets change', () => {
             wasUsingCMakePresets: { value: false, writable: true },
             _useCMakePresets: { value: false, writable: true },
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+            cmakeDriver: { value: Promise.resolve(null), writable: true },
             onDidOpenTextDocumentListener: { value: undefined, writable: true },
             presetsController: { value: undefined, writable: true },
             onUseCMakePresetsChangedEmitter: { value: { fire: () => {} } },
@@ -465,6 +476,790 @@ suite('CMakeProject useCMakePresets change', () => {
             fs.rmSync(folder, { recursive: true, force: true });
         }
     });
+});
+
+suite('CMakeProject useCMakePresets change while the CMake driver is in use', () => {
+    // A configure or build calls the editor a few times before it starts the driver, so wait for some calls, too.
+    const nextTasks = async () => {
+        for (let i = 0; i < 10; i++) {
+            await vscode.commands.executeCommand('setContext', 'cmake:nextTasks', i);
+        }
+        await new Promise(resolve => setTimeout(resolve, 20));
+    };
+
+    function deferred() {
+        let resolve!: () => void;
+        const promise = new Promise<void>(r => resolve = r);
+        return { promise, resolve };
+    }
+
+    // A driver whose configure and build run until the test ends them, or until the process is stopped.
+    function runningDriver(events: string[], useCMakePresets: boolean) {
+        const operation = deferred();
+        const run = async (name: string) => {
+            events.push(`${name} started`);
+            await operation.promise;
+            events.push(`${name} finished`);
+        };
+        return {
+            finish: operation.resolve,
+            useCMakePresets,
+            config: { parseBuildDiagnostics: false, testExplorerIntegrationEnabled: false },
+            shouldUseCachedConfiguration: () => false,
+            configOrBuildInProgress: () => false,
+            onProgress: () => ({ dispose: () => {} }),
+            configure: async () => {
+                await run('configure');
+                return { exitCode: -1, resultType: 0 };
+            },
+            build: async () => {
+                await run('build');
+                return 0;
+            },
+            stopCurrentProcess: async () => {
+                events.push('stopped');
+                operation.resolve();
+            },
+            asyncDispose: async () => {
+                events.push('driver disposed');
+            }
+        };
+    }
+
+    // A project with the members that configure, build and the switch between presets and kits use.
+    function projectWithDriver(driver: any, useCMakePresets: string, events: string[], members: PropertyDescriptorMap = {}): any {
+        return Object.create(CMakeProject.prototype, {
+            folderPath: { value: os.tmpdir() },
+            folderName: { value: 'folder' },
+            binaryDir: { value: Promise.resolve('') },
+            workspaceFolder: { value: { uri: vscode.Uri.file(os.tmpdir()) } },
+            workspaceContext: { value: { config: { useCMakePresets }, folder: { uri: vscode.Uri.file(os.tmpdir()) } } },
+            _useCMakePresets: { value: useCMakePresets !== 'always', writable: true },
+            wasUsingCMakePresets: { value: useCMakePresets !== 'always', writable: true },
+            _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
+            driverOperations: { value: new Set() },
+            replacedDrivers: { value: new WeakSet() },
+            onDidOpenTextDocumentListener: { value: undefined, writable: true },
+            _cmakeDriver: { value: Promise.resolve(driver), writable: true },
+            getCMakeDriverInstance: { value: async () => driver },
+            presetsController: { value: { waitForReapply: async () => {}, updateSourceDir: async () => {} }, writable: true },
+            initializeKitOrPresets: { value: async () => {} },
+            onUseCMakePresetsChangedEmitter: { value: { fire: (value: boolean) => events.push(`switched to ${value ? 'presets' : 'kits'}`) } },
+            targetName: { value: { value: 'all', set: () => {} } },
+            activeBuild: { value: Promise.resolve({ exitCode: 0 }), writable: true },
+            buildPreset: { value: null },
+            statusMessage: { value: { set: () => {} } },
+            isBusy: { value: { set: () => {} } },
+            cancelAutomaticReconfigure: { value: () => {} },
+            doConfigure: { value: async (_type: any, _progress: any, cb: (consumer: any) => Promise<any>) => cb({}) },
+            executePreConfigureTask: { value: async () => ({ exitCode: 0 }) },
+            getCMakeExecutable: { value: async () => ({ isDebuggerSupported: false }) },
+            ensureConfigured: { value: async () => ({ exitCode: 0 }) },
+            getDefaultBuildTargets: { value: async () => ['all'] },
+            cTestController: { value: { refreshTests: async () => {} } },
+            refreshCompileDatabase: { value: async () => {} },
+            onReconfiguredEmitter: { value: { fire: () => {} } },
+            _onConfigureResultEmitter: { value: { fire: () => {} } },
+            ...members
+        });
+    }
+
+    teardown(() => sinon.restore());
+
+    for (const [setting, mode] of [['always', 'presets'], ['never', 'kits']]) {
+        for (const [operation, name] of [['configure', 'configure'], ['configure', 'cached configure'], ['build', 'build']]) {
+            test(`The switch to ${mode} waits for a running ${name}, which can still be canceled`, async () => {
+                const events: string[] = [];
+                const driver = runningDriver(events, setting !== 'always');
+                driver.shouldUseCachedConfiguration = () => name === 'cached configure';
+                const project = projectWithDriver(driver, setting, events);
+                try {
+                    const running = operation === 'configure' ? project.configureInternal() : project.runBuild([], false);
+                    await nextTasks();
+                    const change = project.doUseCMakePresetsChange();
+                    await nextTasks();
+                    expect(events).to.deep.equal([`${operation} started`]);
+
+                    expect(await project.cancelConfiguration()).to.be.true;
+                    await running;
+                    await change;
+                    expect(events).to.deep.equal([`${operation} started`, 'stopped', `${operation} finished`, 'driver disposed', `switched to ${mode}`]);
+                } finally {
+                    project.onDidOpenTextDocumentListener?.dispose();
+                }
+            });
+        }
+    }
+
+    for (const switchStart of ['no', 'while asking', 'before asking']) {
+        test(`A configure that changes the source directory does not wait for itself (other switch: ${switchStart})`, async () => {
+            const ask = deferred();
+            const events: string[] = [];
+            const sourceDirectoryPicked = deferred();
+            const driver = runningDriver(events, false);
+            const project: any = projectWithDriver(driver, 'always', events, {
+                setSourceDir: { value: async () => {} },
+                cmakePreConditionProblemHandler: { value: async () => {
+                    await sourceDirectoryPicked.promise;
+                    await project.applyDetectedSourceDirectory(path.join(os.tmpdir(), 'CMakeLists.txt'), undefined, true, undefined, {});
+                    return true;
+                } }
+            });
+            sinon.stub(vscode.workspace, 'getConfiguration').returns({ get: () => undefined, update: async () => {} } as any);
+            // Like the driver when CMakeLists.txt is missing: the precondition handler runs inside the configure.
+            driver.configure = async () => {
+                await ask.promise;
+                await project.driverPreConditionProblemHandler(driver, CMakePreconditionProblems.MissingCMakeListsFile);
+                events.push('configure finished');
+                return { exitCode: -2, resultType: 0 };
+            };
+            try {
+                const running = project.configureInternal();
+                await nextTasks();
+                let change: Promise<void> | undefined;
+                if (switchStart === 'before asking') {
+                    change = project.doUseCMakePresetsChange();
+                    await nextTasks();
+                    expect(events).to.deep.equal([]);
+                }
+                ask.resolve();
+                await nextTasks();
+                if (switchStart !== 'no') {
+                    // The switch does not wait for the user either.
+                    await (change ?? project.doUseCMakePresetsChange());
+                    expect(events).to.deep.equal(['driver disposed', 'switched to presets']);
+                }
+
+                sourceDirectoryPicked.resolve();
+                await Promise.race([running, new Promise((_, reject) => setTimeout(() => reject(new Error('The configure waits for itself')), 1000))]);
+                expect(events).to.deep.equal(['driver disposed', 'switched to presets', 'configure finished']);
+                expect(project.driverOperations.size).to.equal(0);
+            } finally {
+                project.onDidOpenTextDocumentListener?.dispose();
+            }
+        });
+    }
+
+    test('Decides again after waiting for a running configure', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const project = projectWithDriver(driver, 'never', events);
+
+        const running = project.configureInternal();
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange('never');
+        await nextTasks();
+        project.workspaceContext.config.useCMakePresets = 'always';
+        driver.finish();
+        await running;
+        await change;
+
+        expect(events).to.deep.equal(['configure started', 'configure finished']);
+    });
+
+    test('Also waits for a configure that starts during the presets reload', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, false);
+        const reload = deferred();
+        const project = projectWithDriver(driver, 'always', events, { presetsController: { value: { waitForReapply: () => reload.promise } } });
+        try {
+            const change = project.doUseCMakePresetsChange();
+            await nextTasks();
+            const running = project.configureInternal();
+            await nextTasks();
+            reload.resolve();
+            await nextTasks();
+            expect(events).to.deep.equal(['configure started']);
+
+            driver.finish();
+            await running;
+            await change;
+            expect(events).to.deep.equal(['configure started', 'configure finished', 'driver disposed', 'switched to presets']);
+        } finally {
+            project.onDidOpenTextDocumentListener?.dispose();
+        }
+    });
+
+    test('Switches after a build that failed with an error', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const failure = deferred();
+        driver.build = async () => {
+            await failure.promise;
+            events.push('build failed');
+            throw new Error('build failed');
+        };
+        const project = projectWithDriver(driver, 'never', events);
+
+        const running = project.runBuild([], false).catch(() => {});
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        failure.resolve();
+        await running;
+        await change;
+
+        expect(events).to.deep.equal(['build failed', 'driver disposed', 'switched to kits']);
+    });
+
+    for (const name of ['configure', 'cached configure']) {
+        for (const switchBack of [false, true]) {
+            test(`Does not wait for the pre-configure task, and the ${name} then does not use the disposed driver${switchBack ? ' after switching back' : ''}`, async () => {
+                const events: string[] = [];
+                const debuggerMessages: string[] = [];
+                const results: any[] = [];
+                const task = deferred();
+                const driver = runningDriver(events, false);
+                driver.shouldUseCachedConfiguration = () => name === 'cached configure';
+                const project = projectWithDriver(driver, 'always', events, { executePreConfigureTask: { value: async () => {
+                    await task.promise;
+                    return { exitCode: 0 };
+                } }, _onConfigureResultEmitter: { value: { fire: (result: any) => results.push(result) } } });
+                try {
+                    const running = project.configureInternal(undefined, undefined, undefined, { debuggerStoppedDueToPreconditions: (message: string) => debuggerMessages.push(message) });
+                    await nextTasks();
+                    await project.doUseCMakePresetsChange();
+                    if (switchBack) {
+                        await project.doUseCMakePresetsChange('never');
+                    }
+                    task.resolve();
+
+                    expect((await running).exitCode).to.equal(-1);
+                    expect(events).to.deep.equal(['driver disposed', 'switched to presets', ...(switchBack ? ['switched to kits'] : [])]);
+                    // Otherwise the debug session waits for the configure forever.
+                    expect(debuggerMessages).to.have.lengthOf(1);
+                    expect(results.map(result => result.exitCode)).to.deep.equal([-1]);
+                } finally {
+                    project.onDidOpenTextDocumentListener?.dispose();
+                }
+            });
+        }
+    }
+
+    for (const name of ['configure', 'cached configure']) {
+        test(`Does not wait for the post-configure task of a ${name}, which then does not list the tests with the disposed driver`, async () => {
+            const events: string[] = [];
+            const task = deferred();
+            const driver = runningDriver(events, true);
+            driver.shouldUseCachedConfiguration = () => name === 'cached configure';
+            driver.configure = async () => ({ exitCode: 0, resultType: 0 });
+            const project = projectWithDriver(driver, 'never', events, {
+                refreshCompileDatabase: { value: async () => {} },
+                executePostConfigureTask: { value: () => task.promise },
+                cTestController: { value: { refreshTests: async () => events.push('tests listed') } }
+            });
+
+            const running = project.configureInternal();
+            await nextTasks();
+            await project.doUseCMakePresetsChange();
+            task.resolve();
+
+            expect((await running).exitCode).to.equal(0);
+            expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+        });
+    }
+
+    for (const name of ['configure', 'cached configure']) {
+        test(`Waits while the tests are listed after a ${name}`, async () => {
+            const events: string[] = [];
+            const listing = deferred();
+            const driver = runningDriver(events, true);
+            driver.shouldUseCachedConfiguration = () => name === 'cached configure';
+            driver.configure = async () => ({ exitCode: 0, resultType: 0 });
+            const project = projectWithDriver(driver, 'never', events, {
+                executePostConfigureTask: { value: async () => {} },
+                cTestController: { value: { refreshTests: async () => {
+                    await listing.promise;
+                    events.push('tests listed');
+                } } }
+            });
+
+            const running = project.configureInternal();
+            await nextTasks();
+            const change = project.doUseCMakePresetsChange();
+            await nextTasks();
+            listing.resolve();
+            await running;
+            await change;
+
+            expect(events).to.deep.equal(['tests listed', 'driver disposed', 'switched to kits']);
+        });
+    }
+
+    for (const replace of ['shutDownCMakeDriver', 'reloadCMakeDriver']) {
+        test(`Does not wait for a configure that can no longer be canceled after ${replace}`, async () => {
+            const events: string[] = [];
+            const driver = runningDriver(events, true);
+            const project = projectWithDriver(driver, 'never', events, { getCMakeExecutable: { value: async () => ({ isPresent: false }) } });
+
+            const running = project.configureInternal();
+            await nextTasks();
+            const change = project.doUseCMakePresetsChange();
+            await nextTasks();
+            expect(events).to.deep.equal(['configure started']);
+            await project[replace]();
+            await change;
+            expect(events).to.deep.equal(['configure started', 'driver disposed', 'switched to kits']);
+
+            driver.finish();
+            await running;
+        });
+    }
+
+    test('Does not wait for a build of a driver that was replaced', async () => {
+        const events: string[] = [];
+        const oldDriver = runningDriver(events, true);
+        const project = projectWithDriver(oldDriver, 'never', events);
+
+        const build = project.startDriverOperation(oldDriver);
+        project.cmakeDriver = Promise.resolve(runningDriver(events, true));
+        await project.doUseCMakePresetsChange();
+        expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+        build.dispose();
+    });
+
+    test('Does not wait for a configure that can no longer be canceled after a failed kit change', async () => {
+        const events: string[] = [];
+        const driver: any = runningDriver(events, true);
+        driver.setKit = async () => {
+            throw new Error('kit failed');
+        };
+        const project = projectWithDriver(driver, 'never', events, {
+            getCMakePathofProject: { value: async () => 'cmake' },
+            getPreferredGenerators: { value: () => [] }
+        });
+        sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+
+        const running = project.configureInternal();
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        await project.setKit({ name: 'kit' });
+        await change;
+        expect(events).to.deep.equal(['configure started', 'switched to kits']);
+
+        driver.finish();
+        await running;
+    });
+
+    test('A build that starts while a configure waits for the user delays the switch', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const asked = deferred();
+        const answer = deferred();
+        const project: any = projectWithDriver(driver, 'never', events, { cmakePreConditionProblemHandler: { value: async () => {
+            asked.resolve();
+            await answer.promise;
+            return false;
+        } } });
+
+        const configure = project.startDriverOperation(driver);
+        const question = project.driverPreConditionProblemHandler(driver, CMakePreconditionProblems.MissingCMakeListsFile);
+        await asked.promise;
+        const build = project.startDriverOperation(driver);
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        expect(events).to.deep.equal([]);
+
+        build.dispose();
+        await change;
+        expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+
+        answer.resolve();
+        await question;
+        configure.dispose();
+        expect(project.driverOperations.size).to.equal(0);
+    });
+
+    for (const command of ['stop', 'cancelConfiguration']) {
+        test(`Does not wait long for a configure that does not end after ${command}`, async () => {
+            const events: string[] = [];
+            const driver = runningDriver(events, true);
+            driver.stopCurrentProcess = async () => {};
+            const project = projectWithDriver(driver, 'never', events);
+
+            const running = project.configureInternal();
+            await nextTasks();
+            const change = project.doUseCMakePresetsChange();
+            await nextTasks();
+            const clock = sinon.useFakeTimers({ toFake: ['setTimeout'] });
+            try {
+                await project[command]();
+                clock.tick(5000);
+            } finally {
+                clock.restore();
+            }
+            await change;
+            expect(events).to.deep.equal(['configure started', 'driver disposed', 'switched to kits']);
+
+            driver.finish();
+            await running;
+            expect(project.driverOperations.size).to.equal(0);
+        });
+    }
+
+    test('Shows in the status bar that it waits', async () => {
+        const driver = runningDriver([], true);
+        const project = projectWithDriver(driver, 'never', []);
+        const status = { dispose: sinon.spy() };
+        const show = sinon.stub(vscode.window, 'setStatusBarMessage').returns(status);
+
+        const running = project.configureInternal();
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        expect(show.calledOnce).to.be.true;
+        expect(status.dispose.called).to.be.false;
+
+        driver.finish();
+        await running;
+        await change;
+        expect(status.dispose.calledOnce).to.be.true;
+    });
+
+    test('Other precondition problems of the CMake driver are still reported', async () => {
+        const driver = runningDriver([], true);
+        const problems: any[] = [];
+        const project = projectWithDriver(driver, 'never', [], { cmakePreConditionProblemHandler: { value: async (problem: CMakePreconditionProblems) => {
+            problems.push(problem);
+            return false;
+        } } });
+
+        expect(await project.driverPreConditionProblemHandler(driver, CMakePreconditionProblems.ConfigureIsAlreadyRunning)).to.be.false;
+
+        expect(problems).to.deep.equal([CMakePreconditionProblems.ConfigureIsAlreadyRunning]);
+    });
+
+    test('A driver that was created for the other mode is not used', () => {
+        const driver = runningDriver([], true);
+        const project = projectWithDriver(driver, 'never', []);
+
+        expect(project.startDriverOperation(driver)).to.not.be.undefined;
+        project._useCMakePresets = false;
+        expect(project.startDriverOperation(driver)).to.be.undefined;
+    });
+
+    test('The end of a configure removes the listener for its debug session', async () => {
+        const listener = { dispose: sinon.spy() };
+        sinon.stub(vscode.debug, 'registerDebugAdapterTrackerFactory').returns(listener);
+        const driver = runningDriver([], false);
+        driver.finish();
+        const project = projectWithDriver(driver, 'never', []);
+
+        await project.configureInternal(undefined, undefined, undefined, { debuggerStoppedDueToPreconditions: () => {} });
+
+        expect(listener.dispose.called).to.be.true;
+    });
+
+    for (const command of ['stop', 'cancelConfiguration']) {
+        test(`${command} works after a build that failed with an error`, async () => {
+            const events: string[] = [];
+            const project = projectWithDriver(runningDriver(events, true), 'never', events, { runBuild: { value: async () => {
+                throw new Error('build failed');
+            } } });
+            await project.build().catch(() => {});
+
+            expect(await project[command]()).to.be.true;
+            expect(events).to.deep.equal(['stopped']);
+        });
+    }
+
+    test('A driver that fails to shut down is not used again', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        driver.asyncDispose = async () => {
+            throw new Error('shutdown failed');
+        };
+        const project = projectWithDriver(driver, 'never', events);
+
+        await project.doUseCMakePresetsChange();
+
+        expect(await project.cmakeDriver).to.be.null;
+        expect(events).to.deep.equal(['switched to kits']);
+    });
+
+    test('The CMake driver calls the precondition handler that lets a switch continue', async () => {
+        const created = new Error('created');
+        const create = sinon.stub(CMakeFileApiDriver, 'create').rejects(created);
+        const problems: any[] = [];
+        const project = projectWithDriver(null, 'never', [], {
+            workspaceContext: { value: { config: { cmakeCommunicationMode: 'fileApi' } } },
+            getPreferredGenerators: { value: () => [] },
+            sourceDir: { value: '' },
+            isMultiProjectFolder: { value: false },
+            activeKit: { value: null },
+            configurePreset: { value: null },
+            testPreset: { value: null },
+            packagePreset: { value: null },
+            workflowPreset: { value: null },
+            driverPreConditionProblemHandler: { value: async (_drv: any, problem: CMakePreconditionProblems) => problems.push(problem) }
+        });
+
+        const error = await project.startNewCMakeDriver({ isPresent: true, path: 'cmake', isFileApiModeSupported: true }).catch((e: Error) => e);
+        expect(error).to.equal(created);
+        const handler: any = create.firstCall.args.find(arg => typeof arg === 'function');
+        await handler(CMakePreconditionProblems.MissingCMakeListsFile);
+
+        expect(problems).to.deep.equal([CMakePreconditionProblems.MissingCMakeListsFile]);
+    });
+
+    for (const configured of [false, true]) {
+        test(`A build after a switch ${configured ? 'runs if the new driver is configured' : 'stops if the new driver is not configured'}`, async () => {
+            const events: string[] = [];
+            const newDriver = runningDriver(events, false);
+            newDriver.finish();
+            const project: any = projectWithDriver(runningDriver(events, true), 'never', events, {
+                ensureConfigured: { value: async () => {
+                    await project.doUseCMakePresetsChange();
+                    return { exitCode: 0 };
+                } },
+                getCMakeDriverInstance: { value: async () => newDriver },
+                needsReconfigure: { value: async () => !configured }
+            });
+
+            expect((await project.runBuild([], false)).exitCode).to.equal(configured ? 0 : -1);
+            expect(events).to.deep.equal(['driver disposed', 'switched to kits', ...(configured ? ['build started', 'build finished'] : [])]);
+        });
+    }
+
+    test('A switch that waited for the configure before a build comes before the build', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const project: any = projectWithDriver(driver, 'never', events, {
+            ensureConfigured: { value: async () => {
+                await project.configureInternal();
+                await nextTasks();
+                return { exitCode: 0 };
+            } },
+            needsReconfigure: { value: async () => true }
+        });
+
+        const running = project.runBuild([], false);
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        driver.finish();
+        await change;
+
+        expect((await running).exitCode).to.equal(-1);
+        expect(events).to.deep.equal(['configure started', 'configure finished', 'driver disposed', 'switched to kits']);
+    });
+
+    function configureTask(project: any, exitCodes: number[] = []): any {
+        return Object.create(CustomBuildTaskTerminal.prototype, {
+            writeEmitter: { value: { fire: () => {} } },
+            closeEmitter: { value: { fire: (exitCode: number) => exitCodes.push(exitCode) } },
+            getProject: { value: async () => project },
+            isTaskCompatibleWithPresets: { value: async () => true },
+            correctTargets: { value: async () => [] },
+            resolvePresetName: { value: async () => undefined },
+            preset: { value: undefined, writable: true }
+        });
+    }
+
+    test('A task does not configure with a driver that a switch disposed', async () => {
+        const events: string[] = [];
+        const exitCodes: number[] = [];
+        const project: any = projectWithDriver(runningDriver(events, true), 'never', events, {
+            expandConfigPresetbyName: { value: () => project.doUseCMakePresetsChange() }
+        });
+
+        await configureTask(project, exitCodes).runConfigTask();
+
+        expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+        expect(exitCodes).to.deep.equal([-1]);
+    });
+
+    test('Waits for a configure that a task runs', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const project = projectWithDriver(driver, 'never', events, { expandConfigPresetbyName: { value: async () => undefined } });
+        const terminal = configureTask(project);
+
+        const running = terminal.runConfigTask();
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        expect(events).to.deep.equal(['configure started']);
+
+        driver.finish();
+        await running;
+        await change;
+        expect(events).to.deep.equal(['configure started', 'configure finished', 'driver disposed', 'switched to kits']);
+    });
+
+    test('A project of a folder does not wait for the configure of another one', async () => {
+        const events: string[] = [];
+        const busyEvents: string[] = [];
+        let stateUpdates = 0;
+        const driver = runningDriver(busyEvents, true);
+        const busyProject = projectWithDriver(driver, 'never', busyEvents);
+        const controller: any = Object.create(ProjectController.prototype, {
+            getProjectsForWorkspaceFolder: { value: () => [busyProject, projectWithDriver(runningDriver(events, true), 'never', events)] },
+            activeProject: { value: busyProject },
+            updateUsePresetsState: { value: async () => stateUpdates++ }
+        });
+
+        const running = busyProject.configureInternal();
+        await nextTasks();
+        const change = controller.doUseCMakePresetsChange({}, 'never');
+        await nextTasks();
+        expect(busyEvents).to.deep.equal(['configure started']);
+        expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+        expect(stateUpdates).to.equal(1);
+
+        driver.finish();
+        await running;
+        await change;
+        expect(busyEvents).to.deep.equal(['configure started', 'configure finished', 'driver disposed', 'switched to kits']);
+        expect(stateUpdates).to.equal(2);
+    });
+
+    test('Does not wait for a configure that has no driver', async () => {
+        const events: string[] = [];
+        const errorDismissed = deferred();
+        // Without a kit, the configure waits until the user dismisses the error.
+        const project = projectWithDriver(null, 'always', events, { doConfigure: { value: async () => {
+            await errorDismissed.promise;
+            return { exitCode: -1, resultType: 0 };
+        } } });
+        try {
+            const running = project.configureInternal();
+            await nextTasks();
+            await project.doUseCMakePresetsChange();
+            expect(events).to.deep.equal(['switched to presets']);
+
+            errorDismissed.resolve();
+            await running;
+        } finally {
+            project.onDidOpenTextDocumentListener?.dispose();
+        }
+    });
+
+    test('A project that is disposed while the switch waits no longer switches', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, true);
+        const sub = { dispose: () => {} };
+        const project = projectWithDriver(driver, 'never', events, {
+            disposed: { value: false, writable: true },
+            disposeEmitter: { value: { fire: () => {} } },
+            launchTerminals: { value: new Map() },
+            disposables: { value: [] },
+            asyncDispose: { value: async () => {} },
+            ...Object.fromEntries(['termCloseSub', 'generatorSub', 'preferredGeneratorsSub', 'communicationModeSub', 'cmakePathSub', 'languageServerOnlyModeSub', 'shellSub', 'kitsController'].map(name => [name, { value: sub }]))
+        });
+
+        const running = project.configureInternal();
+        await nextTasks();
+        const change = project.doUseCMakePresetsChange();
+        await nextTasks();
+        project.dispose();
+        await change;
+        driver.finish();
+        await running;
+
+        expect(events).to.deep.equal(['configure started', 'configure finished']);
+    });
+
+    test('cmake.stop stops a running configure without asking for a kit or preset', async () => {
+        const events: string[] = [];
+        const driver = runningDriver(events, false);
+        const project = projectWithDriver(driver, 'always', events);
+        const manager: ExtensionManager = Object.create(ExtensionManager.prototype, {
+            getProjectFromFolder: { value: () => project },
+            // Deleting the only presets file during a configure leaves no configure preset selected.
+            ensureActiveConfigurePresetOrKit: { value: async () => {
+                events.push('asked');
+                return false;
+            } }
+        });
+
+        const running = project.configureInternal();
+        await nextTasks();
+        expect(await manager.stop()).to.be.true;
+        await running;
+
+        expect(events).to.deep.equal(['configure started', 'stopped', 'configure finished']);
+    });
+
+    test('cmake.stopAll stops all running configures without asking for a kit or preset', async () => {
+        const events: string[] = [];
+        const projects = [1, 2].map(() => projectWithDriver(runningDriver(events, false), 'always', events));
+        const manager: ExtensionManager = Object.create(ExtensionManager.prototype, {
+            projectController: { value: { getAllCMakeProjects: () => projects } },
+            ensureActiveConfigurePresetOrKit: { value: async () => {
+                events.push('asked');
+                return false;
+            } }
+        });
+
+        const running = projects.map(project => project.configureInternal());
+        await nextTasks();
+        expect(await manager.stopAll()).to.be.true;
+        await Promise.all(running);
+
+        expect(events).to.have.members(['configure started', 'configure started', 'stopped', 'stopped', 'configure finished', 'configure finished']);
+    });
+
+    test('cmake.stopAll leaves idle projects alone, but still stops a configure that did not end after it was stopped', async () => {
+        const idleEvents: string[] = [];
+        const hangingEvents: string[] = [];
+        const hangingDriver = runningDriver(hangingEvents, false);
+        hangingDriver.configOrBuildInProgress = () => true;
+        const idle = projectWithDriver(runningDriver(idleEvents, false), 'always', idleEvents);
+        const hanging = projectWithDriver(hangingDriver, 'always', hangingEvents);
+        const stopAll = (projects: any[]) => Object.create(ExtensionManager.prototype, {
+            projectController: { value: { getAllCMakeProjects: () => projects } }
+        }).stopAll();
+
+        expect(await stopAll([idle])).to.be.false;
+        expect(await stopAll([idle, hanging])).to.be.true;
+
+        expect(idleEvents).to.deep.equal([]);
+        expect(hangingEvents).to.deep.equal(['stopped']);
+    });
+
+    for (const waitsForDebugger of [false, true]) {
+        test(`A configure with the CMake debugger ${waitsForDebugger ? 'starts the debug session' : 'ends if CMake ends before it waits for the debugger'}`, async () => {
+            const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cmake-debugger-'));
+            try {
+                const session: string[] = [];
+                const ended = deferred();
+                const driver: any = Object.create(CMakeFileApiDriver.prototype, {
+                    binaryDir: { value: directory },
+                    sourceDir: { value: directory },
+                    generator: { value: { name: 'Unknown' } },
+                    cmake: { value: { path: 'cmake' } },
+                    isMultiConfig: { value: false },
+                    useCMakePresets: { value: false },
+                    configureProcess: { value: null, writable: true },
+                    getConfigureEnvironment: { value: async () => ({}) },
+                    executeCommand: { value: (_command: string, _args: string[], consumer: CMakeOutputConsumer) => {
+                        if (waitsForDebugger) {
+                            consumer.output('Waiting for debugger client to connect...');
+                        } else {
+                            ended.resolve();
+                        }
+                        return { result: ended.promise.then(() => ({ retc: 1 })) };
+                    } }
+                });
+                const configure = driver.doConfigure([], undefined, new CMakeOutputConsumer('', undefined), false, undefined, null, undefined, {
+                    pipeName: 'pipe',
+                    debuggerIsReady: () => {
+                        session.push('ready');
+                        ended.resolve();
+                    },
+                    debuggerStoppedDueToPreconditions: () => session.push('stopped')
+                });
+
+                const result = await Promise.race([configure, new Promise(resolve => setTimeout(() => resolve('still running'), 1000))]);
+                expect(result).to.equal(1);
+                expect(session).to.deep.equal([waitsForDebugger ? 'ready' : 'stopped']);
+            } finally {
+                fs.rmSync(directory, { recursive: true, force: true });
+            }
+        });
+    }
 });
 
 suite('PresetsController add the first configure preset in a folder that uses kits', () => {
@@ -530,6 +1325,8 @@ suite('PresetsController add the first configure preset in a folder that uses ki
             minCMakeVersion: { value: undefined, writable: true },
             wasUsingCMakePresets: { value: false, writable: true },
             _useCMakePresets: { value: false, writable: true },
+            replacedDrivers: { value: new WeakSet() },
+            driverOperations: { value: new Set() },
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
             onDidOpenTextDocumentListener: { value: undefined, writable: true },
             presetsController: { value: undefined, writable: true },
