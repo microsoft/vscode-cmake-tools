@@ -26,7 +26,18 @@ suite('findBestGenerator generator name casing', () => {
         Object.defineProperty(driver, 'expansionOptions', { value: { vars: {}, variantVars: {} } });
         Object.defineProperty(driver, 'usingFileApi', { value: true });
         driver.cmake = {};
-        await driver._setKit({ name: 'test-kit', isTrusted: true }, []);
+        // _setKit logs the kit environment at debug level; keep it out of the test output.
+        const previousQuietConsole = process.env['CMT_QUIET_CONSOLE'];
+        process.env['CMT_QUIET_CONSOLE'] = '1';
+        try {
+            await driver._setKit({ name: 'test-kit', isTrusted: true }, []);
+        } finally {
+            if (previousQuietConsole === undefined) {
+                delete process.env['CMT_QUIET_CONSOLE'];
+            } else {
+                process.env['CMT_QUIET_CONSOLE'] = previousQuietConsole;
+            }
+        }
         expect(driver._generator.name).to.equal('Ninja');
     });
 
