@@ -110,7 +110,7 @@ export async function setCMakeDebuggerAvailableContext(value: boolean): Promise<
     try {
         await setContextAndStore("cmake:cmakeDebuggerAvailable", value);
         lastCMakeDebuggerAvailable = value;
-    } catch(e) {
+    } catch (e) {
         lastCMakeDebuggerAvailable = undefined; // UI state unknown after error, unset so its always resent the next time
         throw e;
     }

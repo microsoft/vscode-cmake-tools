@@ -945,7 +945,7 @@ export class CTestDriver implements vscode.Disposable {
             const root = this.getTestRootFolder(test);
 
             let info = _testInfoByPath.get(root);
-            if (info == undefined) {
+            if (info === undefined) {
                 info = await this.resolveTestRunInfo(test, driver, ctestPath, ctestArgs, customizedTask);
                 _testInfoByPath.set(root, info);
             }
