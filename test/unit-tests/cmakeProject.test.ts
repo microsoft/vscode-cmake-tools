@@ -818,6 +818,24 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         build.dispose();
     });
 
+    test('Does not wait for a build of a driver that is replaced while the switch reads it', async () => {
+        const events: string[] = [];
+        const oldDriver = runningDriver(events, true);
+        const project = projectWithDriver(oldDriver, 'never', events);
+        const getCurrentDriver = project.getCurrentDriver;
+        project.getCurrentDriver = async () => {
+            project.getCurrentDriver = getCurrentDriver;
+            const drv = await project.getCurrentDriver();
+            project.cmakeDriver = Promise.resolve(runningDriver(events, true));
+            return drv;
+        };
+
+        const build = project.startDriverOperation(oldDriver);
+        await project.doUseCMakePresetsChange();
+        expect(events).to.deep.equal(['driver disposed', 'switched to kits']);
+        build.dispose();
+    });
+
     test('Does not wait for a configure that can no longer be canceled after a failed kit change', async () => {
         const events: string[] = [];
         const driver: any = runningDriver(events, true);

@@ -1577,13 +1577,17 @@ export class CMakeProject {
      */
     private async waitForDriverOperations(): Promise<boolean> {
         let status: vscode.Disposable | undefined;
+        // Listen before reading the driver, so that a driver that is replaced meanwhile is not missed.
+        const nextCheck = () => new Promise<void>(resolve => this.recheckDriverOperations = resolve);
+        let recheck = nextCheck();
         while (this.isDriverInUse(await this.getCurrentDriver())) {
             if (!status) {
                 const message = localize('waiting.to.switch.presets.kits', 'Waiting for the running configure or build to finish before switching between presets and kits.');
                 log.info(message);
                 status = vscode.window.setStatusBarMessage(message);
             }
-            await new Promise<void>(resolve => this.recheckDriverOperations = resolve);
+            await recheck;
+            recheck = nextCheck();
         }
         status?.dispose();
         return status !== undefined;

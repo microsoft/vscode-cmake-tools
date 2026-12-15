@@ -452,13 +452,17 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     async onStop(): Promise<void> {
-        const client = await this._cmsClient;
+        const stopped = this._cmsClient;
+        const client = await stopped;
         if (client) {
             if (this.configInProgress()) {
                 client.shutdownServer();
             }
             await client.shutdownAsync();
-            this._cmsClient = Promise.resolve(null);
+            // The next configure may already have started a new cmake-server.
+            if (this._cmsClient === stopped) {
+                this._cmsClient = Promise.resolve(null);
+            }
         }
     }
 

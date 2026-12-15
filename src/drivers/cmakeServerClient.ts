@@ -583,19 +583,24 @@ export class CMakeServerClient {
         });
         this.serverProcess = child;
         log.debug(localize('started.new.cmake.server.instance', 'Started new CMake Server instance with PID {0}', child.pid));
-        child.stdout.on('data', data => {
-            void this.params.onOtherOutput(data.toLocaleString());
-        });
-        child.stderr.on('data', data => {
-            void this.params.onOtherOutput(data.toLocaleString());
-        });
-        child.on('close', (retc: number, signal: string) => {
-            // No more answers come, so end the running configure instead of leaving it waiting.
+        const onOutput = (data: any) => {
+            // The next configure may already run with a new cmake-server. Don't mix the output of the old one into it.
+            if (!this.ended) {
+                void this.params.onOtherOutput(data.toLocaleString());
+            }
+        };
+        child.stdout.on('data', onOutput);
+        child.stderr.on('data', onOutput);
+        child.on('exit', () => {
+            // No more answers come, so end the running configure instead of leaving it waiting. Don't wait for 'close',
+            // because a child process of cmake-server can delay it by keeping the output open.
             this._ended = true;
             for (const [cookie, pending] of this.promisesResolvers) {
                 pending.reject(this.endedError(cookie));
             }
             this.promisesResolvers.clear();
+        });
+        child.on('close', (retc: number, signal: string) => {
             if (retc !== 0) {
                 log.error(localize('connection.terminated.unexpectedly', 'The connection to cmake-server was terminated unexpectedly'));
                 log.error(localize('cmake-server.exited.with.status', 'cmake-server exited with status {0} ({1})', retc, signal));

@@ -9,30 +9,48 @@ import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
 suite('CMakeServerClient', () => {
     teardown(() => sinon.restore());
 
-    function startClient() {
+    function startClient(params: any = {}) {
         const server: any = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
         sinon.stub(childProcess, 'spawn').returns(server);
         // The constructor connects to the server later. There is none in this test.
         const clock = sinon.useFakeTimers();
-        const client: any = new (CMakeServerClient as any)({ tmpdir: os.tmpdir(), environment: {}, onCrash: async () => {} });
+        const client: any = new (CMakeServerClient as any)({ tmpdir: os.tmpdir(), environment: {}, onCrash: async () => {}, ...params });
         clock.restore();
         client.pipe = { write: () => {} };
 
         return { client, server };
     }
 
-    test('A running configure ends when cmake-server ends', async () => {
-        const { client, server } = startClient();
+    test('A running configure ends when cmake-server exits, even if a child process keeps its output open', async () => {
+        const onCrash = sinon.stub().resolves();
+        const { client, server } = startClient({ onCrash });
 
         const configure = client.configure({ cacheArguments: [] }).catch((e: Error) => e);
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
 
         expect(await configure).to.be.instanceOf(ServerError);
+        expect(await client.compute().catch((e: Error) => e)).to.be.instanceOf(ServerError);
+        expect(onCrash.called).to.be.false;
+        server.emit('close', 1, null);
+        expect(onCrash.calledOnce).to.be.true;
     });
+
+    for (const output of ['stdout', 'stderr']) {
+        test(`The ${output} of a child process that outlives cmake-server is ignored`, () => {
+            const onOtherOutput = sinon.stub().resolves();
+            const { server } = startClient({ onOtherOutput });
+
+            server[output].emit('data', 'before');
+            server.emit('exit', 1, null);
+            server[output].emit('data', 'after');
+
+            expect(onOtherOutput.args).to.deep.equal([['before']]);
+        });
+    }
 
     test('A request after the end of cmake-server fails', async () => {
         const { client, server } = startClient();
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
 
         expect(await client.configure({ cacheArguments: [] }).catch((e: Error) => e)).to.be.instanceOf(ServerError);
     });
@@ -59,14 +77,14 @@ suite('CMakeServerClient', () => {
         const driver = driverWith(client, newClient);
 
         expect(await driver.getClient()).to.equal(client);
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
         expect(await driver.getClient()).to.equal(newClient);
     });
 
     test('A disposed driver does not start a new cmake-server', async () => {
         const { client, server } = startClient();
         const driver = driverWith(client, {});
-        client.shutdownAsync = async () => server.emit('close', 0, null);
+        client.shutdownAsync = async () => server.emit('exit', 0, null);
 
         await driver.asyncDispose();
         expect(await driver.getClient()).to.equal(client);
@@ -88,7 +106,7 @@ suite('CMakeServerClient', () => {
 
             const configure = driver.doConfigure([]);
             await requestSent();
-            server.emit('close', 1, null);
+            server.emit('exit', 1, null);
 
             expect(await configure).to.equal(1);
             expect(await driver.checkNeedsReconfigure()).to.be.true;
@@ -103,12 +121,31 @@ suite('CMakeServerClient', () => {
         driver._startNewClient = async () => {
             throw new Error('failed to start');
         };
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
 
         expect(await driver.getClient().catch((e: Error) => e)).to.be.instanceOf(Error);
         driver._startNewClient = start;
         expect(await driver.getClient()).to.equal(newClient);
     });
+
+    for (const restarted of [true, false]) {
+        test(`Stopping cmake-server ${restarted ? 'keeps a new one that the next configure already started' : 'lets the next configure start a new one'}`, async () => {
+            const { client } = startClient();
+            const newClient = {};
+            const driver = driverWith(client, newClient);
+            driver.configInProgress = () => true;
+            client.shutdownServer = () => {};
+            const next = { ended: false };
+            client.shutdownAsync = async () => {
+                if (restarted) {
+                    driver._cmsClient = Promise.resolve(next);
+                }
+            };
+
+            await driver.onStop();
+            expect(await driver.getClient()).to.equal(restarted ? next : newClient);
+        });
+    }
 
     test('A build succeeds if cmake-server ends right after it', async () => {
         const { client, server } = startClient();
@@ -116,7 +153,7 @@ suite('CMakeServerClient', () => {
 
         const postBuild = driver.doPostBuild();
         await requestSent();
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
 
         expect(await postBuild).to.be.true;
     });
@@ -125,7 +162,7 @@ suite('CMakeServerClient', () => {
         const { client, server } = startClient();
         const cmakeInputs = sinon.stub().rejects(new Error('This instance was not yet configured.'));
         const driver = driverWith(client, { cmakeInputs });
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
 
         expect(await driver.doPostBuild()).to.be.true;
         expect(cmakeInputs.called).to.be.false;
@@ -138,7 +175,7 @@ suite('CMakeServerClient', () => {
 
         const configure = client.configure({ cacheArguments: [] }).catch((e: Error) => e);
         const cookie = /"cookie":"([^"]+)"/.exec(request)![1];
-        server.emit('close', 1, null);
+        server.emit('exit', 1, null);
         const answer = JSON.stringify({ type: 'reply', cookie, inReplyTo: 'configure' });
 
         expect(() => client.onMoreData(Buffer.from(`\n[== "CMake Server" ==[\n${answer}\n]== "CMake Server" ==]\n`))).to.not.throw();
