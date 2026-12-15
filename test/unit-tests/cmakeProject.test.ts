@@ -7,6 +7,7 @@ import * as vscode from 'vscode';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsController } from '@cmt/presets/presetsController';
+import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
 
 suite('CMakeProject useCMakePresets change', () => {
@@ -231,6 +232,80 @@ suite('CMakeProject useCMakePresets change', () => {
             sinon.restore();
             fs.rmSync(folder, { recursive: true, force: true });
         }
+    });
+
+    suite('Loading the projects of a folder', () => {
+        const folder = { uri: vscode.Uri.file(os.tmpdir()), name: 'folder', index: 0 };
+        let config: any;
+        let projectController: any;
+        let settingChanged: (value: string) => Promise<void>;
+
+        setup(() => {
+            config = {
+                useCMakePresets: 'always',
+                onChange: (setting: string, listener: (value: string) => Promise<void>) => {
+                    if (setting === 'useCMakePresets') {
+                        settingChanged = listener;
+                    }
+                    return { dispose: () => {} };
+                }
+            };
+            projectController = Object.create(ProjectController.prototype, {
+                beforeAcknowledgeFolderEmitter: { value: { fire: () => {} } },
+                folderToProjectsMap: { value: new Map() },
+                sourceDirectorySub: { value: new Map() },
+                buildDirectorySub: { value: new Map() },
+                installPrefixSub: { value: new Map() },
+                useCMakePresetsSub: { value: new Map() },
+                hideDebugButtonSub: { value: new Map() }
+            });
+        });
+
+        teardown(() => {
+            sinon.restore();
+        });
+
+        // "Use kits and variants" for a version 1 presets file changes the setting while the projects are being loaded.
+        function loadProjects(projects: any[], settingAfterLoading: string) {
+            sinon.stub(ProjectController, 'createCMakeProjectsForWorkspaceFolder').callsFake(async () => {
+                config.useCMakePresets = settingAfterLoading;
+                return projects;
+            });
+            return projectController.acknowledgeFolder(folder, { config });
+        }
+
+        test('Switches loaded projects to kits when the setting changes meanwhile, even if one switch fails', async () => {
+            const switched: boolean[] = [];
+            const project = switchingProject('always', () => Promise.resolve(), switched);
+            (project as any).wasUsingCMakePresets = true;
+            (project as any).workspaceContext.config = config;
+            const error = new Error('switch failed');
+            const reported = sinon.stub(rollbar, 'exception');
+
+            await loadProjects([{ doUseCMakePresetsChange: () => Promise.reject(error) }, project], 'never');
+
+            expect(switched).to.deep.equal([false]);
+            expect(reported.calledOnce).to.be.true;
+            expect(reported.firstCall.args[1]).to.equal(error);
+        });
+
+        test('A further change during that switch reaches the projects that were already switched', async () => {
+            const first = { doUseCMakePresetsChange: sinon.stub().resolves() };
+            const second = { doUseCMakePresetsChange: sinon.stub().resolves() };
+            second.doUseCMakePresetsChange.onFirstCall().callsFake(() => settingChanged('always'));
+
+            await loadProjects([first, second], 'never');
+
+            expect(first.doUseCMakePresetsChange.lastCall.args).to.deep.equal(['always']);
+        });
+
+        test('Does not decide again when the setting did not change', async () => {
+            const project = { doUseCMakePresetsChange: sinon.stub().resolves() };
+
+            await loadProjects([project], 'always');
+
+            expect(project.doUseCMakePresetsChange.called).to.be.false;
+        });
     });
 
     test('A failed switch does not stop the next one', async () => {
