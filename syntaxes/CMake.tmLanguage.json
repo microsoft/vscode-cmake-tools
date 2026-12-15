@@ -6,7 +6,6 @@
     { "include": "#bracketComment" },
     { "include": "#lineComment" },
     { "include": "#bracketArgument" },
-    { "include": "#escape" },
     { "include": "#quoted" },
     { "include": "#generatorExpression" },
     { "include": "#variableReference" },
@@ -78,11 +77,12 @@
       ]
     },
     "unquoted": {
-      "comment": "Unquoted arguments are scoped in runs between escape sequences, which are matched separately by #escape.",
+      "comment": "Begin without consuming text so escape sequences remain inside a single unquoted argument scope. The escape pattern consumes escaped delimiters before the end lookahead can see them.",
       "name": "string.unquoted.cmake",
-      "begin": "[^\\s()#\"\\\\][^\\s()#\"\\\\]*",
-      "end": "(?=\\s|\\(|\\)|#|\"|\\\\|$)",
+      "begin": "(?=[^\\s()#\"\\\\]|\\\\)",
+      "end": "(?=\\s|[()#\"]|$)",
       "patterns": [
+        { "include": "#escape" },
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" }
@@ -130,14 +130,14 @@
         { "include": "#bracketComment" },
         { "include": "#lineComment" },
         { "include": "#bracketArgument" },
-        { "include": "#escape" },
         { "include": "#quoted" },
         { "include": "#generatorExpression" },
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" },
         { "include": "#boolean" },
-        { "include": "#knownVariables" }
+        { "include": "#knownVariables" },
+        { "include": "#unquoted" }
       ]
     },
     "nestedParens": {

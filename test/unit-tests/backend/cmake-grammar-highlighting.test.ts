@@ -1,6 +1,8 @@
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as textmate from 'vscode-textmate';
+import * as oniguruma from 'vscode-oniguruma';
 
 interface GrammarPattern {
     include?: string;
@@ -57,7 +59,99 @@ function toJavaScriptRegex(pattern: GrammarPattern): RegExp {
     return new RegExp(pattern.match!.replace(/\(\?i:/g, '(?:'), 'i');
 }
 
+async function tokenizeLines(lines: string[]): Promise<textmate.IToken[][]> {
+    const wasm = fs.readFileSync(require.resolve('vscode-oniguruma/release/onig.wasm'));
+    await oniguruma.loadWASM(wasm.buffer.slice(wasm.byteOffset, wasm.byteOffset + wasm.byteLength) as ArrayBuffer);
+
+    const grammarPath = path.join(__dirname, '..', '..', '..', 'syntaxes', 'CMake.tmLanguage.json');
+    const registry = new textmate.Registry({
+        onigLib: Promise.resolve({
+            createOnigScanner: sources => new oniguruma.OnigScanner(sources),
+            createOnigString: source => new oniguruma.OnigString(source)
+        }),
+        loadGrammar: async scopeName => scopeName === 'source.cmake'
+            ? textmate.parseRawGrammar(fs.readFileSync(grammarPath, 'utf8'), grammarPath)
+            : null
+    });
+    const grammar = await registry.loadGrammar('source.cmake');
+    expect(grammar).to.not.equal(null);
+
+    let ruleStack = textmate.INITIAL;
+    return lines.map(line => {
+        const result = grammar!.tokenizeLine(line, ruleStack);
+        ruleStack = result.ruleStack;
+        return result.tokens;
+    });
+}
+
+function scopesAt(tokens: textmate.IToken[], offset: number): string[] {
+    const token = tokens.find(candidate => candidate.startIndex <= offset && offset < candidate.endIndex);
+    expect(token, `expected a token at offset ${offset}`).to.not.equal(undefined);
+    return token!.scopes;
+}
+
 suite('[CMake grammar highlighting]', () => {
+    test('escaped quotes stay in one unquoted argument and do not swallow the next command (#5135)', async () => {
+        const line = '    add_compile_definitions(ALTITUDE_TEXT=L\\"${ALTITUDE}\\")';
+        const [, , argumentTokens, endifTokens, messageTokens] = await tokenizeLines([
+            'set(ALTITUDE "328000.314159")',
+            'if(ALTITUDE)',
+            line,
+            'endif()',
+            'message(STATUS "after")'
+        ]);
+
+        for (const quoteOffset of [line.indexOf(String.raw`\"`), line.lastIndexOf(String.raw`\"`)]) {
+            expect(scopesAt(argumentTokens, quoteOffset)).to.include('string.unquoted.cmake');
+            expect(scopesAt(argumentTokens, quoteOffset)).to.include('constant.character.escape.cmake');
+            expect(scopesAt(argumentTokens, quoteOffset + 1)).to.include('constant.character.escape.cmake');
+        }
+        expect(scopesAt(argumentTokens, line.indexOf('ALTITUDE_TEXT'))).to.include('string.unquoted.cmake');
+        expect(scopesAt(argumentTokens, line.indexOf('${ALTITUDE}'))).to.include('string.unquoted.cmake');
+        expect(scopesAt(argumentTokens, line.indexOf('${ALTITUDE}'))).to.include('variable.other.cmake');
+        expect(scopesAt(endifTokens, 0)).to.include('keyword.control.conditional.cmake');
+        expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
+        expect(scopesAt(messageTokens, 0)).to.not.include('string.quoted.double.cmake');
+    });
+
+    test('escaped semicolons keep generator-like text in the unquoted argument (#5136)', async () => {
+        for (const argument of [String.raw`prefix\;$<literal`, String.raw`\;$<literal`]) {
+            const line = `file(TO_CMAKE_PATH ${argument} result)`;
+            const [fileTokens, messageTokens] = await tokenizeLines([line, 'message(STATUS "after")']);
+            const escapedSemicolon = line.indexOf(String.raw`\;`);
+            const generatorLikeText = line.indexOf('$<literal');
+
+            expect(scopesAt(fileTokens, escapedSemicolon)).to.include('string.unquoted.cmake');
+            expect(scopesAt(fileTokens, escapedSemicolon)).to.include('constant.character.escape.cmake');
+            expect(scopesAt(fileTokens, generatorLikeText)).to.include('string.unquoted.cmake');
+            expect(scopesAt(fileTokens, generatorLikeText)).to.not.include('meta.generator-expression.cmake');
+            expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
+            expect(scopesAt(messageTokens, 0)).to.not.include('meta.generator-expression.cmake');
+        }
+    });
+
+    test('bracket openers inside unquoted arguments do not swallow following commands (#5189)', async () => {
+        for (const argument of [String.raw`a[=[tail`, String.raw`a\#[=[tail`, String.raw`\#[=[tail`]) {
+            const line = `set(VAR ${argument}`;
+            const [setTokens, closingTokens, messageTokens] = await tokenizeLines([
+                line,
+                ')',
+                'message(STATUS "after")'
+            ]);
+
+            const openerScopes = scopesAt(setTokens, line.indexOf('[=['));
+            expect(openerScopes).to.include('string.unquoted.cmake');
+            expect(openerScopes).to.not.include('variable.parameter.cmake');
+            expect(scopesAt(closingTokens, 0)).to.include('punctuation.section.arguments.end.cmake');
+            expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
+            expect(scopesAt(messageTokens, 0)).to.not.include('variable.parameter.cmake');
+        }
+
+        const bracketArgument = 'set(VAR [=[tail]=])';
+        const [bracketTokens] = await tokenizeLines([bracketArgument]);
+        expect(scopesAt(bracketTokens, bracketArgument.indexOf('[=['))).to.include('variable.parameter.cmake');
+    });
+
     test('add_library/add_executable arguments are scoped by a dedicated rule (#5083)', () => {
         const grammar = loadGrammar();
         const scopedTargetCommand = grammar.repository.scopedTargetCommand;
