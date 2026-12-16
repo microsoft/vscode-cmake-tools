@@ -2,6 +2,9 @@
 
 ## 1.26
 
+Features:
+- Add a `cmakeArgs` option to `cmake` script debug launch configurations for passing arguments such as `-D` definitions to CMake. They are placed before `-P` so CMake applies them in script mode. [#5168](https://github.com/microsoft/vscode-cmake-tools/issues/5168) [@orshih6](https://github.com/orshih6)
+
 Improvements:
 - Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
