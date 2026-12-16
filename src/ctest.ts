@@ -2425,14 +2425,20 @@ export class CTestDriver implements vscode.Disposable {
             // A test command that is not a CMake executable target (a wrapper such as bash, mpiexec or cmake -E)
             // still usually runs something this project builds, so fall back to the default build rather than
             // skipping the build entirely. Selections that resolve completely keep the targeted build from #4515.
-            const buildTargets = resolution.unresolvedPrograms.length === 0 ? resolution.targets : undefined;
+            let buildTargets = resolution.unresolvedPrograms.length === 0 ? resolution.targets : undefined;
             let success: boolean = true;
             try {
                 if (extensionManager !== undefined && extensionManager !== null) {
                     extensionManager.cleanOutputChannel();
                 }
+                if (!buildTargets && resolution.targets.length > 0) {
+                    // The project's default build can omit directly selected tests (for example with a pinned target).
+                    const defaultTargets = await project.getDefaultBuildTargets();
+                    const fallbackTargets = defaultTargets?.length ? defaultTargets : [await project.allTargetName];
+                    buildTargets = [...new Set([...fallbackTargets, ...resolution.targets])];
+                }
                 for (const program of resolution.unresolvedPrograms) {
-                    log.info(localize('test.target.not.resolved.fallback', 'Test program \'{0}\' is not a known CMake executable target; building the default target(s) instead.', program));
+                    log.info(localize('test.target.not.resolved.fallback', 'Test program \'{0}\' is not a known CMake executable target; including the default target(s) in the build.', program));
                 }
                 const buildResult = await project.build(buildTargets, false, false);
                 if (buildResult.exitCode !== 0) {

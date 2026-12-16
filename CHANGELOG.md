@@ -18,7 +18,7 @@ Bug Fixes:
 - Fix "Use kits and variants" in the prompt for an unsupported presets file version switching every folder of a multi-root workspace to kits instead of only the folder with that presets file. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
 - Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
-- Fix Test Explorer "build before run" skipping the build for CTest tests whose command is a wrapper program instead of a known CMake executable target. Such tests now fall back to the project's default build while tests that map directly to executable targets still use the targeted build. [#5094](https://github.com/microsoft/vscode-cmake-tools/issues/5094)
+- Fix Test Explorer "build before run" skipping the build for CTest tests that run through a wrapper. Build the project's default targets for wrapped tests without dropping any directly selected test targets. [#5094](https://github.com/microsoft/vscode-cmake-tools/issues/5094)
 
 ## 1.25.10
 
