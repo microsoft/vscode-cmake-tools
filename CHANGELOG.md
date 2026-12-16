@@ -2,6 +2,9 @@
 
 ## 1.26
 
+Features:
+- Add a `cmakeArgs` option to `cmake` script debug launch configurations for passing arguments such as `-D` definitions to CMake. They are placed before `-P` so CMake applies them in script mode. [#5168](https://github.com/microsoft/vscode-cmake-tools/issues/5168) [@orshih6](https://github.com/orshih6)
+
 Improvements:
 - Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
@@ -13,6 +16,7 @@ Bug Fixes:
 - Fix configure failing when `cmake.generator` or `cmake.preferredGenerators` names a generator with incorrect casing (for example `ninja` instead of `Ninja`). The name is now normalized to the canonical CMake generator name. [#917](https://github.com/microsoft/vscode-cmake-tools/issues/917) [@krishmittal1301](https://github.com/krishmittal1301)
 - Fix CMake Tools not switching between kits and presets when `CMakePresets.json` or `CMakeUserPresets.json` is created or deleted while a folder is open and `cmake.useCMakePresets` is `auto`. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix "Use kits and variants" in the prompt for an unsupported presets file version switching every folder of a multi-root workspace to kits instead of only the folder with that presets file. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
 - Fix CMake syntax highlighting treating escaped quotes in unquoted arguments as the start of an unterminated quoted string. [#5135](https://github.com/microsoft/vscode-cmake-tools/issues/5135) [@asamy](https://github.com/asamy)
 
 ## 1.25.10
