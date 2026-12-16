@@ -128,7 +128,26 @@ suite('[CMake grammar highlighting]', () => {
             expect(scopesAt(fileTokens, escapedSemicolon)).to.include('string.unquoted.cmake');
             expect(scopesAt(fileTokens, escapedSemicolon)).to.include('constant.character.escape.cmake');
             expect(scopesAt(fileTokens, generatorLikeText)).to.include('string.unquoted.cmake');
-            expect(scopesAt(fileTokens, generatorLikeText)).to.not.include('meta.generator-expression.cmake');
+            expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
+            expect(scopesAt(messageTokens, 0)).to.not.include('meta.generator-expression.cmake');
+            expect(scopesAt(messageTokens, 'message('.length)).to.include('keyword.other.cmake');
+        }
+    });
+
+    test('nested generator expressions retain their scopes inside escaped arguments (#5136)', async () => {
+        for (const argument of [String.raw`$<$<CONFIG:Debug>:NAME=\"x\">`, String.raw`prefix\;$<$<CONFIG:Debug>:NAME=\"x\">`]) {
+            const line = `set(RESULT ${argument})`;
+            const [setTokens, messageTokens] = await tokenizeLines([line, 'message(STATUS "after")']);
+            const outerStart = line.indexOf('$<');
+            const innerStart = line.indexOf('$<', outerStart + 2);
+            const escapedQuote = line.indexOf(String.raw`\"`);
+
+            expect(scopesAt(setTokens, outerStart)).to.include('string.unquoted.cmake');
+            expect(scopesAt(setTokens, outerStart)).to.include('meta.generator-expression.cmake');
+            expect(scopesAt(setTokens, innerStart).filter(scope => scope === 'meta.generator-expression.cmake')).to.have.length(2);
+            expect(scopesAt(setTokens, line.indexOf('CONFIG'))).to.include('keyword.other.generator-expression.cmake');
+            expect(scopesAt(setTokens, escapedQuote)).to.include('constant.character.escape.cmake');
+            expect(scopesAt(setTokens, escapedQuote)).to.include('meta.generator-expression.cmake');
             expect(scopesAt(messageTokens, 0)).to.include('support.function.cmake');
             expect(scopesAt(messageTokens, 0)).to.not.include('meta.generator-expression.cmake');
             expect(scopesAt(messageTokens, 'message('.length)).to.include('keyword.other.cmake');

@@ -84,6 +84,7 @@
       "end": "(?=\\s|[()#\"]|$)",
       "patterns": [
         { "include": "#escape" },
+        { "include": "#escapedGeneratorExpression" },
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" }
@@ -128,6 +129,25 @@
       "endCaptures": { "0": { "name": "punctuation.definition.generator-expression.end.cmake" } },
       "patterns": [
         { "include": "#generatorExpression" },
+        { "include": "#variableReference" },
+        { "include": "#envVariableReference" },
+        { "include": "#cacheVariableReference" },
+        {
+          "name": "keyword.other.generator-expression.cmake",
+          "match": "[A-Za-z_][A-Za-z0-9_]*"
+        }
+      ]
+    },
+    "escapedGeneratorExpression": {
+      "comment": "Inside an escaped unquoted argument, stop an unclosed generator expression at an argument boundary.",
+      "name": "meta.generator-expression.cmake",
+      "begin": "(?<!\\\\)\\$<",
+      "beginCaptures": { "0": { "name": "punctuation.definition.generator-expression.begin.cmake" } },
+      "end": ">|(?=\\s|[()#\"]|$)",
+      "endCaptures": { "0": { "name": "punctuation.definition.generator-expression.end.cmake" } },
+      "patterns": [
+        { "include": "#escape" },
+        { "include": "#escapedGeneratorExpression" },
         { "include": "#variableReference" },
         { "include": "#envVariableReference" },
         { "include": "#cacheVariableReference" },
