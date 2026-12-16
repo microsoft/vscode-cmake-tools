@@ -147,9 +147,10 @@ export class WorkflowDriver implements vscode.Disposable {
                         )
                     );
                     // Build the targets of the step's build preset, like `cmake --workflow` does, instead of
-                    // the target selected in the side bar. A preset without targets keeps the old behavior.
+                    // the target selected in the side bar. A preset without targets (or with an empty string)
+                    // keeps the old behavior.
                     const presetTargets = prj.buildPreset?.targets;
-                    await prj.runBuild(util.isString(presetTargets) ? [presetTargets] : presetTargets);
+                    await prj.runBuild(util.isString(presetTargets) ? (presetTargets ? [presetTargets] : undefined) : presetTargets);
 
                     break;
 

@@ -67,4 +67,9 @@ suite('WorkflowDriver build step', () => {
         const builds = await runBuildStep({ name: 'build', configurePreset: 'configure' });
         expect(builds).to.deep.equal([undefined]);
     });
+
+    test('falls back to the default build target when the build preset targets is an empty string', async () => {
+        const builds = await runBuildStep({ name: 'build', configurePreset: 'configure', targets: '' });
+        expect(builds).to.deep.equal([undefined]);
+    });
 });
