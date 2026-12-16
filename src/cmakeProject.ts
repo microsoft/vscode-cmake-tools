@@ -174,6 +174,7 @@ export interface ConfigureCancelInformation {
 export class CMakeProject {
     private wasUsingCMakePresets: boolean | undefined;
     private onDidOpenTextDocumentListener: vscode.Disposable | undefined;
+    private _useCMakePresetsChangeInProgress: Promise<void> = Promise.resolve();
     private disposables: vscode.Disposable[] = [];
     private readonly onUseCMakePresetsChangedEmitter = new vscode.EventEmitter<boolean>();
     public projectController: ProjectController | undefined;
@@ -977,7 +978,8 @@ export class CMakeProject {
             this.communicationModeSub,
             this.cmakePathSub,
             this.languageServerOnlyModeSub,
-            this.shellSub
+            this.shellSub,
+            ...this.disposables
         ]) {
             sub.dispose();
         }
@@ -1451,7 +1453,7 @@ export class CMakeProject {
         this.kitsController = await KitsController.init(this);
         this.presetsController = await PresetsController.init(this, this.kitsController, this.isMultiProjectFolder);
 
-        await this.doUseCMakePresetsChange();
+        await this.doUseCMakePresetsChange(undefined, true);
 
         // Only initialize the variant manager when not using presets
         if (!this.useCMakePresets) {
@@ -1474,8 +1476,8 @@ export class CMakeProject {
             });
         });
 
-        this.disposables.push(this.onPresetsChanged(() => this.doUseCMakePresetsChange()));
-        this.disposables.push(this.onUserPresetsChanged(() => this.doUseCMakePresetsChange()));
+        this.disposables.push(this.onPresetsChanged(() => rollbar.invokeAsync(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), () => this.doUseCMakePresetsChange())));
+        this.disposables.push(this.onUserPresetsChanged(() => rollbar.invokeAsync(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), () => this.doUseCMakePresetsChange())));
     }
 
     public async hasPresetsFiles(): Promise<boolean> {
@@ -1485,44 +1487,61 @@ export class CMakeProject {
         return false;
     }
 
-    async doUseCMakePresetsChange(useCMakePresets?: string) {
-        if (useCMakePresets === undefined) {
-            useCMakePresets = this.workspaceContext.config.useCMakePresets;
-        }
-        const usingCMakePresets = useCMakePresets === 'always' ? true : useCMakePresets === 'never' ? false : await this.hasPresetsFiles();
+    // Concurrent calls are serialized so that an awaited call does not return while a change started by
+    // the presets changed listeners is still running. Don't await this from inside a change or a presets reload,
+    // since a change to presets waits for the reload.
+    async doUseCMakePresetsChange(useCMakePresets?: string, autoSelectSinglePreset: boolean = false) {
+        const doChange = async () => {
+            const shouldUseCMakePresets = async (setting: string) => setting === 'always' ? true : setting === 'never' ? false : this.hasPresetsFiles();
+            let usingCMakePresets = await shouldUseCMakePresets(useCMakePresets ?? this.workspaceContext.config.useCMakePresets);
 
-        if (usingCMakePresets !== this.wasUsingCMakePresets) {
-            this.wasUsingCMakePresets = usingCMakePresets;
-            await this.setUseCMakePresets(usingCMakePresets);
-            await this.initializeKitOrPresets();
-            const config = this.workspaceContext.config;
-            if (usingCMakePresets) {
-                const setPresetsFileLanguageMode = (document: vscode.TextDocument) => {
-                    const fileName = path.basename(document.uri.fsPath);
-                    if (util.isFileInsideFolder(document.uri, this.folderPath) && fileName === 'CMakePresets.json' || fileName === 'CMakeUserPresets.json') {
-                        if (config.allowCommentsInPresetsFile && document.languageId !== 'jsonc') {
-                            // setTextDocumentLanguage will trigger onDidOpenTextDocument
-                            void vscode.languages.setTextDocumentLanguage(document, 'jsonc');
-                        } else if (!config.allowCommentsInPresetsFile && document.languageId !== 'json') {
-                            void vscode.languages.setTextDocumentLanguage(document, 'json');
-                        }
-                    }
-                };
-
-                this.onDidOpenTextDocumentListener = vscode.workspace.onDidOpenTextDocument(document =>
-                    setPresetsFileLanguageMode(document)
-                );
-
-                vscode.workspace.textDocuments.forEach(document => setPresetsFileLanguageMode(document));
-            } else {
-                if (this.onDidOpenTextDocumentListener) {
-                    this.onDidOpenTextDocumentListener.dispose();
-                    this.onDidOpenTextDocumentListener = undefined;
+            if (usingCMakePresets && usingCMakePresets !== this.wasUsingCMakePresets) {
+                // The presets changed events fire while the presets are being reloaded, before all presets files
+                // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
+                try {
+                    await this.presetsController.waitForReapply();
+                } catch {
+                    // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
                 }
+                // The reload may have waited for the user, who can choose kits there. Decide again with the current setting.
+                usingCMakePresets = await shouldUseCMakePresets(this.workspaceContext.config.useCMakePresets);
             }
 
-            this.onUseCMakePresetsChangedEmitter.fire(usingCMakePresets);
-        }
+            if (usingCMakePresets !== this.wasUsingCMakePresets) {
+                this.wasUsingCMakePresets = usingCMakePresets;
+                await this.setUseCMakePresets(usingCMakePresets);
+                await this.initializeKitOrPresets(autoSelectSinglePreset);
+                const config = this.workspaceContext.config;
+                if (usingCMakePresets) {
+                    const setPresetsFileLanguageMode = (document: vscode.TextDocument) => {
+                        const fileName = path.basename(document.uri.fsPath);
+                        if (util.isFileInsideFolder(document.uri, this.folderPath) && fileName === 'CMakePresets.json' || fileName === 'CMakeUserPresets.json') {
+                            if (config.allowCommentsInPresetsFile && document.languageId !== 'jsonc') {
+                                // setTextDocumentLanguage will trigger onDidOpenTextDocument
+                                void vscode.languages.setTextDocumentLanguage(document, 'jsonc');
+                            } else if (!config.allowCommentsInPresetsFile && document.languageId !== 'json') {
+                                void vscode.languages.setTextDocumentLanguage(document, 'json');
+                            }
+                        }
+                    };
+
+                    this.onDidOpenTextDocumentListener = vscode.workspace.onDidOpenTextDocument(document =>
+                        setPresetsFileLanguageMode(document)
+                    );
+
+                    vscode.workspace.textDocuments.forEach(document => setPresetsFileLanguageMode(document));
+                } else {
+                    if (this.onDidOpenTextDocumentListener) {
+                        this.onDidOpenTextDocumentListener.dispose();
+                        this.onDidOpenTextDocumentListener = undefined;
+                    }
+                }
+
+                this.onUseCMakePresetsChangedEmitter.fire(usingCMakePresets);
+            }
+        };
+        this._useCMakePresetsChangeInProgress = this._useCMakePresetsChangeInProgress.then(doChange, doChange);
+        return this._useCMakePresetsChangeInProgress;
     }
     /**
      * Call configurePresets, buildPresets, testPresets, packagePresets or workflowPresets to get the latest presets when the event is fired.
@@ -1538,15 +1557,24 @@ export class CMakeProject {
         return this.presetsController.onUserPresetsChanged(listener);
     }
 
-    async initializeKitOrPresets() {
+    /**
+     * @param autoSelectSinglePreset When no configure preset is remembered, select the configure preset
+     * automatically if it is the only one that can be selected. Only used when the project is initialized.
+     */
+    async initializeKitOrPresets(autoSelectSinglePreset: boolean = false) {
         if (this.useCMakePresets) {
             const latestConfigPresetName = this.workspaceContext.state.getConfigurePresetName(this.folderName, this.isMultiProjectFolder);
-            if (latestConfigPresetName) {
-                // Check if the latest configurePresetName from the previous session is still valid.
+            if (latestConfigPresetName || autoSelectSinglePreset) {
                 const presets = await this.presetsController.getAllConfigurePresets();
-                const latestConfigPreset: preset.ConfigurePreset | undefined = presets.find(preset => preset.name === latestConfigPresetName);
-                if (latestConfigPreset && !latestConfigPreset.hidden) {
-                    await this.presetsController.setConfigurePreset(latestConfigPresetName);
+                const presetName = preset.getConfigurePresetToSelectOnInit(latestConfigPresetName ?? undefined, presets, this.presetsController.getOsName(), {
+                    autoSelectSinglePreset,
+                    languageServerOnlyMode: this.workspaceContext.config.languageServerOnlyMode
+                });
+                if (presetName) {
+                    if (presetName !== latestConfigPresetName) {
+                        log.info(localize('auto.select.only.config.preset', 'Automatically selecting configure preset {0} because it is the only one available.', presetName));
+                    }
+                    await this.presetsController.setConfigurePreset(presetName);
                 }
             }
         } else {
