@@ -126,6 +126,7 @@ export class CMakeLegacyDriver extends CMakeDriver {
             this.configureProcess = child;
             const result = await child.result;
             this.configureProcess = null;
+            this.recordConfigureResult(binaryDir, result.retc === 0);
             if (result.retc === 0 && (!configurePreset || (configurePreset && defaultConfigurePresetName && configurePreset.name === defaultConfigurePresetName))) {
                 this._needsReconfigure = false;
             }

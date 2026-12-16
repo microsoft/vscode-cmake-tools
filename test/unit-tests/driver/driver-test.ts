@@ -117,6 +117,43 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(1);
         }).timeout(300000); // Increased from 90s → 180s → 300s; macOS-26 arm64 runners can take >3min for this cmake configure-and-fail subprocess
 
+        test('A failed configure is remembered for its build directory', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            const buildDirectoryA = config.buildDirectory(false);
+            const binaryDirB = path.join(defaultWorkspaceFolder, 'build-b');
+            cleanupBuildDir(binaryDirB);
+            try {
+                driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+                expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+                expect(driver.lastConfigureFailed).to.be.false;
+
+                // CMake stops with an error for a missing initial cache file, also in an already configured build directory.
+                const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+                expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+                expect(driver.lastConfigureFailed).to.be.true;
+
+                // Another build directory is not affected, and configuring it does not clear the failure of the first one.
+                config.updatePartial({ buildDirectory: binaryDirB }, false);
+                await driver.refreshSettings();
+                expect(driver.lastConfigureFailed).to.be.false;
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+                expect(driver.lastConfigureFailed).to.be.false;
+
+                config.updatePartial({ buildDirectory: buildDirectoryA }, false);
+                await driver.refreshSettings();
+                expect(driver.lastConfigureFailed).to.be.true;
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+                expect(driver.lastConfigureFailed).to.be.false;
+            } finally {
+                cleanupBuildDir(binaryDirB);
+            }
+        }).timeout(300000);
+
         test('Build', async function () {
             const config = ConfigurationReader.create();
             const executable = await getCMakeExecutableInformation(cmakePath);

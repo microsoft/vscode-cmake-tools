@@ -180,12 +180,14 @@ export class CMakeServerDriver extends CMakeDriver {
                 }
                 await cl.configure({ cacheArguments: args });
                 await cl.compute();
+                this.recordConfigureResult(this.binaryDir, true);
             } catch (e) {
                 if (e instanceof ServerError) {
                     log.error(localize('cmake.configure.error', 'Error during CMake configure: {0}', errorToString(e)));
                     if (e.stack) {
                         log.debug(e.stack);
                     }
+                    this.recordConfigureResult(this.binaryDir, false);
                     return 1;
                 } else {
                     throw e;

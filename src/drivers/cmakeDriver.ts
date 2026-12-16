@@ -186,6 +186,27 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return this._needsReconfigure;
     }
 
+    private readonly failedConfigureBinaryDirs = new Set<string>();
+    /**
+     * Remember whether the last configure of a build directory failed. A failed configure leaves the files of the
+     * last successful one in the build directory, such as its CTest test list.
+     */
+    protected recordConfigureResult(binaryDir: string, succeeded: boolean): void {
+        const key = util.platformNormalizePath(binaryDir);
+        if (succeeded) {
+            this.failedConfigureBinaryDirs.delete(key);
+        } else {
+            this.failedConfigureBinaryDirs.add(key);
+        }
+    }
+
+    /**
+     * True when the last configure of the current build directory failed.
+     */
+    public get lastConfigureFailed(): boolean {
+        return this.failedConfigureBinaryDirs.has(util.platformNormalizePath(this.binaryDir));
+    }
+
     protected async doPreCleanConfigure(): Promise<void> {
         return Promise.resolve();
     }
