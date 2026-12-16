@@ -143,6 +143,18 @@ export class ExtensionManager implements vscode.Disposable {
     private contextValues: {[key: string]: any} = {};
     private extensionActiveCommandsInfo: ExtensionActiveCommandsInfo | null = null;
     private localizedStrings: {[key: string]: string} = {};
+    /**
+     * Whether the automatic workspace-open flow should prompt the given project
+     * without stealing the user's quick pick (#5000). The state lives on the
+     * project itself so it is scoped per folder: one folder clearing it (for
+     * example because its notification was already shown) must not affect any
+     * other folder that is still starting up. Applies only to automatic
+     * prompts; explicit user actions (CMake: Configure, status bar, palette)
+     * always show the regular modal picker.
+     */
+    private shouldNotifyInsteadOfPrompt(project: CMakeProject): boolean {
+        return project.isStartupPromptSuppressed();
+    }
     private onDidChangeActiveTextEditorSub: vscode.Disposable = new DummyDisposable();
     private readonly extensionActiveCommandsEmitter = new vscode.EventEmitter<void>();
     private readonly workspaceConfig: ConfigurationReader = ConfigurationReader.create();
@@ -600,6 +612,16 @@ export class ExtensionManager implements vscode.Disposable {
             if (cmakeProject.configurePreset) {
                 return true;
             }
+            // During workspace-open auto-prompts we must not pop the modal picker, since
+            // that would cancel whatever quick pick the user or another extension opened
+            // during activation (#5000). Surface the need via a non-modal notification
+            // and let the user invoke the manual command from the button or the status
+            // bar / palette. The notification is fire-and-forget so it cannot block
+            // whatever called us.
+            if (this.shouldNotifyInsteadOfPrompt(cmakeProject)) {
+                void this.notifyMissingConfigurePreset(cmakeProject);
+                return false;
+            }
             const didChoosePreset = await this.selectConfigurePreset(cmakeProject.workspaceFolder, reconfigureAfterSelection);
             if (!didChoosePreset && !cmakeProject.configurePreset) {
                 return false;
@@ -619,6 +641,11 @@ export class ExtensionManager implements vscode.Disposable {
                 await cmakeProject.kitsController.setKitByName(SpecialKits.Unspecified);
                 return true;
             }
+            // See the matching comment in the presets branch above for the rationale.
+            if (this.shouldNotifyInsteadOfPrompt(cmakeProject)) {
+                void this.notifyMissingKit(cmakeProject);
+                return false;
+            }
             // Ask the user what they want.
             const didChooseKit = await this.selectKit(cmakeProject.workspaceFolder, cmakeProject.folderPath, reconfigureAfterSelection);
             if (!didChooseKit && !cmakeProject.activeKit) {
@@ -628,6 +655,83 @@ export class ExtensionManager implements vscode.Disposable {
             // Return whether we have an active kit defined.
             return !!cmakeProject.activeKit;
         }
+    }
+
+    /**
+     * Show a non-modal notification prompting the user to pick a configure preset.
+     * Used on workspace open so we do not steal the user's active quick pick (#5000).
+     * The button invokes the manual selection command, which then runs the regular
+     * modal picker path.
+     */
+    private async notifyMissingConfigurePreset(cmakeProject: CMakeProject): Promise<void> {
+        const selectButton = localize('startup.select.configure.preset.button', 'Select Configure Preset');
+        const chosen = await vscode.window.showInformationMessage(
+            localize(
+                'startup.missing.configure.preset',
+                'CMake Tools needs a configure preset to build {0}. Click "Select Configure Preset" to choose one.',
+                cmakeProject.folderName
+            ),
+            selectButton
+        );
+        if (chosen === selectButton) {
+            // Clicking the button is an explicit user action, so open the modal picker
+            // even if this project's startup flow is still running (#5000). Only this
+            // project is affected; sibling folders keep their own prompt state.
+            cmakeProject.clearStartupPromptSuppression();
+            // Skip the selection-time automatic reconfigure: the guaranteed configure
+            // below is the one configure this path runs, so the project is never
+            // configured twice (with `cmake.automaticReconfigure` on) and is always
+            // configured once (with it off). Mirrors the kit handler below.
+            await this.selectConfigurePreset(cmakeProject.workspaceFolder, false);
+            await this.configureAfterStartupPromptSelection(cmakeProject, ConfigureTrigger.selectConfigurePreset);
+        }
+    }
+
+    /**
+     * Show a non-modal notification prompting the user to pick a kit. Mirrors
+     * `notifyMissingConfigurePreset`; see #5000 for the reason this exists.
+     */
+    private async notifyMissingKit(cmakeProject: CMakeProject): Promise<void> {
+        const selectButton = localize('startup.select.kit.button', 'Select Kit');
+        const chosen = await vscode.window.showInformationMessage(
+            localize(
+                'startup.missing.kit',
+                'CMake Tools needs a kit to build {0}. Click "Select Kit" to choose one.',
+                cmakeProject.folderName
+            ),
+            selectButton
+        );
+        if (chosen === selectButton) {
+            // Clicking the button is an explicit user action, so open the modal picker
+            // even if this project's startup flow is still running (#5000). Only this
+            // project is affected; sibling folders keep their own prompt state.
+            cmakeProject.clearStartupPromptSuppression();
+            // Skip the selection-time automatic reconfigure: the guaranteed configure
+            // below is the one configure this path runs, so the project is never
+            // configured twice (with `cmake.automaticReconfigure` on) and is always
+            // configured once (with it off, or when `[Unspecified]` was picked).
+            await this.selectKit(cmakeProject.workspaceFolder, cmakeProject.folderPath, false);
+            // The kits controller only auto-reconfigures when `cmake.automaticReconfigure`
+            // is on and a concrete kit (not `[Unspecified]`) was picked. On the
+            // workspace-open flow the folder was opening because the user opted into
+            // configure-on-open, so honor `cmake.configureOnOpen` here regardless of
+            // those two conditions (#5000 review).
+            await this.configureAfterStartupPromptSelection(cmakeProject, ConfigureTrigger.selectKit);
+        }
+    }
+
+    /**
+     * After a kit or configure preset was picked from the workspace-open notification,
+     * configure the folder when `cmake.configureOnOpen` is on. The selection helpers
+     * are invoked with `reconfigureAfterSelection=false`, so this is the single
+     * guaranteed configure: without it no configure would run when
+     * `cmake.automaticReconfigure` is off or when `[Unspecified]` was picked.
+     */
+    private async configureAfterStartupPromptSelection(cmakeProject: CMakeProject, trigger: ConfigureTrigger): Promise<void> {
+        if (!cmakeProject.workspaceContext.config.configureOnOpen) {
+            return;
+        }
+        await this.configureExtensionInternal(trigger, cmakeProject);
     }
 
     /**
@@ -777,6 +881,21 @@ export class ExtensionManager implements vscode.Disposable {
             log.debug('Skipping CMake project integration during workspace open because language-server-only mode is enabled.');
             return;
         }
+        // The startup path may end up asking the user to pick a kit, configure preset,
+        // or CMakeLists.txt. Those prompts run during extension activation, so popping
+        // a modal would cancel any quick pick the user or another extension already
+        // has on screen. Suppress the automatic modal for this folder only (#5000):
+        // the helpers show a non-modal notification instead, and the state lives on
+        // the project so one folder's startup does not affect any other folder.
+        project.suppressStartupPrompt();
+        try {
+            await this.postWorkspaceOpenImpl(project);
+        } finally {
+            project.clearStartupPromptSuppression();
+        }
+    }
+
+    private async postWorkspaceOpenImpl(project: CMakeProject) {
         const rootFolder: vscode.WorkspaceFolder = project.workspaceFolder;
         // Scan for kits even under presets mode, so we can create presets from compilers.
         // Silent re-scan when detecting a breaking change in the kits definition.
@@ -794,7 +913,11 @@ export class ExtensionManager implements vscode.Disposable {
             // configureOnOpen (the handler only auto-configures when configureOnOpen is enabled), so a
             // nested project still surfaces its UI instead of staying hidden.
             if (hascmakelists) {
-                await project.cmakePreConditionProblemHandler(CMakePreconditionProblems.MissingCMakeListsFile, false, project.workspaceContext.config);
+                // Pass `true` for `isAutomaticPrompt` so the precondition handler shows a
+                // non-modal notification when it cannot auto-detect a CMakeLists.txt, instead
+                // of popping a quick pick during activation (#5000). The notification's
+                // button opens the manual picker.
+                await project.cmakePreConditionProblemHandler(CMakePreconditionProblems.MissingCMakeListsFile, false, project.workspaceContext.config, true);
             }
         } else {
             if (shouldConfigure) {
