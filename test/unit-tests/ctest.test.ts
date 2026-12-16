@@ -178,6 +178,65 @@ suite('CTest test', () => {
             }
         });
 
+        test('A failing test whose CTest details name a skip reason is still reported as failed', async () => {
+            // Each test printed <CTestDetails>reason</CTestDetails>, which CTest reports as its "Completion Status".
+            const result = await readTestResultsFile(getTestResourceFilePath('TestResults7.xml'));
+            const failingTests = [
+                { name: 'details_fail_disabled', completionStatus: 'Disabled' },
+                { name: 'details_fail_skipcode', completionStatus: 'SKIP_RETURN_CODE=0' },
+                { name: 'details_fail_regex', completionStatus: 'SKIP_REGULAR_EXPRESSION_MATCHED' }
+            ];
+            const driver = new CTestDriver({ config: { ctestFailurePatterns: [] } } as any);
+
+            for (const { name, completionStatus } of failingTests) {
+                const failing = result!.site.testing.test.find(t => t.name === name)!;
+                expect(failing.status).to.eq('failed');
+                expect(failing.measurements.get('Completion Status')?.value).to.eq(completionStatus);
+                expect(failing.measurements.get('Exit Value')?.value).to.eq('1');
+
+                const { run, calls } = makeRun();
+                const returnCode = (driver as any).testResultsAnalysis(failing, makeTestItem(name), 0, run);
+
+                expect(calls.failed).to.deep.eq([name]);
+                expect(calls.skipped).to.be.empty;
+                expect(calls.errored).to.be.empty;
+                expect(calls.passed).to.be.empty;
+                expect(returnCode).to.eq(-1);
+            }
+        });
+
+        test('A test whose executable CTest cannot find is still reported as errored', async () => {
+            const result = await readTestResultsFile(getTestResourceFilePath('TestResults7.xml'));
+            const missing = result!.site.testing.test.find(t => t.name === 'missing')!;
+            expect(missing.status).to.eq('notrun');
+            expect(missing.measurements.get('Completion Status')?.value).to.eq('Unable to find executable');
+            const driver = new CTestDriver({} as any);
+            const { run, calls } = makeRun();
+
+            const returnCode = (driver as any).testResultsAnalysis(missing, makeTestItem('missing'), 0, run);
+
+            expect(calls.errored).to.deep.eq(['missing']);
+            expect(calls.skipped).to.be.empty;
+            expect(calls.failed).to.be.empty;
+            expect(calls.passed).to.be.empty;
+            expect(returnCode).to.eq(-1);
+        });
+
+        test('Without the Test Explorer, a failing test whose CTest details say "Disabled" still fails the run', async () => {
+            const disabled = (await readTestResultsFile(getTestResourceFilePath('TestResults5.xml')))!.site.testing.test.find(t => t.name === 'Suite2.DoesntRun')!;
+            const failing = (await readTestResultsFile(getTestResourceFilePath('TestResults7.xml')))!.site.testing.test.find(t => t.name === 'details_fail_disabled')!;
+            const runDirectly = async (test: typeof failing) => {
+                const driver = new CTestDriver({ config: { ctestDefaultArgs: [], ctestArgs: [] }, getCTestPath: async () => 'ctest' } as any);
+                sinon.stub(driver as any, 'getCTestArgs').resolves([]);
+                sinon.stub(driver as any, 'runCTestImpl').resolves({ site: { $: {}, testing: { testList: [test.fullName], test: [test] } } });
+                return (await (driver as any).runCTestDirectly({ useCMakePresets: false }, false, undefined)).exitCode;
+            };
+
+            // A disabled test does not fail the run (#4267); a failing test only printed "Disabled" as its details.
+            expect(await runDirectly(disabled)).to.eq(0);
+            expect(await runDirectly(failing)).to.eq(-1);
+        });
+
         test('An ordinary passing test is still reported as passed', async () => {
             const result = await readTestResultsFile(getTestResourceFilePath('TestResults5.xml'));
             const passing = result!.site.testing.test.find(t => t.name === 'Suite1.Test1')!;
