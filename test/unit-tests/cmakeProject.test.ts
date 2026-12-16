@@ -10,6 +10,49 @@ import { PresetsController } from '@cmt/presets/presetsController';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
 
+suite('CMakeProject build target picker', () => {
+    test('clears the pinned build target when reselecting Targets In Preset without preset targets', async () => {
+        const presetLabel = '[Targets In Preset]';
+        const target = { type: 'named', name: 'my-lib' };
+        let persisted: string | null = null;
+        const updateTargetName = sinon.spy();
+        const project: CMakeProject = Object.create(CMakeProject.prototype, {
+            folderName: { value: 'project' },
+            isMultiProjectFolder: { value: false },
+            useCMakePresets: { value: true },
+            buildPreset: { value: { name: 'default' } },
+            targetsInPresetName: { value: presetLabel },
+            targetName: { value: { set: updateTargetName } },
+            workspaceContext: {
+                value: {
+                    config: {},
+                    state: {
+                        getDefaultBuildTarget: () => persisted,
+                        setDefaultBuildTarget: async (_name: string, value: string | null) => {
+                            persisted = value;
+                        }
+                    }
+                }
+            },
+            getCMakeDriverInstance: { value: async () => ({ targets: [target], uniqueTargets: [target] }) }
+        });
+        const picker = sinon.stub(vscode.window, 'showQuickPick').callsFake(async items =>
+            (await items).find(item => (item as vscode.QuickPickItem).label === presetLabel));
+        try {
+            await project.setDefaultTarget(target.name);
+            expect(await project.getDefaultBuildTargets()).to.deep.eq([target.name]);
+
+            await project.setDefaultTarget();
+
+            expect(project.defaultBuildTarget).to.eq(null);
+            expect(updateTargetName.lastCall.args[0]).to.eq(presetLabel);
+            expect(await project.getDefaultBuildTargets()).to.eq(undefined);
+        } finally {
+            picker.restore();
+        }
+    });
+});
+
 suite('CMakeProject useCMakePresets change', () => {
     test('An awaited doUseCMakePresetsChange returns only after a change already in progress has finished', async () => {
         let changeFinished = false;
