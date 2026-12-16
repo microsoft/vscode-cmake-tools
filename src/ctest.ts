@@ -44,6 +44,10 @@ type TestStatus = ('failed' | 'notrun' | 'passed');
 
 type DriverMapT = Map<string, { driver: CMakeDriver; ctestPath: string; ctestArgs: string[]; tests: vscode.TestItem[] }>;
 
+type TestInfoT =
+    | { driver: CMakeDriver; ctestPath: string; ctestArgs: string[]; error?: undefined }
+    | { error: string };
+
 export interface TestMeasurement {
     type: string;
     name: string;
@@ -76,6 +80,7 @@ export interface CTestResults { site: SiteData }
 // CTest reports the reason a test finished in its "Completion Status" measurement.
 const DISABLED_COMPLETION_STATUS = "Disabled";
 const SKIP_REGEX_COMPLETION_STATUS = "SKIP_REGULAR_EXPRESSION_MATCHED";
+const SKIP_RETURN_CODE_COMPLETION_STATUS_PREFIX = "SKIP_RETURN_CODE=";
 
 /**
  * A test is "disabled" (e.g. a GoogleTest DISABLED_ test, or one with the CTest DISABLED
@@ -84,7 +89,7 @@ const SKIP_REGEX_COMPLETION_STATUS = "SKIP_REGULAR_EXPRESSION_MATCHED";
  * not be treated as failures. See issue #4267.
  */
 function isDisabledTest(test: Test): boolean {
-    return test.measurements.get("Completion Status")?.value === DISABLED_COMPLETION_STATUS;
+    return test.status === 'notrun' && test.measurements.get("Completion Status")?.value === DISABLED_COMPLETION_STATUS;
 }
 
 export enum RunCTestHelperEntryPoint {
@@ -898,69 +903,72 @@ export class CTestDriver implements vscode.Disposable {
     }
 
     /**
+     * Resolve the driver, ctest path, and ctest args for a given test. Each provided value is returned as-is, omitted values are looked up.
+     *
+     */
+    private async resolveTestRunInfo(test: vscode.TestItem, driver?: CMakeDriver, ctestPath?: string, ctestArgs?: string[], customizedTask: boolean = false): Promise<TestInfoT> {
+        let _driver: CMakeDriver;
+        if (driver) {
+            _driver = driver;
+        } else {
+            try {
+                _driver = await this.getProjectDriver(test);
+            } catch (err: any) {
+                return { error: err.message };
+            }
+        }
+
+        const _ctestPath = ctestPath || await this.ws.getCTestPath(_driver.cmakePathFromPreset);
+        if (!_ctestPath) {
+            return { error: localize('ctest.path.not.set', 'CTest path is not set') };
+        }
+
+        const _ctestArgs = ctestArgs || await this.getCTestArgs(_driver, customizedTask);
+        if (!_ctestArgs) {
+            return { error: localize('ctest.args.not.found', 'Could not get test arguments') };
+        }
+
+        return { driver: _driver, ctestPath: _ctestPath, ctestArgs: _ctestArgs };
+    }
+
+    /**
      * Recursively collect all tests informations among all the test suite tree and store them in the driverMap
      *
      */
     private async fillDriverMap(tests: vscode.TestItem[], run: vscode.TestRun, cancellation: vscode.CancellationToken, driverMap?: DriverMapT, driver?: CMakeDriver, ctestPath?: string, ctestArgs?: string[], testsToRun?: string[], customizedTask: boolean = false): Promise<void> {
-        let _driverMap = new Map<string, { driver: CMakeDriver; ctestPath: string; ctestArgs: string[]; tests: vscode.TestItem[] }>();
-        if (driverMap) {
-            _driverMap = driverMap;
-        }
+        const _driverMap: DriverMapT = driverMap ?? new Map();
+        const _testInfoByPath = new Map<string, TestInfoT>(); // every test in the same root has the same info, so cache for repeat calls
 
         /**
          * Loop through the tests and get the driver, ctestPath, ctestArgs for each test. Construct a map for each soure directory, mapping drivers to tests.
          */
         for (const test of tests) {
-            let _driver: CMakeDriver | null;
-            if (driver) {
-                _driver = driver;
-            } else {
-                try {
-                    _driver = await this.getProjectDriver(test);
-                } catch (err: any) {
-                    this.ctestErrored(test, run, { message: err.message });
-                    continue;
-                }
+            const root = this.getTestRootFolder(test);
+
+            let info = _testInfoByPath.get(root);
+            if (info === undefined) {
+                info = await this.resolveTestRunInfo(test, driver, ctestPath, ctestArgs, customizedTask);
+                _testInfoByPath.set(root, info);
             }
 
-            let _ctestPath: string | null;
-            if (ctestPath) {
-                _ctestPath = ctestPath;
-            } else {
-                _ctestPath = await this.ws.getCTestPath(_driver.cmakePathFromPreset);
-                if (_ctestPath === null) {
-                    this.ctestErrored(test, run, { message: localize('ctest.path.not.set', 'CTest path is not set') });
-                    continue;
-                }
-            }
-
-            let _ctestArgs: string[] | undefined;
-            if (ctestArgs) {
-                _ctestArgs = ctestArgs;
-            } else {
-                _ctestArgs = await this.getCTestArgs(_driver, customizedTask);
-            }
-
-            if (!_ctestArgs) {
-                this.ctestErrored(test, run, { message: localize('ctest.args.not.found', 'Could not get test arguments') });
+            if (info.error !== undefined) {
+                this.ctestErrored(test, run, { message: info.error });
                 continue;
             }
+
+            const { driver: _driver, ctestPath: _ctestPath, ctestArgs: _ctestArgs } = info;
 
             if (test.children.size > 0) {
                 // If test has children then it is a suite, so we need to recursively call this function
                 const children = this.testItemCollectionToArray(test.children);
                 await this.fillDriverMap(children, run, cancellation, _driverMap, _driver, _ctestPath, _ctestArgs, testsToRun, customizedTask);
-            } else {
+            } else if (testsToRun === undefined || testsToRun?.includes(test.id)) {
                 // If test has no children, it is a leaf of the test suite hierarchy so add its characteristics to the driver map
-                if (!_driverMap.has(_driver.sourceDir)) {
-                    if (testsToRun === undefined || (testsToRun !== undefined && testsToRun.includes(test.id))) {
-                        _driverMap.set(_driver.sourceDir, { driver: _driver, ctestPath: _ctestPath, ctestArgs: _ctestArgs, tests: [test] });
-                    }
+                const existing = _driverMap.get(_driver.sourceDir);
+                if (existing) {
+                    existing.tests.push(test);
                 } else {
-                    const d = _driverMap.get(_driver.sourceDir);
-                    if (testsToRun === undefined || (testsToRun !== undefined && testsToRun.includes(test.id))) {
-                        _driverMap.set(_driver.sourceDir, { driver: d!.driver, ctestPath: d!.ctestPath, ctestArgs: d!.ctestArgs, tests: d!.tests.concat(test) });
-                    }
+                    _driverMap.set(_driver.sourceDir, { driver: _driver, ctestPath: _ctestPath, ctestArgs: _ctestArgs, tests: [test] });
                 }
             }
         }
@@ -1145,8 +1153,16 @@ export class CTestDriver implements vscode.Disposable {
             const exitStatus = testResult.measurements.get("Exit Code")?.value;
             const completionStatus = testResult.measurements.get("Completion Status")?.value;
 
+            // A test can replace its "Completion Status" by printing <CTestDetails>...</CTestDetails>, so a
+            // skip reason only means CTest skipped the test when it also reports the test as "notrun".
             let skipped = false;
-            if (exitCode !== undefined) {
+            if (testResult.status === 'notrun'
+                && (completionStatus === SKIP_REGEX_COMPLETION_STATUS
+                    || completionStatus?.startsWith(SKIP_RETURN_CODE_COMPLETION_STATUS_PREFIX)
+                    || completionStatus === DISABLED_COMPLETION_STATUS)) {
+                run.skipped(test);
+                skipped = true;
+            } else if (exitCode !== undefined) {
                 this.ctestFailed(
                     test,
                     run,
@@ -1154,16 +1170,11 @@ export class CTestDriver implements vscode.Disposable {
                     failureDuration
                 );
             } else if (completionStatus !== undefined) {
-                if (completionStatus === SKIP_REGEX_COMPLETION_STATUS || completionStatus === DISABLED_COMPLETION_STATUS) {
-                    run.skipped(test);
-                    skipped = true;
-                } else {
-                    this.ctestErrored(
-                        test,
-                        run,
-                        new vscode.TestMessage(localize('test.failed.with.completion.status', 'Test {0} failed with completion status "{1}".', testName, completionStatus))
-                    );
-                }
+                this.ctestErrored(
+                    test,
+                    run,
+                    new vscode.TestMessage(localize('test.failed.with.completion.status', 'Test {0} failed with completion status "{1}".', testName, completionStatus))
+                );
             } else {
                 this.ctestErrored(
                     test,
