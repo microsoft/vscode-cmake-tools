@@ -3202,7 +3202,7 @@ export class CMakeProject {
         }
 
         // We shouldn't set isBusy here, because the workflow is composed of phases that each set this flag.
-        return (await this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset)) ? 0 : -1;
+        return this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
     }
 
     async revealTestExplorer() {
