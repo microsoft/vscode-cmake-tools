@@ -20,9 +20,16 @@ const noop = () => {};
 const noopObj: any = new Proxy({}, { get: () => noop });
 
 const originalLoad = (Module as any)._load;
+// Memoize the mock so every importer gets the same object instance. Without this,
+// each module would receive its own literal, and tests stubbing methods on the mock
+// (e.g. via sinon) would never be observed by the module under test.
+let cachedVscodeMock: any;
 (Module as any)._load = function (request: string, parent: any, isMain: boolean) {
     if (request === 'vscode') {
-        return {
+        if (cachedVscodeMock) {
+            return cachedVscodeMock;
+        }
+        return cachedVscodeMock = {
             Position,
             Range,
             Uri,

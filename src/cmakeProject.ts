@@ -4337,6 +4337,33 @@ export class CMakeProject {
     }
 
     private cmakeListsExists: boolean = false;
+    /**
+     * Per-project startup prompt suppression state (#5000).
+     * While a folder's automatic workspace-open flow is running, `suppressStartupPrompt`
+     * marks this project so any automatic kit/preset/CMakeLists.txt prompt shows a
+     * non-modal notification instead of popping a modal quick pick (which would cancel
+     * any quick pick the user or another extension already has on screen). The state is
+     * scoped to this project instance: one folder clearing it never affects another
+     * folder that is still starting up. It applies only to automatic prompts; explicit
+     * user actions (CMake: Configure, status bar, palette) always show the modal.
+     */
+    private _startupPromptSuppressed = false;
+
+    /** True while this project's automatic startup flow should not pop modal pickers. */
+    isStartupPromptSuppressed(): boolean {
+        return this._startupPromptSuppressed;
+    }
+
+    /** Suppress this project's automatic modal prompts until the startup flow ends. */
+    suppressStartupPrompt(): void {
+        this._startupPromptSuppressed = true;
+    }
+
+    /** Allow this project's automatic prompts to behave normally again. */
+    clearStartupPromptSuppression(): void {
+        this._startupPromptSuppressed = false;
+    }
+
     hasCMakeLists(): boolean {
         return this.cmakeListsExists;
     }
