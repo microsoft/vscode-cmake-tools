@@ -199,6 +199,12 @@ export class CMakeProject {
         this.cPackageController = new CPackDriver(workspaceContext);
         this.workflowController = new WorkflowDriver(workspaceContext, projectController);
         this.onCodeModelChanged(FireLate, (_) => this._codeModelChangedApiEventEmitter.fire());
+        // Drop the launch target cache once the launch that populated it is under way (its debug
+        // session has started) or when its result may be out of date (a document was saved).
+        this.disposables.push(
+            vscode.debug.onDidStartDebugSession(() => this._prepareCache.clear()),
+            vscode.workspace.onDidSaveTextDocument(() => this._prepareCache.clear())
+        );
     }
 
     /**
@@ -812,8 +818,14 @@ export class CMakeProject {
 
     /**
      * Short-lived cache for `prepareLaunchTargetExecutable` results keyed by target name.
-     * Prevents duplicate builds when multiple `${input:...}` variables resolve the same
-     * target within a single launch.json evaluation (typically < 1 s apart).
+     * Prevents duplicate builds when multiple `${command:cmake.launchTarget*}` or `${input:...}`
+     * variables resolve the same target within a single launch.json evaluation (typically < 1 s apart).
+     *
+     * The cache must not outlive the launch it was populated for, otherwise a later launch runs a
+     * stale executable (see #5132). VS Code doesn't tell us which substitutions belong to the same
+     * launch, so on top of the TTL the cache is only read and written by the substitution commands
+     * (see `prepareLaunchTargetExecutable`) and is dropped when a debug session starts or a document
+     * is saved (see the constructor).
      */
     private readonly _prepareCache = new Map<string, { timestamp: number; result: ExecutableTarget }>();
     private static readonly PREPARE_CACHE_TTL_MS = 10_000;
@@ -3531,7 +3543,7 @@ export class CMakeProject {
      * @param name Optional target name. When provided, resolves the named target without changing the active launch target.
      */
     async launchTargetPath(name?: string): Promise<string | null> {
-        const executable = await this.prepareLaunchTargetExecutable(name);
+        const executable = await this.prepareLaunchTargetExecutable(name, true);
         if (!executable) {
             log.showChannel();
             log.warning('=======================================================');
@@ -3719,18 +3731,32 @@ export class CMakeProject {
         }
     }
 
-    async prepareLaunchTargetExecutable(name?: string): Promise<ExecutableTarget | null> {
+    /**
+     * Ensure the launch target is ready to run: save, (re)configure if needed and, when
+     * `cmake.buildBeforeRun` is set, build it.
+     * @param name Optional target name. When provided, resolves the named target without changing the active launch target.
+     * @param reuseRecentResult Whether a result prepared moments ago for the same target may be returned
+     * instead of preparing the target again, and whether this result is kept for the calls that follow.
+     * Only the launch-target substitution commands pass `true`, because VS Code resolves each of them
+     * separately while evaluating a single launch. A command that is a whole launch on its own
+     * (`cmake.launchTarget`, `cmake.debugTarget`) must always prepare the target, otherwise it would run
+     * a stale executable when rerun shortly after a previous launch, and must not leave its result
+     * behind for a later launch that goes through the substitutions.
+     */
+    async prepareLaunchTargetExecutable(name?: string, reuseRecentResult: boolean = false): Promise<ExecutableTarget | null> {
         // Short-lived cache to coalesce duplicate builds when several substitutions resolve the same
         // target in quick succession within a single launch (e.g. a launch.json using both
         // ${command:cmake.launchTargetPath} and ${command:cmake.launchTargetDirectory}, or multiple
         // ${input:...} variables). For the active launch target (no explicit name) we resolve its
         // current name so those substitutions share one build too. See #5051.
-        const cacheKey = name ?? (await this.getCurrentLaunchTarget())?.name;
-        if (cacheKey) {
-            const cached = this._prepareCache.get(cacheKey);
-            if (cached && (Date.now() - cached.timestamp) < CMakeProject.PREPARE_CACHE_TTL_MS
-                && await fs.exists(cached.result.path)) {
-                return cached.result;
+        if (reuseRecentResult) {
+            const cacheKey = name ?? (await this.getCurrentLaunchTarget())?.name;
+            if (cacheKey) {
+                const cached = this._prepareCache.get(cacheKey);
+                if (cached && (Date.now() - cached.timestamp) < CMakeProject.PREPARE_CACHE_TTL_MS
+                    && await fs.exists(cached.result.path)) {
+                    return cached.result;
+                }
             }
         }
 
@@ -3793,7 +3819,9 @@ export class CMakeProject {
 
         }
 
-        this._prepareCache.set(chosen.name, { timestamp: Date.now(), result: chosen });
+        if (reuseRecentResult) {
+            this._prepareCache.set(chosen.name, { timestamp: Date.now(), result: chosen });
+        }
 
         return chosen;
     }
