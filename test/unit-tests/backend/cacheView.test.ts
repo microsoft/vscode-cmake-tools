@@ -16,7 +16,8 @@ suite('[cacheView]', () => {
                 'PRIVATE:INTERNAL=private value',
                 'BOTH:INTERNAL=both value',
                 'FIXED:STATIC=fixed value',
-                'EXPERT-ADVANCED:INTERNAL=1',
+                'EXPERT-ADVANCED:INTERNAL=ON',
+                'PUBLIC-ADVANCED:INTERNAL=OFF',
                 'BOTH-ADVANCED:INTERNAL=1'
             ].join('\n'));
             const webview = new ConfigurationWebview(cachePath, async () => {});
