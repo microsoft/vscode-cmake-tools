@@ -4,6 +4,7 @@
 
 Features:
 - Add a `cmakeArgs` option to `cmake` script debug launch configurations for passing arguments such as `-D` definitions to CMake. They are placed before `-P` so CMake applies them in script mode. [#5168](https://github.com/microsoft/vscode-cmake-tools/issues/5168) [@orshih6](https://github.com/orshih6)
+- Add checkbox filters for advanced and internal variables in the CMake Cache Editor, hiding both by default and combining them with text search. [#2676](https://github.com/microsoft/vscode-cmake-tools/issues/2676) [@Trighap52](https://github.com/Trighap52)
 
 Improvements:
 - Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
@@ -18,6 +19,7 @@ Bug Fixes:
 - Fix "Use kits and variants" in the prompt for an unsupported presets file version switching every folder of a multi-root workspace to kits instead of only the folder with that presets file. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
 - Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
+- Fix `CMake: Run Without Debugging` and `CMake: Debug` running a stale executable, without saving or building, when rerun within 10 seconds of a previous launch while `cmake.buildBeforeRun` is enabled. The short-lived cache that coalesces the builds of the `${command:cmake.launchTarget*}` substitutions of a single launch is now only read and written by those substitutions, and is dropped when a debug session starts or a document is saved. [#5132](https://github.com/microsoft/vscode-cmake-tools/issues/5132) [@dhivadhiva](https://github.com/dhivadhiva)
 - Fix custom build problem matchers missing diagnostics when a disabled built-in parser recognizes the same output. [#5186](https://github.com/microsoft/vscode-cmake-tools/issues/5186)
 
 ## 1.25.10
