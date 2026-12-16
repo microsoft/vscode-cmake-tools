@@ -203,7 +203,10 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     protected async doPostBuild(): Promise<boolean> {
-        await this._refreshPostConfigure();
+        // After a stop, a new server has no project data until the next configure.
+        if (await this._cmsClient) {
+            await this._refreshPostConfigure();
+        }
         return true;
     }
 
