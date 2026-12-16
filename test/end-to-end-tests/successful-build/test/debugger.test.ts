@@ -321,6 +321,33 @@ suite('Debug/Launch interface', () => {
         }
     }).timeout(60000);
 
+    test('Test launch target substitution builds again right after launching the target', async () => {
+        testEnv.config.updatePartial({ buildBeforeRun: true });
+
+        const executablesTargets = await cmakeProject.executableTargets;
+        expect(executablesTargets.length).to.be.not.eq(0);
+        await cmakeProject.setLaunchTargetByName(executablesTargets[0].name);
+
+        const buildSpy = testEnv.sandbox.spy(cmakeProject, 'build');
+        let terminal: vscode.Terminal | null = null;
+
+        try {
+            terminal = await cmakeProject.launchTarget();
+            expect(terminal).to.be.not.null;
+            expect(buildSpy.callCount).to.be.eq(1);
+
+            // A launch through the substitutions must not reuse what a previous launch command
+            // prepared: the build preset or the sources may have changed since then.
+            expect(await cmakeProject.launchTargetPath()).to.be.not.null;
+            expect(buildSpy.callCount).to.be.eq(2);
+        } finally {
+            terminal?.dispose();
+
+            // Needed to ensure things get disposed
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+        }
+    }).timeout(60000);
+
     test('Test launch target substitution builds again after a document is saved', async () => {
         testEnv.config.updatePartial({ buildBeforeRun: true });
 

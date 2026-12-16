@@ -198,6 +198,12 @@ export class CMakeProject {
         this.cPackageController = new CPackDriver(workspaceContext);
         this.workflowController = new WorkflowDriver(workspaceContext, projectController);
         this.onCodeModelChanged(FireLate, (_) => this._codeModelChangedApiEventEmitter.fire());
+        // Drop the launch target cache once the launch that populated it is under way (its debug
+        // session has started) or when its result may be out of date (a document was saved).
+        this.disposables.push(
+            vscode.debug.onDidStartDebugSession(() => this._prepareCache.clear()),
+            vscode.workspace.onDidSaveTextDocument(() => this._prepareCache.clear())
+        );
     }
 
     /**
@@ -816,20 +822,12 @@ export class CMakeProject {
      *
      * The cache must not outlive the launch it was populated for, otherwise a later launch runs a
      * stale executable (see #5132). VS Code doesn't tell us which substitutions belong to the same
-     * launch, so on top of the TTL the cache is only consulted by the substitution commands (see
-     * `prepareLaunchTargetExecutable`) and is dropped by `prepareCacheInvalidationSubs`.
+     * launch, so on top of the TTL the cache is only read and written by the substitution commands
+     * (see `prepareLaunchTargetExecutable`) and is dropped when a debug session starts or a document
+     * is saved (see the constructor).
      */
     private readonly _prepareCache = new Map<string, { timestamp: number; result: ExecutableTarget }>();
     private static readonly PREPARE_CACHE_TTL_MS = 10_000;
-
-    /**
-     * Drop the `_prepareCache` once the launch that populated it is under way (its debug session
-     * has started) or when its result may be out of date (a document was saved).
-     */
-    private readonly prepareCacheInvalidationSubs: vscode.Disposable[] = [
-        vscode.debug.onDidStartDebugSession(() => this._prepareCache.clear()),
-        vscode.workspace.onDidSaveTextDocument(() => this._prepareCache.clear())
-    ];
 
     /**
      * Whether CTest is enabled
@@ -970,7 +968,6 @@ export class CMakeProject {
         log.debug(localize({key: 'disposing.extension', comment: ["'CMake Tools' shouldn't be localized"]}, 'Disposing CMake Tools extension'));
         this.disposeEmitter.fire();
         this.termCloseSub.dispose();
-        this.prepareCacheInvalidationSubs.forEach(sub => sub.dispose());
         this.launchTerminals.forEach(term => term.dispose());
         for (const sub of [
             this.generatorSub,
@@ -3723,10 +3720,12 @@ export class CMakeProject {
      * `cmake.buildBeforeRun` is set, build it.
      * @param name Optional target name. When provided, resolves the named target without changing the active launch target.
      * @param reuseRecentResult Whether a result prepared moments ago for the same target may be returned
-     * instead of preparing the target again. Only the launch-target substitution commands pass `true`,
-     * because VS Code resolves each of them separately while evaluating a single launch. A command that
-     * is a whole launch on its own (`cmake.launchTarget`, `cmake.debugTarget`) must always prepare the
-     * target, otherwise it would run a stale executable when rerun shortly after a previous launch.
+     * instead of preparing the target again, and whether this result is kept for the calls that follow.
+     * Only the launch-target substitution commands pass `true`, because VS Code resolves each of them
+     * separately while evaluating a single launch. A command that is a whole launch on its own
+     * (`cmake.launchTarget`, `cmake.debugTarget`) must always prepare the target, otherwise it would run
+     * a stale executable when rerun shortly after a previous launch, and must not leave its result
+     * behind for a later launch that goes through the substitutions.
      */
     async prepareLaunchTargetExecutable(name?: string, reuseRecentResult: boolean = false): Promise<ExecutableTarget | null> {
         // Short-lived cache to coalesce duplicate builds when several substitutions resolve the same
@@ -3804,7 +3803,9 @@ export class CMakeProject {
 
         }
 
-        this._prepareCache.set(chosen.name, { timestamp: Date.now(), result: chosen });
+        if (reuseRecentResult) {
+            this._prepareCache.set(chosen.name, { timestamp: Date.now(), result: chosen });
+        }
 
         return chosen;
     }
