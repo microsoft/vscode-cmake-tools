@@ -11,16 +11,22 @@ import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
 
 suite('CMakeProject build target picker', () => {
-    test('clears the pinned build target when reselecting Targets In Preset without preset targets', async () => {
-        const presetLabel = '[Targets In Preset]';
-        const target = { type: 'named', name: 'my-lib' };
+    const presetLabel = '[Targets In Preset]';
+    const manualEntry = 'Enter a target name';
+    const target = { type: 'named', name: 'my-lib' };
+    const sandbox = sinon.createSandbox();
+
+    teardown(() => sandbox.restore());
+
+    function pickerProject(hasTargets: boolean, presetTargets?: string[], useCMakePresets = true) {
+        const targets = hasTargets ? [target] : [];
         let persisted: string | null = null;
-        const updateTargetName = sinon.spy();
+        const updateTargetName = sandbox.spy();
         const project: CMakeProject = Object.create(CMakeProject.prototype, {
             folderName: { value: 'project' },
             isMultiProjectFolder: { value: false },
-            useCMakePresets: { value: true },
-            buildPreset: { value: { name: 'default' } },
+            useCMakePresets: { value: useCMakePresets },
+            buildPreset: { value: { name: 'default', targets: presetTargets } },
             targetsInPresetName: { value: presetLabel },
             targetName: { value: { set: updateTargetName } },
             workspaceContext: {
@@ -34,22 +40,73 @@ suite('CMakeProject build target picker', () => {
                     }
                 }
             },
-            getCMakeDriverInstance: { value: async () => ({ targets: [target], uniqueTargets: [target] }) }
+            getCMakeDriverInstance: { value: async () => ({ targets, uniqueTargets: targets }) }
         });
-        const picker = sinon.stub(vscode.window, 'showQuickPick').callsFake(async items =>
-            (await items).find(item => (item as vscode.QuickPickItem).label === presetLabel));
-        try {
-            await project.setDefaultTarget(target.name);
-            expect(await project.getDefaultBuildTargets()).to.deep.eq([target.name]);
+        return { project, updateTargetName };
+    }
 
-            await project.setDefaultTarget();
+    function pick(label: string) {
+        return sandbox.stub(vscode.window, 'showQuickPick').callsFake(async items =>
+            (await items).find(item => (item as vscode.QuickPickItem).label === label));
+    }
 
-            expect(project.defaultBuildTarget).to.eq(null);
-            expect(updateTargetName.lastCall.args[0]).to.eq(presetLabel);
-            expect(await project.getDefaultBuildTargets()).to.eq(undefined);
-        } finally {
-            picker.restore();
-        }
+    test('clears the pinned build target when reselecting Targets In Preset without preset targets', async () => {
+        const { project, updateTargetName } = pickerProject(true);
+        pick(presetLabel);
+        await project.setDefaultTarget(target.name);
+        expect(await project.getDefaultBuildTargets()).to.deep.eq([target.name]);
+
+        await project.setDefaultTarget();
+
+        expect(project.defaultBuildTarget).to.eq(null);
+        expect(updateTargetName.lastCall.args[0]).to.eq(presetLabel);
+        expect(await project.getDefaultBuildTargets()).to.eq(undefined);
+    });
+
+    test('clears the pinned build target when no targets have been discovered', async () => {
+        const { project } = pickerProject(false);
+        pick(presetLabel);
+        const input = sandbox.stub(vscode.window, 'showInputBox').resolves(undefined);
+        await project.setDefaultTarget(target.name);
+
+        await project.setDefaultTarget();
+
+        expect(project.defaultBuildTarget).to.eq(null);
+        expect(input.called).to.eq(false);
+    });
+
+    test('lets the user enter a target name when no targets have been discovered', async () => {
+        const { project } = pickerProject(false);
+        const picker = pick(manualEntry);
+        const input = sandbox.stub(vscode.window, 'showInputBox').resolves('entered-target');
+
+        expect(await project.showTargetSelector(true)).to.eq('entered-target');
+        expect(picker.calledOnce).to.eq(true);
+        expect(input.args).to.deep.eq([[{ prompt: manualEntry }]]);
+    });
+
+    test('keeps the direct input box for a one-shot build with no discovered targets', async () => {
+        const { project } = pickerProject(false, ['preset-target']);
+        const picker = sandbox.stub(vscode.window, 'showQuickPick').resolves(undefined);
+        const input = sandbox.stub(vscode.window, 'showInputBox').resolves('entered-target');
+        const build = sandbox.stub(project, 'build').resolves({ exitCode: 0 });
+        await project.setDefaultTarget(target.name);
+
+        expect(await project.buildWithTarget()).to.eq(0);
+        expect(build.firstCall.args[0]).to.deep.eq(['entered-target']);
+        expect(project.defaultBuildTarget).to.eq(target.name);
+        expect(picker.called).to.eq(false);
+        expect(input.args).to.deep.eq([[{ prompt: manualEntry }]]);
+    });
+
+    test('keeps the direct input box in kits mode with no discovered targets', async () => {
+        const { project } = pickerProject(false, undefined, false);
+        const picker = sandbox.stub(vscode.window, 'showQuickPick').resolves(undefined);
+        const input = sandbox.stub(vscode.window, 'showInputBox').resolves('entered-target');
+
+        expect(await project.showTargetSelector(true)).to.eq('entered-target');
+        expect(picker.called).to.eq(false);
+        expect(input.args).to.deep.eq([[{ prompt: manualEntry }]]);
     });
 });
 

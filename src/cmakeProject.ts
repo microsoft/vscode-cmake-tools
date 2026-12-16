@@ -3051,8 +3051,26 @@ export class CMakeProject {
             return '';
         }
 
+        const presetResetItem: BuildTargetQuickPickItem | undefined =
+            shouldOfferPresetTargetsReset(this.useCMakePresets, allowPresetReset, hasExplicitBuildPresetTargets(this.buildPreset?.targets))
+                ? {
+                    label: this.targetsInPresetName,
+                    description: localize('targets.in.preset.description', 'Build the targets defined by the active build preset'),
+                    isPresetReset: true
+                }
+                : undefined;
+        const pickerOptions = { placeHolder: localize('select.active.target.tooltip', 'Select the default build target') };
+
         if (!drv.targets.length) {
-            return await vscode.window.showInputBox({ prompt: localize('enter.target.name', 'Enter a target name') }) || null;
+            const prompt = localize('enter.target.name', 'Enter a target name');
+            // With no discovered targets, one-shot builds still go straight to manual entry.
+            if (allowPresetReset && presetResetItem) {
+                const selected = await vscode.window.showQuickPick<BuildTargetQuickPickItem>([presetResetItem, { label: prompt }], pickerOptions);
+                if (!selected || selected.isPresetReset) {
+                    return selected ? presetTargetsReset : null;
+                }
+            }
+            return await vscode.window.showInputBox({ prompt }) || null;
         } else {
             const folders: string[] = [];
             const itemsGroup: (RichTarget | NamedTarget | FolderTarget)[] = [];
@@ -3096,19 +3114,11 @@ export class CMakeProject {
                 }
             });
 
-            // Offer "[Targets In Preset]" so the user can return to the preset-defined targets (or
-            // the default target) after having pinned a specific one. When the build preset has no
-            // explicit targets this reset only applies to the persisted default-target picker, so
-            // it is gated by allowPresetReset (see shouldOfferPresetTargetsReset).
-            if (shouldOfferPresetTargetsReset(this.useCMakePresets, allowPresetReset, hasExplicitBuildPresetTargets(this.buildPreset?.targets))) {
-                choicesGroup.unshift({
-                    label: this.targetsInPresetName,
-                    description: localize('targets.in.preset.description', 'Build the targets defined by the active build preset'),
-                    isPresetReset: true
-                });
+            if (presetResetItem) {
+                choicesGroup.unshift(presetResetItem);
             }
 
-            const selGroup = await vscode.window.showQuickPick(choicesGroup, { placeHolder: localize('select.active.target.tooltip', 'Select the default build target') });
+            const selGroup = await vscode.window.showQuickPick(choicesGroup, pickerOptions);
 
             if (selGroup?.isPresetReset) {
                 return presetTargetsReset;
@@ -3142,7 +3152,7 @@ export class CMakeProject {
                 }
             });
 
-            const sel = await vscode.window.showQuickPick(choices, { placeHolder: localize('select.active.target.tooltip', 'Select the default build target') });
+            const sel = await vscode.window.showQuickPick(choices, pickerOptions);
             return sel ? sel.label : null;
         }
     }
