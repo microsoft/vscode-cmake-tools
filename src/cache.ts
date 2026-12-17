@@ -155,7 +155,7 @@ export class CMakeCache {
                 }
                 log.trace(localize('read.line.in.cache', 'Read line in cache with {0}={1}, {2}={3}, {4}={5}', 'name', name, 'typename', typeName, 'valuestr', value));
                 if (name.endsWith('-ADVANCED')) {
-                    if (value === '1') {
+                    if (util.isTruthy(value)) {
                         const entryName = name.substr(0, name.lastIndexOf('-'));
                         advancedNames.push(entryName);
                     }
