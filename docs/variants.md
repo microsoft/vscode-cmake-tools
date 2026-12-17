@@ -50,10 +50,10 @@ When a `cmake-variants.json` or `cmake-variants.yaml` file is present, the optio
 
 When no variants file is present, CMake Tools uses the `cmake.defaultVariants` setting, which has the same [schema](#variant-schema) and contains the five default options. For each variant setting in it, such as `buildType`:
 
-- If it lists `choices` and a `default` that is one of them, those choices replace the built-in choices for that setting.
+- If it lists `choices` and a `default` that is one of them, those choices replace the built-in choices for that setting. A listed choice with the name of a built-in one, such as `debug`, keeps the built-in fields it doesn't set.
 - Otherwise, for example when it only changes `default`, it is merged with the built-in setting and the built-in choices stay available.
 
-Variant settings that aren't built in are added next to `buildType`. For example, this setting offers only **Debug** and **Release**:
+User, workspace and folder settings apply in that order. If a later one only changes `default` to a built-in choice that the listed choices leave out, that choice stays available too. Variant settings that aren't built in are added next to `buildType`. For example, this setting offers only **Debug** and **Release**:
 
 ```json
 "cmake.defaultVariants": {

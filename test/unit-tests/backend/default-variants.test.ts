@@ -42,10 +42,34 @@ suite('[resolveDefaultVariants]', () => {
         expect(Object.keys(result.buildType.choices)).to.deep.equal(builtInChoices);
     });
 
-    test('Choices whose default is not one of them are added to the built-in choices', () => {
-        const globalValue = { buildType: { default: 'debug', choices: { asan: choice('Asan', 'Asan') } } };
+    test('Choices without a default, or whose default is not one of them, are added to the built-in choices', () => {
+        const unlistedDefault = resolveDefaultVariants({ defaultValue: builtInVariants(), globalValue: { buildType: { default: 'debug', choices: { asan: choice('Asan', 'Asan') } } } }) as any;
+        expect(Object.keys(unlistedDefault.buildType.choices)).to.deep.equal([...builtInChoices, 'asan']);
+        const noDefault = resolveDefaultVariants({ defaultValue: builtInVariants(), globalValue: { buildType: { choices: { asan: choice('Asan', 'Asan') } } } }) as any;
+        expect(noDefault.buildType.default).to.equal('debug');
+        expect(Object.keys(noDefault.buildType.choices)).to.deep.equal([...builtInChoices, 'asan']);
+    });
+
+    test('Listed choices named like built-in ones keep the built-in fields they do not set', () => {
+        const globalValue = {
+            buildType: {
+                default: 'debug',
+                choices: { debug: { env: { MY_VAR: '1' } }, release: { short: 'Rel' }, asan: { short: 'Asan' } }
+            }
+        };
         const result = resolveDefaultVariants({ defaultValue: builtInVariants(), globalValue }) as any;
-        expect(Object.keys(result.buildType.choices)).to.deep.equal([...builtInChoices, 'asan']);
+        expect(result.buildType.choices).to.deep.equal({
+            debug: { short: 'Debug', buildType: 'Debug', env: { MY_VAR: '1' } },
+            release: { short: 'Rel', buildType: 'Release' },
+            asan: { short: 'Asan' }
+        });
+    });
+
+    test('A default from a higher scope keeps the built-in choice it names', () => {
+        const globalValue = { buildType: { default: 'debug', choices: { debug: choice('Debug', 'Debug') } } };
+        const result = resolveDefaultVariants({ defaultValue: builtInVariants(), globalValue, workspaceValue: { buildType: { default: 'release' } } }) as any;
+        expect(result.buildType.default).to.equal('release');
+        expect(result.buildType.choices).to.deep.equal({ debug: choice('Debug', 'Debug'), release: choice('Release', 'Release') });
     });
 
     test('Variant settings that are not listed keep their built-in choices', () => {
@@ -69,9 +93,11 @@ suite('[resolveDefaultVariants]', () => {
 
     test('Does not change the values it reads', () => {
         const defaultValue = builtInVariants();
-        const globalValue = { buildType: { default: 'asan', choices: { asan: choice('Asan', 'Asan') } } };
-        resolveDefaultVariants({ defaultValue, globalValue });
+        const globalValue = { buildType: { default: 'debug', choices: { debug: { env: { MY_VAR: '1' } } } } };
+        const workspaceValue = { buildType: { default: 'release' } };
+        resolveDefaultVariants({ defaultValue, globalValue, workspaceValue });
         expect(defaultValue).to.deep.equal(builtInVariants());
-        expect(globalValue).to.deep.equal({ buildType: { default: 'asan', choices: { asan: choice('Asan', 'Asan') } } });
+        expect(globalValue).to.deep.equal({ buildType: { default: 'debug', choices: { debug: { env: { MY_VAR: '1' } } } } });
+        expect(workspaceValue).to.deep.equal({ buildType: { default: 'release' } });
     });
 });

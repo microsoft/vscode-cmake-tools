@@ -287,28 +287,54 @@ function mergeSettingsObjects(base: { [key: string]: any }, overlay: { [key: str
 /**
  * Computes the effective value of `cmake.defaultVariants` from the value of each settings scope. VS Code merges
  * object settings with their default value, which would always add the built-in choices to the ones a user lists.
- * Instead, a variant setting that lists `choices` with a `default` naming one of them replaces the choices of that
- * setting from the lower scopes. Anything else, such as a setting that only changes `default`, merges as before.
+ * Here the values merge the same way, but a variant setting that lists `choices` with a `default` naming one of them
+ * offers only those choices; the ones named like built-in choices keep the fields they don't set. Anything else, such
+ * as a setting that only changes `default`, keeps the choices of the lower scopes, and a `default` from a higher scope
+ * keeps the choice it names.
  */
 export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown }): unknown {
-    let result: unknown;
+    let merged: unknown;
+    let offered = new Map<string, string[]>();
     for (const scopeValue of [scopes.defaultValue, scopes.globalValue, scopes.workspaceValue, scopes.workspaceFolderValue]) {
         if (scopeValue === undefined) {
             continue;
         }
-        if (!isSettingsObject(result) || !isSettingsObject(scopeValue)) {
-            result = scopeValue;
+        if (!isSettingsObject(merged) || !isSettingsObject(scopeValue)) {
+            merged = scopeValue;
+            offered = new Map();
+        } else {
+            merged = mergeSettingsObjects(merged, scopeValue);
+        }
+        if (!isSettingsObject(scopeValue)) {
             continue;
         }
-        const inherited = { ...result };
         for (const [name, setting] of Object.entries(scopeValue)) {
-            if (isSettingsObject(inherited[name]) && isSettingsObject(setting) && isSettingsObject(setting.choices)
-                && typeof setting.default === 'string' && Object.prototype.hasOwnProperty.call(setting.choices, setting.default)) {
-                inherited[name] = { ...inherited[name] };
-                delete inherited[name].choices;
+            if (!isSettingsObject(setting) || !isSettingsObject(setting.choices)) {
+                continue;
+            }
+            const listed = Object.keys(setting.choices);
+            const replaces = typeof setting.default === 'string' && listed.includes(setting.default);
+            const previous = replaces ? [] : offered.get(name) ?? [];
+            offered.set(name, [...previous, ...listed.filter(choice => !previous.includes(choice))]);
+        }
+    }
+    if (!isSettingsObject(merged)) {
+        return merged;
+    }
+    const result: { [key: string]: any } = { ...merged };
+    for (const [name, names] of offered) {
+        const setting = result[name];
+        if (!isSettingsObject(setting) || !isSettingsObject(setting.choices)) {
+            continue;
+        }
+        const choices: { [key: string]: any } = {};
+        const defaultChoice = typeof setting.default === 'string' && !names.includes(setting.default) ? [setting.default] : [];
+        for (const choice of [...names, ...defaultChoice]) {
+            if (Object.prototype.hasOwnProperty.call(setting.choices, choice)) {
+                choices[choice] = setting.choices[choice];
             }
         }
-        result = mergeSettingsObjects(inherited, scopeValue);
+        result[name] = { ...setting, choices };
     }
     return result;
 }
