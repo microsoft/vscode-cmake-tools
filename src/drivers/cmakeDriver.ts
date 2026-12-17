@@ -55,6 +55,11 @@ export class BuildDirectoryDeletionError extends Error {
     }
 }
 
+interface BuildDirectoryDeletionOptions {
+    additionalProtectedDirectories?: readonly string[];
+    isCancelled?(): boolean;
+}
+
 export enum CMakePreconditionProblems {
     ConfigureIsAlreadyRunning,
     BuildIsAlreadyRunning,
@@ -696,11 +701,17 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * Remove the entire build directory.
      */
     protected async _cleanBuildDirectory() {
-        await CMakeDriver.deleteBuildDirectory(this.binaryDir, this.sourceDir, this.workspaceFolder);
+        await CMakeDriver.deleteBuildDirectory(this.binaryDir, this.sourceDir, this.workspaceFolder, {
+            additionalProtectedDirectories: this.getProjectSourceDirectories?.()
+        });
     }
 
-    static async deleteBuildDirectory(directory: string, sourceDirectory: string, workspaceFolder: string): Promise<void> {
-        if (!await this.validateBuildDirectoryDeletion(directory, sourceDirectory, workspaceFolder)) {
+    getProjectSourceDirectories?: () => readonly string[];
+
+    static async deleteBuildDirectory(directory: string, sourceDirectory: string, workspaceFolder: string, options: BuildDirectoryDeletionOptions = {}): Promise<void> {
+        if (options.isCancelled?.()
+            || !await this.validateBuildDirectoryDeletion(directory, sourceDirectory, workspaceFolder, options.additionalProtectedDirectories)
+            || options.isCancelled?.()) {
             return;
         }
 
@@ -713,12 +724,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
         }
     }
 
-    protected async validateBuildDirectoryDeletion(): Promise<boolean> {
-        return CMakeDriver.validateBuildDirectoryDeletion(this.binaryDir, this.sourceDir, this.workspaceFolder);
-    }
-
-    private static async validateBuildDirectoryDeletion(directory: string, sourceDirectory: string, workspaceFolder: string): Promise<boolean> {
-        const protectedDirectories = new Set([sourceDirectory, ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath)]);
+    private static async validateBuildDirectoryDeletion(directory: string, sourceDirectory: string, workspaceFolder: string, additionalProtectedDirectories: readonly string[] = []): Promise<boolean> {
+        const protectedDirectories = new Set([
+            sourceDirectory,
+            ...additionalProtectedDirectories,
+            ...(vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath)
+        ]);
         if (workspaceFolder) {
             protectedDirectories.add(workspaceFolder);
         }

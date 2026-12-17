@@ -1,16 +1,112 @@
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { CMakeProject, ConfigureTrigger } from '@cmt/cmakeProject';
-import { ConfigurationReader } from '@cmt/config';
-import { CMakeDriver } from '@cmt/drivers/cmakeDriver';
+import { ConfigurationReader, OptionConfig } from '@cmt/config';
+import { CMakeDriver, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { BadHomeDirectoryError } from '@cmt/drivers/cmakeServerClient';
 import { fs as cmakeFs } from '@cmt/pr';
+import { ProjectController } from '@cmt/projectController';
+import rollbar from '@cmt/rollbar';
+import { DirectoryContext } from '@cmt/workspace';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
+
+async function withProjectCleanupFixture(
+    sourcesInWorkspace: boolean,
+    run: (fixture: {
+        sandbox: sinon.SinonSandbox;
+        source: string;
+        build: string;
+        folder: vscode.WorkspaceFolder;
+        controller: ProjectController;
+        projects: CMakeProject[];
+        remove: sinon.SinonStub<[string], Promise<void>>;
+    }) => Promise<void>
+): Promise<void> {
+    const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-project-cleanup-')));
+    const workspace = path.join(root, 'workspace');
+    const sourceParent = sourcesInWorkspace ? workspace : root;
+    const source = path.join(sourceParent, 'source');
+    const build = path.join(sourceParent, 'build');
+    const folder = { uri: vscode.Uri.file(workspace), name: 'workspace', index: 0 };
+    const projects: CMakeProject[] = [];
+    const controller: ProjectController = Object.create(ProjectController.prototype, {
+        folderToProjectsMap: { value: new Map([[folder, projects]]) },
+        extensionContext: { value: {} }
+    });
+    const sandbox = sinon.createSandbox();
+    try {
+        fs.mkdirSync(workspace);
+        fs.mkdirSync(source);
+        fs.mkdirSync(build);
+        fs.writeFileSync(path.join(build, 'CMakeLists.txt'), 'project(ProtectedSource NONE)\n');
+        fs.writeFileSync(path.join(build, 'CMakeCache.txt'), `CMAKE_HOME_DIRECTORY:INTERNAL=${build}\n`);
+        const target = fs.realpathSync.native(build);
+        expect(target).to.equal(path.join(root, ...(sourcesInWorkspace ? ['workspace', 'build'] : ['build'])));
+        process.stdout.write(`Checked disposable cleanup target ${target} under ${root}\n`);
+        const remove = sandbox.stub(cmakeFs, 'rmdir').callsFake(async directory => {
+            expect(fs.realpathSync.native(directory)).to.equal(target);
+        });
+        await run({ sandbox, source, build, folder, controller, projects, remove });
+    } finally {
+        sandbox.restore();
+        process.stdout.write(`Removing verified test fixture ${root}\n`);
+        fs.rmSync(root, { recursive: true, force: true });
+    }
+}
+
+function openRecoveryPrompt(sandbox: sinon.SinonSandbox) {
+    let choose!: (choice: vscode.MessageItem) => void;
+    const choice = new Promise<vscode.MessageItem>(resolve => choose = resolve);
+    const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+    messages.onFirstCall().returns(choice);
+    const pending: Thenable<unknown>[] = [];
+    sandbox.stub(rollbar, 'takePromise').callsFake((_what, _additional, promise) => {
+        pending.push(promise);
+    });
+    return {
+        messages,
+        accept: async () => {
+            choose({ title: 'Clean Configure' });
+            await choice;
+            await Promise.all(pending);
+        }
+    };
+}
+
+function createRecoveryProject(folder: vscode.WorkspaceFolder, source: string, cachedSource: string, build: string): CMakeProject {
+    const disposable = { dispose() {} };
+    return Object.create(CMakeProject.prototype, {
+        driverStrand: { value: { execute: (work: () => unknown) => work() } },
+        workspaceContext: { value: { folder, config: { deleteBuildDirOnCleanConfigure: true } } },
+        useCMakePresets: { value: true },
+        sourceDir: { value: source },
+        getCMakeExecutable: { value: async () => ({ isPresent: true }) },
+        cmakeDriver: { value: Promise.resolve(null), writable: true },
+        startNewCMakeDriver: {
+            value: async () => {
+                throw new BadHomeDirectoryError(cachedSource, source, path.join(build, 'CMakeCache.txt'));
+            }
+        },
+        disposeEmitter: { value: new vscode.EventEmitter<void>() },
+        termCloseSub: { value: disposable },
+        launchTerminals: { value: new Map() },
+        disposables: { value: [] },
+        generatorSub: { value: disposable },
+        preferredGeneratorsSub: { value: disposable },
+        communicationModeSub: { value: disposable },
+        cmakePathSub: { value: disposable },
+        languageServerOnlyModeSub: { value: disposable },
+        shellSub: { value: disposable },
+        kitsController: { value: disposable },
+        asyncDispose: { value: async () => {} },
+        removeTestExplorerRoot: { value: () => {} }
+    });
+}
 
 suite('Build directory cleanup', () => {
     test('a delayed cache recovery refuses cleanup after the source directory changes', async () => {
@@ -54,6 +150,103 @@ suite('Build directory cleanup', () => {
         } finally {
             sandbox.restore();
         }
+    });
+
+    test('an open cache recovery action is cancelled when its project is replaced', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, projects, controller }) => {
+            const previousSource = path.join(path.dirname(source), 'previous');
+            fs.mkdirSync(previousSource);
+            fs.writeFileSync(path.join(build, 'CMakeCache.txt'), `CMAKE_HOME_DIRECTORY:INTERNAL=${previousSource}\n`);
+            const project = createRecoveryProject(folder, source, previousSource, build);
+            project.projectController = controller;
+            projects.push(project);
+            const prompt = openRecoveryPrompt(sandbox);
+            const remove = sandbox.spy(CMakeDriver, 'deleteBuildDirectory');
+            const configure = sandbox.stub(project, 'configureInternal').resolves();
+            expect(await project.getCMakeDriverInstance()).to.equal(null);
+
+            const replacement: CMakeProject = Object.create(CMakeProject.prototype, {
+                workspaceContext: { value: { folder } },
+                sourceDir: { value: build },
+                addTestExplorerRoot: { value: () => {} }
+            });
+            sandbox.stub(CMakeProject, 'create').resolves(replacement);
+            sandbox.stub(DirectoryContext, 'createForDirectory').returns({
+                folder, config: { sourceDirectory: [build] }
+            } as unknown as DirectoryContext);
+            await (controller as unknown as {
+                doSourceDirectoryChange(folder: vscode.WorkspaceFolder, value: string, options: OptionConfig): Promise<void>;
+            }).doSourceDirectoryChange(folder, build, {} as OptionConfig);
+            expect(controller.getAllCMakeProjects()).to.have.lengthOf(1);
+            expect(controller.getAllCMakeProjects()[0]).to.equal(replacement);
+            expect(project.sourceDir).to.equal(source);
+
+            await prompt.accept();
+            expect(remove.called, 'the disposed project must not attempt cleanup').to.equal(false);
+            expect(configure.called).to.equal(false);
+        });
+    });
+
+    test('whole-directory cache recovery refuses the previous in-source build', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const project = createRecoveryProject(folder, source, build, build);
+            const prompt = openRecoveryPrompt(sandbox);
+            const configure = sandbox.stub(project, 'configureInternal').resolves();
+            expect(await project.getCMakeDriverInstance()).to.equal(null);
+
+            await prompt.accept();
+            expect(remove.called, 'the cached source tree must not be removed').to.equal(false);
+            expect(prompt.messages.secondCall?.args[0]).to.contain(build);
+            expect(configure.called).to.equal(false);
+        });
+    });
+
+    test('full clean refuses another loaded project’s source as the build directory', async () => {
+        await withProjectCleanupFixture(true, async ({ sandbox, folder, source, build, projects, controller, remove }) => {
+            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
+                binaryDir: { value: build },
+                sourceDir: { value: source },
+                workspaceFolder: { value: folder.uri.fsPath },
+                cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
+                onCodeModelChanged: { value: () => ({ dispose() {} }) }
+            });
+            sandbox.stub(CMakeFileApiDriver, 'create').resolves(driver);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                driverStrand: { value: { execute: (work: () => unknown) => work() } },
+                workspaceContext: { value: { folder, config: { cmakeCommunicationMode: 'fileApi' } } },
+                projectController: { value: controller },
+                isMultiProjectFolder: { value: true },
+                sourceDir: { value: source },
+                getCMakeExecutable: { value: async () => ({ isPresent: true, isFileApiModeSupported: true }) },
+                getPreferredGenerators: { value: () => [] },
+                useCMakePresets: { value: true },
+                activeKit: { value: null },
+                configurePreset: { value: { name: 'cleanup-test', binaryDir: build } },
+                buildPreset: { value: null },
+                testPreset: { value: null },
+                packagePreset: { value: null },
+                workflowPreset: { value: null },
+                defaultBuildTarget: { value: 'all' },
+                targetName: { value: { value: 'all' } },
+                cTestController: { value: { clearTests() {} } },
+                statusMessage: { value: { set() {} } },
+                codeModelDriverSub: { value: undefined, writable: true },
+                cmakeDriver: { value: Promise.resolve(null), writable: true }
+            });
+            projects.push(project);
+            expect(await project.getCMakeDriverInstance()).to.equal(driver);
+            // A sibling can be loaded after this driver was created.
+            projects.push(Object.create(CMakeProject.prototype, { sourceDir: { value: build } }));
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+            const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(result.exitCode, 'the sibling source must block full clean').not.to.equal(0);
+            expect(remove.called).to.equal(false);
+            expect(messages.firstCall?.args[0]).to.contain(build);
+            expect(configure.called).to.equal(false);
+            expect(driver.configInProgress()).to.equal(false);
+        });
     });
 
     for (const usePresets of [false, true]) {

@@ -960,11 +960,13 @@ export class CMakeProject {
         return this.disposeEmitter.event;
     }
     private readonly disposeEmitter = new vscode.EventEmitter<void>();
+    private isDisposed = false;
 
     /**
      * Dispose the instance
      */
     dispose() {
+        this.isDisposed = true;
         log.debug(localize({key: 'disposing.extension', comment: ["'CMake Tools' shouldn't be localized"]}, 'Disposing CMake Tools extension'));
         this.disposeEmitter.fire();
         this.termCloseSub.dispose();
@@ -992,6 +994,7 @@ export class CMakeProject {
      * Dispose of the extension asynchronously.
      */
     async asyncDispose() {
+        this.isDisposed = true;
         collections.reset();
         const drv = await this.cmakeDriver;
         if (drv) {
@@ -1328,6 +1331,8 @@ export class CMakeProject {
             this.statusMessage.set(localize('ready.status', 'Ready'));
         }
 
+        drv.getProjectSourceDirectories = () => this.getLoadedSourceDirectories();
+
         // Set variant in driver when not using presets
         if (!this.useCMakePresets) {
             // Make sure the variant manager is initialized first
@@ -1357,6 +1362,10 @@ export class CMakeProject {
 
         // All set up. Fulfill the driver promise.
         return drv;
+    }
+
+    private getLoadedSourceDirectories(): string[] {
+        return this.projectController?.getAllCMakeProjects().map(project => project.sourceDir) ?? [];
     }
 
     public getConfigurationReader(): ConfigurationReader {
@@ -1744,6 +1753,10 @@ export class CMakeProject {
                                 if (chosen) {
                                     // There was only one choice: to clean-configure
                                     rollbar.invokeAsync(localize('clean.reconfigure.after.bad.home.dir', 'Clean reconfigure after bad home dir'), async () => {
+                                        // The notification can outlive a project that has been replaced.
+                                        if (this.isDisposed) {
+                                            return;
+                                        }
                                         const buildDirectory = path.dirname(e.badCachePath);
                                         if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
                                             const currentSourceDirectory = this.sourceDir;
@@ -1754,15 +1767,22 @@ export class CMakeProject {
                                                 return;
                                             }
                                             try {
-                                                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath);
+                                                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath, {
+                                                    additionalProtectedDirectories: [...this.getLoadedSourceDirectories(), e.cached],
+                                                    isCancelled: () => this.isDisposed
+                                                });
                                             } catch (error) {
                                                 if (error instanceof BuildDirectoryDeletionError) {
-                                                    error.report();
+                                                    if (!this.isDisposed) {
+                                                        error.report();
+                                                    }
                                                     return;
                                                 }
                                                 throw error;
                                             }
-                                            await this.configureInternal(ConfigureTrigger.badHomeDir);
+                                            if (!this.isDisposed) {
+                                                await this.configureInternal(ConfigureTrigger.badHomeDir);
+                                            }
                                             return;
                                         }
                                         try {
@@ -1770,12 +1790,17 @@ export class CMakeProject {
                                         } catch (e2: any) {
                                             log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, e2));
                                         }
+                                        if (this.isDisposed) {
+                                            return;
+                                        }
                                         try {
                                             await fs.rmdir(path.join(buildDirectory, 'CMakeFiles'));
                                         } catch (e2: any) {
                                             log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, e2));
                                         }
-                                        await this.cleanConfigure(ConfigureTrigger.badHomeDir);
+                                        if (!this.isDisposed) {
+                                            await this.cleanConfigure(ConfigureTrigger.badHomeDir);
+                                        }
                                     });
                                 }
                             });
