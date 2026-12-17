@@ -7,7 +7,7 @@ import * as api from 'vscode-cmake-tools';
 
 import * as util from '@cmt/util';
 import * as logging from '@cmt/logging';
-import { execute } from '@cmt/proc';
+import { execute, ExecutionOptions } from '@cmt/proc';
 import { errorHandlerHelper, expandString, ExpansionErrorHandler, ExpansionOptions } from '@cmt/expand';
 import paths from '@cmt/paths';
 import { compareVersions, VSInstallation, vsInstallations, enumerateMsvcToolsets, varsForVSInstallation, getVcVarsBatScript } from '@cmt/installs/visualStudio';
@@ -906,6 +906,7 @@ export interface VsDevEnvOptions {
     preset: ConfigurePreset;
     shouldInterrogateForNinja: boolean;
     compilerName?: string; // Only will have a value when `useVsDeveloperEnvironmentMode` is "auto"
+    preferNinjaOnPath?: boolean;
 }
 
 export interface VsDevEnvAutoDetectionInfo {
@@ -1027,14 +1028,17 @@ async function getVsDevEnv(opts: VsDevEnvOptions): Promise<EnvironmentWithNull |
             opts.preset.__vsDevEnvInstallationPath = vsInstall.installationPath;
         }
 
-        const vsEnv = await varsForVSInstallation(vsInstall, toolset.host!, arch, toolset.version);
+        const vsEnv = await varsForVSInstallation(vsInstall, toolset.host!, arch, toolset.version, undefined, !opts.preferNinjaOnPath);
         const compilerEnv = vsEnv ?? EnvironmentUtils.create();
 
         if (opts.shouldInterrogateForNinja) {
             const vsCMakePaths = await paths.vsCMakePaths(vsInstall.instanceId);
             if (vsCMakePaths.ninja) {
                 log.warning(localize('ninja.not.set', 'Ninja is not set on PATH, trying to use {0}', vsCMakePaths.ninja));
-                compilerEnv['PATH'] = `${path.dirname(vsCMakePaths.ninja)};${compilerEnv['PATH']}`;
+                const ninjaDir = path.dirname(vsCMakePaths.ninja);
+                compilerEnv['PATH'] = opts.preferNinjaOnPath
+                    ? [compilerEnv['PATH'] ?? process.env.PATH, ninjaDir].filter(Boolean).join(path.win32.delimiter)
+                    : `${ninjaDir};${compilerEnv['PATH']}`;
             }
         }
 
@@ -1059,6 +1063,35 @@ export function getVsDevEnvAutoDetectionInfo(preset: ConfigurePreset): VsDevEnvA
     };
 }
 
+async function getVsDevEnvToolsOnPath(preset: ConfigurePreset, workspaceFolder: string, sourceDir: string, compilerName: string | undefined, checkNinja: boolean) {
+    const whereOutput = await execute('where.exe', ['where.exe'], null, {
+        environment: process.env,
+        silent: true,
+        encoding: 'utf-8',
+        shell: true
+    }).result;
+    const whereExecutable = whereOutput.stdout?.split('\r\n')[0];
+    if (!whereExecutable) {
+        return;
+    }
+
+    // Probe with the preset's expanded environment over the current process environment.
+    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.environment]);
+    const expansionOpts = await getExpansionOptions(workspaceFolder, sourceDir, preset, env);
+    const presetEnv = lodash.cloneDeep(preset.environment);
+    if (presetEnv) {
+        for (const key in presetEnv) {
+            if (presetEnv[key]) {
+                presetEnv[key] = await expandString(presetEnv[key]!, expansionOpts);
+            }
+        }
+    }
+    const options: ExecutionOptions = { environment: EnvironmentUtils.create(presetEnv), silent: true, encoding: 'utf8', shell: true };
+    const compiler = compilerName ? await execute(whereExecutable, [compilerName], null, options).result : undefined;
+    const ninja = checkNinja ? await execute(whereExecutable, ['ninja'], null, options).result : undefined;
+    return { compiler: !!compiler?.stdout, ninja: !!ninja?.stdout };
+}
+
 /**
  * This method tries to apply, based on the useVsDeveloperEnvironment setting value and, in "auto" mode, whether certain preset compilers/generators are used and not found, the VS Dev Env.
  * @param preset Preset to modify the parentEnvironment of. If the developer environment should be applied, the preset.environment is modified by reference.
@@ -1079,58 +1112,10 @@ export async function tryApplyVsDevEnv(preset: ConfigurePreset, workspaceFolder:
         if (useVsDeveloperEnvironmentMode === "auto") {
             const { compilerName, generatorIsNinja } = getVsDevEnvAutoDetectionInfo(preset);
             if (compilerName || generatorIsNinja) {
-                // find where.exe using process.env since we're on windows.
-                let whereExecutable;
-                // assume in this call that it exists
-                const whereOutput = await execute('where.exe', ['where.exe'], null, {
-                    environment: process.env,
-                    silent: true,
-                    encoding: 'utf-8',
-                    shell: true
-                }).result;
-
-                // now we have a valid where.exe
-
-                if (whereOutput.stdout) {
-                    const locations = whereOutput.stdout.split('\r\n');
-                    if (locations.length > 0) {
-                        whereExecutable = locations[0];
-                    }
-                }
-
-                if (whereExecutable) {
-                    // We need to construct and temporarily expand the environment in order to accurately determine if this preset has the compiler / ninja on PATH.
-                    // This puts the preset.environment on top of process.env, then expands with process.env as the penv and preset.environment as the envOverride
-                    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.environment]);
-                    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env);
-
-                    const presetEnv = lodash.cloneDeep(preset.environment);
-                    if (presetEnv) {
-                        for (const key in presetEnv) {
-                            if (presetEnv[key]) {
-                                presetEnv[key] = await expandString(presetEnv[key]!, expansionOpts);
-                            }
-                        }
-                    }
-
-                    const compilerLocation = compilerName ? await execute(whereExecutable, [compilerName], null, {
-                        environment: EnvironmentUtils.create(presetEnv),
-                        silent: true,
-                        encoding: 'utf8',
-                        shell: true
-                    }).result : undefined;
-
-                    // if ninja isn't on path, try to look for it in a VS install
-                    const ninjaLoc = generatorIsNinja ? await execute(whereExecutable, ['ninja'], null, {
-                        environment: EnvironmentUtils.create(presetEnv),
-                        silent: true,
-                        encoding: 'utf8',
-                        shell: true
-                    }).result : undefined;
-
-                    const shouldInterrogateForNinja = generatorIsNinja && !ninjaLoc?.stdout;
-
-                    if ((compilerName && !compilerLocation?.stdout) || shouldInterrogateForNinja) {
+                const tools = await getVsDevEnvToolsOnPath(preset, workspaceFolder, sourceDir, compilerName, generatorIsNinja);
+                if (tools) {
+                    const shouldInterrogateForNinja = generatorIsNinja && !tools.ninja;
+                    if ((compilerName && !tools.compiler) || shouldInterrogateForNinja) {
                         developerEnvironment = await getVsDevEnv({
                             preset,
                             shouldInterrogateForNinja,
@@ -1140,9 +1125,17 @@ export async function tryApplyVsDevEnv(preset: ConfigurePreset, workspaceFolder:
                 }
             }
         } else if (useVsDeveloperEnvironmentMode === "always") {
+            const generator = preset.generator?.toLowerCase();
+            const preferNinjaOnPath = generator === 'ninja' || generator === 'ninja multi-config';
+            const makeProgram = getStringValueFromCacheVar(preset.cacheVariables?.['CMAKE_MAKE_PROGRAM']);
+            const hasPinnedMakeProgram = makeProgram && makeProgram !== 'NOTFOUND' && !makeProgram.endsWith('-NOTFOUND');
+            const tools = preferNinjaOnPath && !hasPinnedMakeProgram
+                ? await getVsDevEnvToolsOnPath(preset, workspaceFolder, sourceDir, undefined, true)
+                : undefined;
             developerEnvironment = await getVsDevEnv({
                 preset,
-                shouldInterrogateForNinja: true
+                preferNinjaOnPath,
+                shouldInterrogateForNinja: !preferNinjaOnPath || tools?.ninja === false
             });
         }
     }
