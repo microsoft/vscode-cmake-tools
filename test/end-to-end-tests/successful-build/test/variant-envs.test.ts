@@ -85,4 +85,24 @@ suite('Environment Variables in Variants', () => {
 
         expect(await cmakeProject.setVariant('Debug + option1 short')).to.eq(1, 'the built-in build types should not be offered');
     }).timeout(100000);
+
+    test('Update the driver when changed variant settings change the variant in use', async () => {
+        const driver = await cmakeProject.getCMakeDriverInstance();
+        expect(driver).to.not.be.null;
+        expect(driver!.currentBuildType).to.eq('Debug');
+
+        const variantFile = path.join(testEnv.projectFolder.location, '.vscode', 'cmake-variants.json');
+        await fs.rename(variantFile, `${variantFile}.backup`);
+        // The teardown restores the variants file and removes the setting.
+        await vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri).update('defaultVariants', {
+            buildType: { default: 'release', choices: { release: { short: 'Release', buildType: 'Release' } } }
+        }, vscode.ConfigurationTarget.Global);
+
+        // The variants reload after the file watcher and the settings change report them
+        for (let tries = 0; tries < 50 && driver!.currentBuildType !== 'Release'; tries++) {
+            await new Promise(resolve => setTimeout(resolve, 200));
+        }
+        expect(driver!.currentBuildType).to.eq('Release');
+        expect(driver!.expansionOptions.variantVars?.buildType).to.eq('release');
+    }).timeout(100000);
 });
