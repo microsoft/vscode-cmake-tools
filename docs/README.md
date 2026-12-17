@@ -87,6 +87,7 @@ CMake Tools is an extension designed to make it easy to work with CMake-based pr
 * [CMake Tools is unable to provide IntelliSense configuration](troubleshoot.md#error-cmake-tools-is-unable-to-provide-intellisense-configuration)
 * [Green squiggles beneath #include directives](troubleshoot.md#green-squiggles-beneath-include-directives)
 * [Debugging ignores launch.json](troubleshoot.md#debugging-ignores-launchjson)
+* [CMake from MSYS2 or Cygwin fails on Windows](troubleshoot.md#cmake-from-msys2-or-cygwin-fails-on-windows)
 * [Reset CMake Tools extension state](troubleshoot.md#reset-cmake-tools-extension-state)
 * [Increase the logging level](troubleshoot.md#increase-the-logging-level)
 * [Check the log file](troubleshoot.md#check-the-log-file)

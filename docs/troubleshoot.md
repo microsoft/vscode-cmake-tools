@@ -22,6 +22,12 @@ If the **Debug** button and Debug target features are ignoring your `launch.json
 
 > **Important:** The target debugging feature is restricted to launching target executables with a default configuration in the `ms-vscode.cpptools` debugging engine.
 
+### CMake from MSYS2 or Cygwin fails on Windows
+
+On Windows, CMake Tools expects CMake to be a native Windows program: it passes Windows paths to CMake and expects Windows paths in CMake's replies. A CMake built for the MSYS2 or Cygwin runtime, such as the `cmake` package of the MSYS2 `MSYS` environment (`/usr/bin/cmake`) or of Cygwin, uses POSIX paths instead, so configuring fails or creates folders named after a drive letter, such as `C`, in the project.
+
+Point `cmake.cmakePath`, or `cmakeExecutable` in a configure preset, to a native Windows CMake: the installer from [cmake.org](https://cmake.org/download/), the CMake that comes with Visual Studio, or the CMake of an MSYS2 environment that builds native Windows programs, such as the `mingw-w64-ucrt-x86_64-cmake` package of UCRT64. These also work with MinGW compilers. The [`cmake.shell`](cmake-settings.md) setting runs CMake through another shell, but it doesn't translate paths, so it doesn't make a CMake built for the MSYS2 or Cygwin runtime work. To build programs for the MSYS2 or Cygwin runtime, use the CMake of that environment from its own terminal.
+
 ### Reset CMake Tools extension state
 
 CMake Tools persists workspace settings for things like the active target and variant. If this state is corrupted or inconsistent, open the VS Code command pallette and reset it by running the **CMake: Reset CMake Tools extension state** command.
