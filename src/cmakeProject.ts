@@ -3873,7 +3873,7 @@ export class CMakeProject {
      * Implementation of `cmake.debugTarget`
      */
     async debugTarget(name?: string): Promise<vscode.DebugSession | null> {
-        const drv = await this.getCMakeDriverInstance();
+        let drv = await this.getCMakeDriverInstance();
         if (!drv) {
             void vscode.window.showErrorMessage(localize('set.up.and.build.project.before.debugging', 'Set up and build your CMake project before debugging.'));
             return null;
@@ -3895,6 +3895,12 @@ export class CMakeProject {
         const targetExecutable = await this.prepareLaunchTargetExecutable(name);
         if (!targetExecutable) {
             log.error(localize('failed.to.prepare.target', 'Failed to prepare executable target with name {0}', `"${name}"`));
+            return null;
+        }
+
+        // Saving a dirty preset during target preparation can replace the driver.
+        drv = await this.getCMakeDriverInstance();
+        if (!drv) {
             return null;
         }
 

@@ -5,10 +5,57 @@ import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 import { CMakeProject } from '@cmt/cmakeProject';
+import { MIModes } from '@cmt/debug/debugger';
+import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsController } from '@cmt/presets/presetsController';
+import * as proc from '@cmt/proc';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
+
+suite('CMakeProject target debugging', () => {
+    test('uses the replacement driver when preparing the launch target changes the driver', async () => {
+        const sandbox = sinon.createSandbox();
+        const folder = { name: 'project', index: 0, uri: vscode.Uri.file(__dirname) };
+        const target = { name: 'app', path: path.join(folder.uri.fsPath, 'app') };
+        const cachePath = path.join(folder.uri.fsPath, 'CMakeCache.txt');
+        const oldDriver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, { cachePath: { value: cachePath } });
+        const newDriver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
+            cachePath: { value: cachePath },
+            currentToolchains: { value: new Map([['CXX', { path: 'g++' }]]) },
+            getConfigureEnvironment: { value: async () => ({ CMT_DEBUG_DRIVER: 'replacement' }) }
+        });
+        let activeDriver = oldDriver;
+        const project: CMakeProject = Object.create(CMakeProject.prototype, {
+            workspaceFolder: { value: folder },
+            workspaceContext: { value: { config: { debugConfig: { MIMode: MIModes.gdb } } } },
+            getCMakeDriverInstance: { value: async () => activeDriver },
+            prepareLaunchTargetExecutable: { value: async () => {
+                activeDriver = newDriver;
+                return target;
+            } }
+        });
+        try {
+            sandbox.stub(proc, 'execute').returns({
+                child: undefined,
+                result: Promise.resolve({ retc: 0, stdout: '', stderr: '' })
+            });
+            const error = sandbox.stub(vscode.window, 'showErrorMessage').resolves(undefined);
+            const start = sandbox.stub(vscode.debug, 'startDebugging').resolves(true);
+
+            await project.debugTarget(target.name);
+
+            expect(start.firstCall?.args[1], error.firstCall?.args[0]).to.deep.include({
+                type: 'cppdbg',
+                program: target.path,
+                miDebuggerPath: 'gdb',
+                environment: [{ name: 'CMT_DEBUG_DRIVER', value: 'replacement' }]
+            });
+        } finally {
+            sandbox.restore();
+        }
+    });
+});
 
 suite('CMakeProject useCMakePresets change', () => {
     test('An awaited doUseCMakePresetsChange returns only after a change already in progress has finished', async () => {
