@@ -9,15 +9,15 @@ import { oneLess, RawDiagnostic, RawDiagnosticParser, RawRelated, FeedLineResult
 // Patterns to identify and capture GCC diagnostic messages.
 const regexPatterns: RegexPattern[] = [
     {   // path/to/file:line:column: severity: message
-        regexPattern: /^(.+):(\d+):(\d+):\s+(?:fatal\s+)?(\w+):\s+(.+)/,
+        regexPattern: /^(.+):(\d+):(\d+):\s+(?:[Ff]atal\s+)?(\w+):\s+(.+)/,
         matchTypes: [MatchType.Full, MatchType.File, MatchType.Line, MatchType.Column, MatchType.Severity, MatchType.Message]
     },
     {   // path/to/file:line: severity: message (but not starting with "path/to/ld[.exe]:")
-        regexPattern: /^(?!.*?ld(?:\.exe)?:)(.+):(\d+):\s+(?:fatal\s+)?(\w+):\s+(.+)/,
+        regexPattern: /^(?!.*?ld(?:\.exe)?:)(.+):(\d+):\s+(?:[Ff]atal\s+)?(\w+):\s+(.+)/,
         matchTypes: [MatchType.Full, MatchType.File, MatchType.Line, MatchType.Severity, MatchType.Message]
     },
     {   // path/to/cc1[.exe]|arm-none-eabi-gcc[.exe]: severity: message
-        regexPattern: /^(.*(?:cc1|arm-none-eabi-gcc)(?:\.exe)?):\s+(?:fatal\s+)?(\w+):\s+(.+)/,
+        regexPattern: /^(.*(?:cc1|arm-none-eabi-gcc)(?:\.exe)?):\s+(?:[Ff]atal\s+)?(\w+):\s+(.+)/,
         matchTypes: [MatchType.Full, MatchType.File, MatchType.Severity, MatchType.Message]
     }
 ];
@@ -38,7 +38,13 @@ export class Parser extends RawDiagnosticParser {
         // path/to/file: In instantiation of ‘...’:
         // path/to/file:lineno:columnno:   required from here
         // path/to/file:lineno:columnno: severity: message
-        let mat = /(.*): (In instantiation of.+)/.exec(line);
+        //
+        // The two patterns below used to be unanchored. Both start with `(.*)`, so a long line that did not match was
+        // retried from every offset and the cost grew with the square of the line length (xcodebuild and `ninja -v`
+        // echo command lines of many kilobytes). `.` cannot cross a line terminator, so the leftmost match always
+        // starts at the beginning of the line or right after \r, \n, \u2028 or \u2029, which is where `^` matches with
+        // the `m` flag. Anchoring therefore does not change what is matched, it only stops the retries.
+        let mat = /^(.*): (In instantiation of.+)/m.exec(line);
         if (mat) {
             const [, , message] = mat;
             this._pendingTemplateError = {
@@ -48,8 +54,8 @@ export class Parser extends RawDiagnosticParser {
             return FeedLineResult.Ok;
         }
         if (this._pendingTemplateError) {
-            // Detect the second line of a pending C++ template error
-            mat = /(.*):(\d+):(\d+):(  +required from.+)/.exec(line);
+            // Detect the second line of a pending C++ template error (anchored like the pattern above)
+            mat = /^(.*):(\d+):(\d+):(  +required from.+)/m.exec(line);
             if (mat) {
                 const [, file, linestr, column, message] = mat;
                 const lineNo = oneLess(linestr);
@@ -104,7 +110,9 @@ export class Parser extends RawDiagnosticParser {
                             columnno = oneLess(mat2[i]);
                             break;
                         case MatchType.Severity:
-                            severity = mat2[i];
+                            // gfortran capitalizes its severities ("Warning:", "Error:", "Fatal Error:"),
+                            // while gcc and g++ don't, so compare them in lower case.
+                            severity = mat2[i].toLowerCase();
                             break;
                         case MatchType.Message:
                             message = mat2[i];
