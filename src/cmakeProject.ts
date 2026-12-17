@@ -53,7 +53,7 @@ import { shouldUsePinnedVsInstanceCMake, vsBundledCMakePath } from '@cmt/vsInsta
 import { ProjectController } from '@cmt/projectController';
 import { MessageItem } from 'vscode';
 import { DebugTrackerFactory, DebuggerInformation, getDebuggerPipeName } from '@cmt/debug/cmakeDebugger/debuggerConfigureDriver';
-import { NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
+import { BuildDirectoryDeletionError, NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
 
 import { CommandResult, ConfigurationType } from 'vscode-cmake-tools';
 
@@ -1744,13 +1744,34 @@ export class CMakeProject {
                                 if (chosen) {
                                     // There was only one choice: to clean-configure
                                     rollbar.invokeAsync(localize('clean.reconfigure.after.bad.home.dir', 'Clean reconfigure after bad home dir'), async () => {
+                                        const buildDirectory = path.dirname(e.badCachePath);
+                                        if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
+                                            const currentSourceDirectory = this.sourceDir;
+                                            if (util.platformNormalizePath(currentSourceDirectory) !== util.platformNormalizePath(e.expecting)) {
+                                                new BuildDirectoryDeletionError(localize(
+                                                    'build.directory.deletion.source.changed', 'Cannot delete build directory "{0}" because the source directory changed. Run configure again for the current project.', buildDirectory
+                                                )).report();
+                                                return;
+                                            }
+                                            try {
+                                                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath);
+                                            } catch (error) {
+                                                if (error instanceof BuildDirectoryDeletionError) {
+                                                    error.report();
+                                                    return;
+                                                }
+                                                throw error;
+                                            }
+                                            await this.configureInternal(ConfigureTrigger.badHomeDir);
+                                            return;
+                                        }
                                         try {
                                             await fs.unlink(e.badCachePath);
                                         } catch (e2: any) {
                                             log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, e2));
                                         }
                                         try {
-                                            await fs.rmdir(path.join(path.dirname(e.badCachePath), 'CMakeFiles'));
+                                            await fs.rmdir(path.join(buildDirectory, 'CMakeFiles'));
                                         } catch (e2: any) {
                                             log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, e2));
                                         }

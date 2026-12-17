@@ -51,7 +51,7 @@ CMake Tools is designed to work well with an external CMake process. If you choo
 
 To get CMake Tools to do a clean configure, run **CMake: Delete Cache and Reconfigure** from the command palette in VS Code.
 
-A clean configure deletes the `CMakeCache.txt` file and `CMakeFiles` directory from the build directory. This resets all of CMake's default state.
+A clean configure deletes the `CMakeCache.txt` file and `CMakeFiles` directory from the build directory. This resets all of CMake's default state. When `cmake.deleteBuildDirOnCleanConfigure` is enabled, a clean configure instead requests removal of the entire build directory and uses the same safety checks as a full clean.
 
 A clean configure is required for certain build system changes, such as when the active kit changes, but may also be convenient as a reset if you have changed configuration settings outside of CMake Tools.
 
@@ -62,6 +62,8 @@ CMake Tools will do a clean configure automatically if you change the active kit
 To get CMake Tools to do a full clean configure, run **CMake: Delete Build Directory and Reconfigure** from the command palette in VS Code.
 
 A full clean configure deletes the entire build directory before reconfiguring. This goes beyond the standard clean configure by removing all build artifacts, not just CMake's cache and internal files. This is useful when CMake reuses stale build artifacts that cause unexpected errors, or when third-party tools write extra files into the build directory.
+
+CMake Tools stops before deleting files or reconfiguring if it cannot verify the build directory's location, or if it resolves to a filesystem root or a directory that is or contains a source or workspace folder. Use a separate, absolute build directory for full clean configure. To clean only CMake's cache and internal files, disable `cmake.deleteBuildDirOnCleanConfigure` and run **CMake: Delete Cache and Reconfigure**.
 
 ## Configure with CMake Debugger
 

@@ -148,15 +148,10 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     protected async doPreCleanConfigure(): Promise<void> {
-        const old_cl = await this._cmsClient;
-        this._cmsClient = (async () => {
-            // Stop the server before we try to rip out any old files
-            if (old_cl) {
-                await old_cl.shutdownAsync();
-            }
-            await this._cleanPriorConfiguration();
-            return this._startNewClient();
-        })();
+        // Stop the server before cleanup. Configure starts a fresh client only after cleanup succeeds.
+        await this.shutdownClient();
+        this._cmsClient = Promise.resolve(null);
+        await this._cleanPriorConfiguration();
     }
 
     protected async doConfigure(args: string[], _trigger?: ConfigureTrigger, consumer?: proc.OutputConsumer, showCommandOnly?: boolean, _defaultConfigurePresetName?: string, configurePreset?: ConfigurePreset | null, _options?: proc.ExecutionOptions) {
