@@ -85,6 +85,37 @@ suite('Build using Kits and Variants', () => {
         expect(result['cookie']).to.eq('passed-cookie');
     }).timeout(100000);
 
+    test('Configure clears a default build target that it removed', async () => {
+        const config = vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri);
+        try {
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=ON']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, 'optionalTarget');
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('optionalTarget');
+
+            // Like renaming or deleting the target in CMakeLists.txt.
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=OFF']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.be.oneOf(['all', 'ALL_BUILD']);
+            expect(await vscode.commands.executeCommand('cmake.build')).to.be.eq(0);
+        } finally {
+            await config.update('configureArgs', undefined);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+        }
+    }).timeout(100000);
+
+    test('Configure keeps a default build target that still exists or is not a project target', async () => {
+        expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+
+        for (const target of ['install', 'runTestTarget']) {
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, target);
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq(target);
+        }
+    }).timeout(100000);
+
     test('Test build twice', async function (this: Mocha.Context) {
         console.log('1. Build');
         expect(await vscode.commands.executeCommand('cmake.build')).eq(0);

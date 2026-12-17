@@ -10,7 +10,7 @@ import { DirectoryContext } from '@cmt/workspace';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import * as proc from '@cmt/proc';
-import { CodeModelContent } from '@cmt/drivers/codeModel';
+import { CodeModelContent, codeModelTargetNames } from '@cmt/drivers/codeModel';
 import {
     BadHomeDirectoryError,
     CMakeDriver,
@@ -1385,7 +1385,17 @@ export class CMakeProject {
             this.codeModelDriverSub.dispose();
         }
         if (!(drv instanceof CMakeLegacyDriver)) {
-            this.codeModelDriverSub = drv.onCodeModelChanged(cm => this._codeModelContent.set(cm));
+            // Start from the targets that the driver loaded from an existing build directory, so that a target
+            // removed by the next configure is also noticed after the folder was reopened.
+            let knownTargets = codeModelTargetNames(drv.codeModelContent);
+            this.codeModelDriverSub = drv.onCodeModelChanged(cm => {
+                this._codeModelContent.set(cm);
+                if (cm) {
+                    const targets = codeModelTargetNames(cm);
+                    this.resetRemovedDefaultBuildTarget(knownTargets, targets, drv);
+                    knownTargets = targets;
+                }
+            });
         }
 
         // All set up. Fulfill the driver promise.
@@ -3575,6 +3585,23 @@ export class CMakeProject {
     private async setDefaultBuildTarget(v: string) {
         await this.workspaceContext.state.setDefaultBuildTarget(this.folderName, v, this.isMultiProjectFolder);
         this.targetName.set(v);
+    }
+
+    /**
+     * Forget the default build target once a configure removes it from the project, for example because it was
+     * renamed or deleted in CMakeLists.txt. Otherwise the status bar keeps showing it and every build asks for a
+     * target that no longer exists. A target that wasn't in the previous code model either, such as `install` or a
+     * name entered by hand, is left alone.
+     */
+    private resetRemovedDefaultBuildTarget(previousTargets: Set<string>, currentTargets: Set<string>, drv: CMakeDriver): void {
+        const removedTarget = this.defaultBuildTarget;
+        if (!removedTarget || !previousTargets.has(removedTarget) || currentTargets.has(removedTarget)) {
+            return;
+        }
+        log.info(localize('default.build.target.removed', 'The default build target {0} no longer exists and has been cleared.', removedTarget));
+        rollbar.takePromise(localize('resetting.default.build.target', 'Resetting the default build target'), {},
+            this.workspaceContext.state.setDefaultBuildTarget(this.folderName, null, this.isMultiProjectFolder));
+        this.targetName.set(this.useCMakePresets ? this.targetsInPresetName : drv.allTargetName);
     }
 
     public async getDefaultBuildTargets(): Promise<string[] | undefined> {

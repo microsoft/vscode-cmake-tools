@@ -124,6 +124,27 @@ suite('Build using Presets', () => {
         expect(result['cookie']).to.eq('passed-cookie');
     }).timeout(100000);
 
+    test('Configure clears a default build target that it removed', async () => {
+        const config = vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri);
+        try {
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=ON']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, 'optionalTarget');
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('optionalTarget');
+
+            // Like renaming or deleting the target in CMakeLists.txt.
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=OFF']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('[Targets In Preset]');
+            expect(await vscode.commands.executeCommand('cmake.build')).to.be.eq(0);
+        } finally {
+            await config.update('configureArgs', undefined);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+        }
+    }).timeout(100000);
+
     test('Test preset switch',
         async function (this: Mocha.Context) {
             await vscode.commands.executeCommand('cmake.build');
