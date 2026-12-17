@@ -134,8 +134,10 @@ export async function checkBuildDirectoryDeletion(
                 }
                 continue;
             }
-        } catch {
-            // Without the canonical protected path, the target cannot be safely checked.
+        } catch (error) {
+            if (isNotFound(error) && await entryIsAbsent(protectedDirectory)) {
+                continue;
+            }
         }
         return { kind: 'unresolved', path: protectedDirectory };
     }

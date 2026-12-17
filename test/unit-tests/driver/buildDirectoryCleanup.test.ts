@@ -201,6 +201,23 @@ suite('Build directory cleanup', () => {
         });
     });
 
+    test('whole-directory cache recovery proceeds after the previous source was moved', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const previousSource = path.join(path.dirname(source), 'previous');
+            fs.writeFileSync(path.join(build, 'CMakeCache.txt'), `CMAKE_HOME_DIRECTORY:INTERNAL=${previousSource}\n`);
+            const project = createRecoveryProject(folder, source, previousSource, build);
+            const prompt = openRecoveryPrompt(sandbox);
+            const configure = sandbox.stub(project, 'configureInternal').resolves();
+            expect(await project.getCMakeDriverInstance()).to.equal(null);
+
+            await prompt.accept();
+            expect(remove.calledOnceWithExactly(build), 'a missing cached source must not block cleanup').to.equal(true);
+            expect(configure.calledOnceWithExactly(ConfigureTrigger.badHomeDir)).to.equal(true);
+            expect(configure.calledAfter(remove)).to.equal(true);
+            expect(prompt.messages.calledOnce).to.equal(true);
+        });
+    });
+
     test('full clean refuses another loaded project’s source as the build directory', async () => {
         await withProjectCleanupFixture(true, async ({ sandbox, folder, source, build, projects, controller, remove }) => {
             const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
@@ -246,6 +263,17 @@ suite('Build directory cleanup', () => {
             expect(messages.firstCall?.args[0]).to.contain(build);
             expect(configure.called).to.equal(false);
             expect(driver.configInProgress()).to.equal(false);
+
+            projects.pop();
+            const missingSource = path.join(folder.uri.fsPath, 'missing-source');
+            projects.push(Object.create(CMakeProject.prototype, { sourceDir: { value: missingSource } }));
+            messages.resetHistory();
+            const resultWithMissingSource = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(resultWithMissingSource.exitCode, 'a missing sibling source must not block full clean').to.equal(0);
+            expect(remove.calledOnceWithExactly(build)).to.equal(true);
+            expect(configure.calledOnce).to.equal(true);
+            expect(configure.calledAfter(remove)).to.equal(true);
+            expect(messages.called).to.equal(false);
         });
     });
 

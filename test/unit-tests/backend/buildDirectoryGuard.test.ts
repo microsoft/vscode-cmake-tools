@@ -86,6 +86,9 @@ suite('[buildDirectoryGuard]', () => {
             expect((await checkBuildDirectoryDeletion(build, [source])).kind).to.equal('allowed');
             expect((await checkBuildDirectoryDeletion(missing, [source])).kind).to.equal('absent');
             expect((await checkBuildDirectoryDeletion(dangling, [source])).kind).to.equal('unresolved');
+            expect(await checkBuildDirectoryDeletion(build, [source, dangling])).to.deep.equal({ kind: 'unresolved', path: dangling });
+            expect((await checkBuildDirectoryDeletion(build, [source, missing])).kind, 'an absent protected folder must not block cleanup').to.equal('allowed');
+            expect(await checkBuildDirectoryDeletion(source, [missing, source])).to.deep.equal({ kind: 'protected', path: source });
         } finally {
             process.stdout.write(`Removing verified test fixture ${fixture}\n`);
             fs.rmSync(fixture, { recursive: true, force: true });
