@@ -54,6 +54,7 @@ suite('Cache test', () => {
             'TWO_LINES:STRING=y',
             '//ADVANCED property for variable: CMAKE_AR',
             'CMAKE_AR-ADVANCED:INTERNAL=ON',
+            'CMAKE_AR_WORKS:INTERNAL=1',
             '//STRINGS property for variable: CHOICE',
             'CHOICE-STRINGS:INTERNAL=a;b',
             '//Path to cache edit program executable.',
@@ -64,13 +65,14 @@ suite('Cache test', () => {
             ''
         ].join('\n');
         const entries = CMakeCache.parseCache(str);
-        expect([...entries.keys()]).to.deep.equal(['CMAKE_AR', 'CHOICE', 'EDITED', 'TWO_LINES', 'CMAKE_EDIT_COMMAND', 'AFTER_MODIFIED']);
+        expect([...entries.keys()]).to.deep.equal(['CMAKE_AR', 'CHOICE', 'EDITED', 'TWO_LINES', 'CMAKE_AR_WORKS', 'CMAKE_EDIT_COMMAND', 'AFTER_MODIFIED']);
         expect(entries.get('CMAKE_AR')!.helpString).to.eq('Path to a program.');
         expect(entries.get('CMAKE_AR')!.advanced).to.be.true;
         expect(entries.get('CHOICE')!.helpString).to.eq('Pick one of the choices');
         expect(entries.get('CHOICE')!.choices).to.deep.equal(['a', 'b']);
         expect(entries.get('EDITED')!.helpString).to.eq('Changed in a cache editor');
         expect(entries.get('TWO_LINES')!.helpString).to.eq('First line second line');
+        expect(entries.get('CMAKE_AR_WORKS')!.helpString).to.eq('');
         expect(entries.get('CMAKE_EDIT_COMMAND')!.helpString).to.eq('Path to cache edit program executable.');
         expect(entries.get('CMAKE_EDIT_COMMAND')!.advanced).to.be.false;
         expect(entries.get('AFTER_MODIFIED')!.helpString).to.eq('');
