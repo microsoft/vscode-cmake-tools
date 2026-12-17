@@ -361,6 +361,18 @@ You can run a target without debugging it, by running the *CMake: Run Without De
 
 The output of the target will be shown in an integrated terminal.
 
+The `environment` entries from the [cmake.debugConfig](cmake-settings.md#cmake-settings) setting apply to both *CMake: Debug* and *CMake: Run Without Debugging*. Use them to set environment variables for running and debugging your targets without changing the environment used to configure and build. Unlike changes to `cmake.environment`, changes to `cmake.debugConfig` don't trigger a reconfigure.
+
+```jsonc
+{
+    "cmake.debugConfig": {
+        "environment": [
+            { "name": "MY_VAR", "value": "1" }
+        ]
+    }
+}
+```
+
 ## Next steps
 
 - See how to [troubleshoot CMake Tools](troubleshoot.md)
