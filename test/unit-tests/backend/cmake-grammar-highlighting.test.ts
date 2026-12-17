@@ -54,7 +54,8 @@ function expectMatchesWholeArgumentsOnly(pattern: GrammarPattern, description: s
 
 function toJavaScriptRegex(pattern: GrammarPattern): RegExp {
     expect(pattern.match, 'expected a regex pattern').to.be.a('string');
-    return new RegExp(pattern.match!.replace(/\(\?i:/g, '(?:'), 'i');
+    const caseInsensitive = pattern.match!.includes('(?i:');
+    return new RegExp(pattern.match!.replace(/\(\?i:/g, '(?:'), caseInsensitive ? 'i' : '');
 }
 
 suite('[CMake grammar highlighting]', () => {
@@ -164,6 +165,49 @@ suite('[CMake grammar highlighting]', () => {
         }
         for (const collision of ['test.cpp', 'target.h', 'PATH_suffix', 'DEFINED/file.txt']) {
             expect(collision).to.not.match(expression);
+        }
+    });
+
+    test('argument keywords, operators and property names are case-sensitive (#4436)', () => {
+        const grammar = loadGrammar();
+
+        // Only command names are case-insensitive in CMake. `list(FILTER x include ...)` is an error and
+        // `target_include_directories(t PUBLIC include)` passes a directory named `include`.
+        for (const [name, entry] of Object.entries(grammar.repository)) {
+            for (const pattern of entry.patterns ?? []) {
+                if (pattern.match) {
+                    expect(pattern.match, `${name} argument pattern ${pattern.name}`).to.not.contain('(?i:');
+                }
+            }
+        }
+
+        const cases: [GrammarPattern, string, string][] = [
+            [grammar.repository.commandProperties, 'INCLUDE', 'include'],
+            [grammar.repository.properties, 'NAME', 'name'],
+            [grammar.repository.operators, 'STRING', 'string'],
+            [grammar.repository.conditionalOperators, 'STREQUAL', 'strequal'],
+            [namedPattern(grammar.repository.scopedSetCommand, 'keyword.other.cmake'), 'STRING', 'string'],
+            [namedPattern(grammar.repository.scopedListCommand, 'keyword.other.cmake'), 'INCLUDE', 'include']
+        ];
+        for (const [pattern, keyword, argument] of cases) {
+            const expression = toJavaScriptRegex(pattern);
+            expect(keyword).to.match(expression);
+            expect(argument).to.not.match(expression);
+        }
+    });
+
+    test('control-flow command names are only highlighted when invoked (#4436)', () => {
+        const grammar = loadGrammar();
+        const cases: [string, string, string][] = [
+            ['commandControl', 'endfunction()', '  function'],
+            ['conditionalControl', 'else ()', '  else'],
+            ['loopControl', '  break()', '  break'],
+            ['returnControl', 'return()', '  return']
+        ];
+        for (const [rule, invocation, argument] of cases) {
+            const expression = toJavaScriptRegex(grammar.repository[rule]);
+            expect(invocation, rule).to.match(expression);
+            expect(argument, rule).to.not.match(expression);
         }
     });
 

@@ -483,6 +483,21 @@ set_target_properties(MyLib PROPERTIES
   LINK_FLAGS_RELEASE "/OPT:REF"
 )
 
+# Issue #4436: CMake keywords and property names are case-sensitive, so lowercase
+# arguments such as include, string or name must stay ordinary arguments, and
+# control-flow command names are only highlighted when they are invoked with ( .
+target_include_directories(mylib PUBLIC
+  include
+  src
+)
+set(MY_DIRS include file name string)
+list(APPEND MY_DIRS include)
+my_function(
+  return
+  else
+  endif
+)
+
 # Issue #5083: add_library()/add_executable() target names must not be mistaken for
 # commands or properties, target-type keywords should be highlighted as keywords, and
 # source files whose basename collides with a keyword must stay a single argument.
