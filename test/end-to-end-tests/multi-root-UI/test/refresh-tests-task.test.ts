@@ -1,15 +1,29 @@
 import { getExtension, expect } from '@test/util';
+import type { ExtensionManager } from '@cmt/extension';
 import { SpecialKits } from '@cmt/kits/kit';
 import { lightNormalizePath } from '@cmt/util';
 import { spawnSync } from 'child_process';
 import { promises as fs } from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { CMakeToolsApi, CMakeToolsExtensionExports, Version } from 'vscode-cmake-tools';
 
 suite('Refresh Tests task', () => {
     const [folderA, folderB] = vscode.workspace.workspaceFolders!;
     const discoveryMarker = 'discovered.txt';
     const fixtures = new Map<vscode.WorkspaceFolder, { source: string; settings: string }>();
+    let extensionContext: vscode.ExtensionContext | undefined;
+    let originalActiveProject: string | undefined;
+    let originalActiveFolderState: string | undefined;
+    const originalProjectState = new Map<string, unknown>();
+
+    function projectStateKeys(state: vscode.Memento): string[] {
+        return state.keys().filter(key => [folderA, folderB].some(folder => key.startsWith(folder.uri.fsPath)));
+    }
+
+    function settingsFile(folder: vscode.WorkspaceFolder): string {
+        return path.join(folder.uri.fsPath, '.vscode', 'settings.json');
+    }
 
     function file(folder: vscode.WorkspaceFolder, name: string) {
         return path.join(fixtures.get(folder)!.source, 'build', name);
@@ -19,19 +33,18 @@ suite('Refresh Tests task', () => {
         return `file(APPEND "${lightNormalizePath(file(folder, discoveryMarker))}" "$ENV{REFRESH_TASK_MODE}\\n")\n`;
     }
 
-    async function updateSettings(folder: vscode.WorkspaceFolder, settings: string): Promise<void> {
-        const settingsFile = path.join(folder.uri.fsPath, '.vscode', 'settings.json');
-        if (await fs.readFile(settingsFile, 'utf8') === settings) {
+    async function updateSettings(folder: vscode.WorkspaceFolder, settings: string, setting = 'cmake.sourceDirectory'): Promise<void> {
+        if (await fs.readFile(settingsFile(folder), 'utf8') === settings) {
             return;
         }
         return new Promise<void>((resolve, reject) => {
             const listener = vscode.workspace.onDidChangeConfiguration(event => {
-                if (event.affectsConfiguration('cmake.sourceDirectory', folder.uri)) {
+                if (event.affectsConfiguration(setting, folder.uri)) {
                     listener.dispose();
                     void vscode.commands.executeCommand('cmake.getSettingsChangePromise').then(() => resolve(), reject);
                 }
             });
-            void fs.writeFile(settingsFile, settings).catch(error => {
+            void fs.writeFile(settingsFile(folder), settings).catch(error => {
                 listener.dispose();
                 reject(error);
             });
@@ -62,11 +75,27 @@ suite('Refresh Tests task', () => {
         }
     }
 
+    function discoverWithCTest(folder: vscode.WorkspaceFolder, args: string[] = []) {
+        return spawnSync('ctest', ['--show-only=json-v1', '-C', 'Debug', ...args], {
+            cwd: path.dirname(file(folder, 'CTestTestfile.cmake')),
+            encoding: 'utf8'
+        });
+    }
+
     suiteSetup(async () => {
-        await getExtension();
+        const extension: CMakeToolsExtensionExports = await getExtension();
+        const api = extension.getApi(Version.v5) as CMakeToolsApi & { manager: ExtensionManager };
+        const context = api.manager.extensionContext;
+        originalActiveProject = await vscode.commands.executeCommand<string>('cmake.activeFolderPath');
+        originalActiveFolderState = context.workspaceState.get('activeFolder');
+        // The temporary projects share persisted workspace-folder state with the other suites.
+        for (const key of projectStateKeys(context.globalState)) {
+            originalProjectState.set(key, structuredClone(context.globalState.get(key)));
+        }
+        extensionContext = context;
         for (const folder of [folderA, folderB]) {
+            const settings = await fs.readFile(settingsFile(folder), 'utf8');
             const source = await fs.mkdtemp(path.join(folder.uri.fsPath, 'refresh-task-'));
-            const settings = await fs.readFile(path.join(folder.uri.fsPath, '.vscode', 'settings.json'), 'utf8');
             fixtures.set(folder, { source, settings });
             const usePresets = folder === folderB;
             const configurePreset = {
@@ -109,6 +138,7 @@ suite('Refresh Tests task', () => {
                 'cmake.ctest.testExplorerIntegrationEnabled': usePresets
             }));
             if (usePresets) {
+                await vscode.commands.executeCommand('cmake.selectActiveFolder', [folder.uri.fsPath]);
                 await vscode.commands.executeCommand('cmake.setConfigurePreset', configurePreset.name, folder);
                 await vscode.commands.executeCommand('cmake.setBuildPreset', 'refresh-build', folder);
                 await vscode.commands.executeCommand('cmake.setTestPreset', 'refresh-test', folder);
@@ -117,13 +147,26 @@ suite('Refresh Tests task', () => {
                 await vscode.commands.executeCommand('cmake.setVariant', folder, 'Debug');
             }
             expect(await vscode.commands.executeCommand('cmake.configure', folder)).to.eq(0);
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', folder, 'all');
         }
         await vscode.commands.executeCommand('cmake.selectActiveFolder', [folderA.uri.fsPath]);
     });
 
     suiteTeardown(async () => {
-        for (const [folder, { source, settings }] of fixtures) {
+        if (extensionContext) {
+            const state = extensionContext.globalState;
+            for (const key of new Set([...originalProjectState.keys(), ...projectStateKeys(state)])) {
+                await state.update(key, originalProjectState.get(key));
+            }
+        }
+        for (const [folder, { settings }] of fixtures) {
             await updateSettings(folder, settings);
+        }
+        if (originalActiveProject) {
+            await vscode.commands.executeCommand('cmake.selectActiveFolder', [originalActiveProject]);
+        }
+        await extensionContext?.workspaceState.update('activeFolder', originalActiveFolderState);
+        for (const { source } of fixtures.values()) {
             await fs.rm(source, { recursive: true, force: true });
         }
     });
@@ -149,16 +192,30 @@ suite('Refresh Tests task', () => {
         expect((await fs.readFile(file(folderA, discoveryMarker), 'utf8')).split(/\r?\n/)).to.include('kits');
     });
 
-    test('passes through the exit code from broken CTest discovery', async () => {
+    test('matches native CTest discovery for a broken test file', async () => {
         const testFile = file(folderB, 'CTestTestfile.cmake');
         const valid = await fs.readFile(testFile, 'utf8');
         try {
             await fs.appendFile(testFile, 'unrecognized_ctest_command()\n');
-            const result = spawnSync('ctest', ['--show-only=json-v1', '-C', 'Debug'], { cwd: path.dirname(testFile) });
-            expect(result.status).to.be.greaterThan(0);
+            const result = discoverWithCTest(folderB);
+            // CTest 3.18 reports the malformed file without necessarily exiting nonzero.
+            expect(result.stderr).to.contain('unrecognized_ctest_command');
             expect(await runTask(folderB)).to.eq(result.status);
         } finally {
             await fs.writeFile(testFile, valid);
+        }
+    });
+
+    test('passes through a positive CTest exit code', async () => {
+        const args = ['-T', 'invalid-action'];
+        const result = discoverWithCTest(folderA, args);
+        expect(result.status).to.be.greaterThan(0);
+        const settings = await fs.readFile(settingsFile(folderA), 'utf8');
+        try {
+            await updateSettings(folderA, JSON.stringify({ ...JSON.parse(settings), 'cmake.ctestArgs': args }), 'cmake.ctestArgs');
+            expect(await runTask(folderA)).to.eq(result.status);
+        } finally {
+            await updateSettings(folderA, settings, 'cmake.ctestArgs');
         }
     });
 
