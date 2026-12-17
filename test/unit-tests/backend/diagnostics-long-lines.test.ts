@@ -3,7 +3,7 @@ import * as gcc from '@cmt/diagnostics/gcc';
 import * as msvc from '@cmt/diagnostics/msvc';
 import * as ghs from '@cmt/diagnostics/ghs';
 import * as diab from '@cmt/diagnostics/diab';
-import { CompileOutputConsumer } from '@cmt/diagnostics/build';
+import { Compilers, CompileOutputConsumer } from '@cmt/diagnostics/build';
 import { ConfigurationReader } from '@cmt/config';
 
 /**
@@ -241,7 +241,10 @@ suite('Diagnostic parsers - long lines', () => {
 
     suite('Build output consumer', () => {
         function newConsumer() {
-            return new CompileOutputConsumer({ additionalBuildProblemMatchers: [] } as unknown as ConfigurationReader);
+            return new CompileOutputConsumer({
+                enableOutputParsers: Object.keys(new Compilers()),
+                additionalBuildProblemMatchers: []
+            } as unknown as ConfigurationReader);
         }
 
         test('gets through long lines of build output without reporting diagnostics', () => {
