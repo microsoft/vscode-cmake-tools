@@ -39,6 +39,42 @@ suite('Cache test', () => {
             expect(entry.helpString).to.eq('This line is docs');
         }
     });
+    test('Property comments stay out of the help of the next entry', async () => {
+        // The layout CMake writes: entries with their help, then the INTERNAL section, where each property record
+        // has its own comment and sits between the internal entries.
+        const str = [
+            '//Path to a program.',
+            'CMAKE_AR:FILEPATH=/usr/bin/ar',
+            '//Pick one of the choices',
+            'CHOICE:STRING=a',
+            '//Changed in a cache editor',
+            'EDITED:STRING=x',
+            '//First line',
+            '//second line',
+            'TWO_LINES:STRING=y',
+            '//ADVANCED property for variable: CMAKE_AR',
+            'CMAKE_AR-ADVANCED:INTERNAL=ON',
+            '//STRINGS property for variable: CHOICE',
+            'CHOICE-STRINGS:INTERNAL=a;b',
+            '//Path to cache edit program executable.',
+            'CMAKE_EDIT_COMMAND:INTERNAL=cmake-gui',
+            '//MODIFIED property for variable: EDITED',
+            'EDITED-MODIFIED:INTERNAL=1',
+            'AFTER_MODIFIED:INTERNAL=1',
+            ''
+        ].join('\n');
+        const entries = CMakeCache.parseCache(str);
+        expect([...entries.keys()]).to.deep.equal(['CMAKE_AR', 'CHOICE', 'EDITED', 'TWO_LINES', 'CMAKE_EDIT_COMMAND', 'AFTER_MODIFIED']);
+        expect(entries.get('CMAKE_AR')!.helpString).to.eq('Path to a program.');
+        expect(entries.get('CMAKE_AR')!.advanced).to.be.true;
+        expect(entries.get('CHOICE')!.helpString).to.eq('Pick one of the choices');
+        expect(entries.get('CHOICE')!.choices).to.deep.equal(['a', 'b']);
+        expect(entries.get('EDITED')!.helpString).to.eq('Changed in a cache editor');
+        expect(entries.get('TWO_LINES')!.helpString).to.eq('First line second line');
+        expect(entries.get('CMAKE_EDIT_COMMAND')!.helpString).to.eq('Path to cache edit program executable.');
+        expect(entries.get('CMAKE_EDIT_COMMAND')!.advanced).to.be.false;
+        expect(entries.get('AFTER_MODIFIED')!.helpString).to.eq('');
+    });
     test('Read cache entry with double quotes because of colon', async () => {
         const str = "\"FIRSTPART:SECONDPART\":STRING=value";
         const entries = CMakeCache.parseCache(str);
