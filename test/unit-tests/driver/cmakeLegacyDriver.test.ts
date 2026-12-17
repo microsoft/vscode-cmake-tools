@@ -3,6 +3,7 @@ import { ConfigureTrigger } from '@cmt/cmakeProject';
 import { ConfigurationReader } from '@cmt/config';
 import { CMakeLegacyDriver } from '@cmt/drivers/cmakeLegacyDriver';
 import { Kit } from '@cmt/kits/kit';
+import * as util from '@cmt/util';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -37,11 +38,33 @@ suite('CMake legacy driver tests', () => {
 
         // Without -B, CMake configures the working directory of the task, not the active build directory.
         expect((await configureTreeB(['-C', missingCacheFile])).exitCode).to.not.eq(0);
-        expect(driver.lastConfigureFailed).to.be.false;
+        expect(await driver.checkLastConfigureFailed()).to.be.false;
 
         expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
-        expect(driver.lastConfigureFailed).to.be.true;
+        expect(await driver.checkLastConfigureFailed()).to.be.true;
         expect((await configureTreeB([])).exitCode).to.be.eq(0);
-        expect(driver.lastConfigureFailed).to.be.true;
+        expect(await driver.checkLastConfigureFailed()).to.be.true;
+    }).timeout(300000);
+
+    test('A configure with -B marks and clears only the build tree that -B names', async function () {
+        const executable = await getCMakeExecutableInformation(cmakePath);
+        const failedConfigures = new Map<string, string | undefined>();
+        driver = await CMakeLegacyDriver.create(executable, ConfigurationReader.create(), workspaceFolder, false, false, kit, null, null, null, null, null, workspaceFolder, async () => true, [], failedConfigures);
+        const missingCacheFile = path.join(workspaceFolder, 'missing-initial-cache.cmake');
+        // CMake resolves -B against its working directory, which is the active build directory here.
+        const configureTreeB = (args: string[]) => driver!.configure(ConfigureTrigger.runTests, ['-B', path.relative(binaryDirA, binaryDirB), ...args]);
+        const marked = (dir: string) => failedConfigures.has(util.platformNormalizePath(dir));
+
+        expect((await configureTreeB(['-C', missingCacheFile])).exitCode).to.not.eq(0);
+        expect(marked(binaryDirB)).to.be.true;
+        expect(marked(binaryDirA)).to.be.false;
+
+        expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+        expect(marked(binaryDirA)).to.be.true;
+        expect((await configureTreeB([])).exitCode).to.be.eq(0);
+        expect(fs.existsSync(path.join(binaryDirB, 'CMakeCache.txt'))).to.be.true;
+        expect(marked(binaryDirB)).to.be.false;
+        expect(marked(binaryDirA)).to.be.true;
+        expect(await driver.checkLastConfigureFailed()).to.be.true;
     }).timeout(300000);
 });

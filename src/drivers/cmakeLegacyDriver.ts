@@ -3,6 +3,7 @@
  * Can also talk to newer versions of CMake via the command line.
  */ /** */
 
+import * as path from 'path';
 import { CMakeExecutable } from '@cmt/cmakeExecutable';
 import * as vscode from 'vscode';
 
@@ -25,6 +26,22 @@ nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFo
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 
 const log = logging.createLogger('legacy-driver');
+
+/**
+ * The build tree that CMake configures with these arguments in this working directory: the last -B path, relative to
+ * the working directory, or the working directory itself.
+ */
+function configuredBuildTree(args: string[], cwd: string): string {
+    let buildTree = cwd;
+    for (let i = 0; i < args.length; i++) {
+        if (args[i] === '-B' && i + 1 < args.length) {
+            buildTree = path.resolve(cwd, args[++i]);
+        } else if (args[i].startsWith('-B') && args[i].length > 2) {
+            buildTree = path.resolve(cwd, args[i].substring(2));
+        }
+    }
+    return buildTree;
+}
 
 /**
  * The legacy driver.
@@ -119,16 +136,15 @@ export class CMakeLegacyDriver extends CMakeDriver {
             return 0;
         } else {
             log.debug(localize('invoking.cmake.with.arguments', 'Invoking CMake {0} with arguments {1}', cmake, JSON.stringify(args)));
-            // Without -B, CMake configures the build tree in its working directory.
-            const buildTree = options?.cwd ?? binaryDir;
+            const cwd = options?.cwd ?? binaryDir;
             const child = this.executeCommand(cmake, args, outputConsumer, {
                 environment: await this.getConfigureEnvironment(configurePreset, options?.environment),
-                cwd: buildTree
+                cwd
             });
             this.configureProcess = child;
             const result = await child.result;
             this.configureProcess = null;
-            this.recordConfigureResult(buildTree, result.retc === 0);
+            await this.recordConfigureResult(configuredBuildTree(args, cwd), result.retc === 0);
             if (result.retc === 0 && (!configurePreset || (configurePreset && defaultConfigurePresetName && configurePreset.name === defaultConfigurePresetName))) {
                 this._needsReconfigure = false;
             }
@@ -172,7 +188,7 @@ export class CMakeLegacyDriver extends CMakeDriver {
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
         preferredGenerators: CMakeGenerator[],
-        failedConfigureBinaryDirs?: Set<string>): Promise<CMakeLegacyDriver> {
+        failedConfigureBinaryDirs?: Map<string, string | undefined>): Promise<CMakeLegacyDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "LegacyCMakeDriver"));
         return this.createDerived(new CMakeLegacyDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,

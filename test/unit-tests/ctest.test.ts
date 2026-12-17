@@ -287,7 +287,7 @@ suite('CTest test', () => {
         const sandbox = sinon.createSandbox();
         const makeProject = (sourceDir: string, lastConfigureFailed: boolean) => ({
             sourceDir,
-            getCMakeDriverInstance: async () => ({ lastConfigureFailed })
+            getCMakeDriverInstance: async () => ({ checkLastConfigureFailed: async () => lastConfigureFailed })
         });
         let ctestDriver: CTestDriver;
         let failedTest: TestItem;

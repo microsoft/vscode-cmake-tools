@@ -2403,7 +2403,8 @@ export class CTestDriver implements vscode.Disposable {
     private async lastConfigureFailure(folder: string): Promise<string | undefined> {
         try {
             const project = await this.projectController?.getProjectForFolder(folder);
-            if (!project || !(await project.getCMakeDriverInstance())?.lastConfigureFailed) {
+            const driver = await project?.getCMakeDriverInstance();
+            if (!project || !driver || !await driver.checkLastConfigureFailed()) {
                 return undefined;
             }
             log.error(localize('test.skip.run.configure.failure', 'Not running the tests of {0} because its last configure failed.', project.sourceDir));
