@@ -147,6 +147,24 @@ suite('Diagnostics', () => {
             expect(diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
         }
     });
+    test('Parse a promoted author error with a call stack', () => {
+        feedLines(consumer, [], [
+            'CMake Error (author) at cmake/helper.cmake:2 (message):',
+            '  Author warning from a function',
+            'Call Stack (most recent call first):',
+            '  cmake/helper.cmake:5 (inner_fn)',
+            '  CMakeLists.txt:4 (outer_fn)',
+            'This error is for project developers.  Use -Wno-error=author to suppress it.',
+            ''
+        ]);
+        expect(consumer.diagnostics).to.have.lengthOf(1);
+        const { filepath, diag } = consumer.diagnostics[0];
+        expect(filepath).to.eq('dummyPath/cmake/helper.cmake');
+        expect(diag.range.start.line).to.eq(1);
+        expect(diag.message).to.include('Author warning from a function');
+        expect(diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
+        expect(diag.relatedInformation).to.have.lengthOf(2);
+    });
     test('Parse a legacy deprecation error', () => {
         feedLines(consumer, [], [
             'CMake Deprecation Error at CMakeLists.txt:4 (message):',
