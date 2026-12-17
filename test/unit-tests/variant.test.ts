@@ -13,7 +13,7 @@ import { StateManager } from '@cmt/state';
  * an earlier save after a newer `update`, so the value it carries can be older than the one in memory (#5206).
  */
 class ExtensionMementoLike implements vscode.Memento {
-    private value: { [key: string]: any } = {};
+    constructor(private value: { [key: string]: any } = {}) {}
 
     keys(): readonly string[] {
         return Object.keys(this.value);
@@ -58,10 +58,13 @@ suite('Build variant state', () => {
         folders.forEach(folder => fs.rmSync(folder, { recursive: true, force: true }));
     });
 
-    function kitsFolder(name: string): VariantManager {
+    function kitsFolder(name: string): vscode.WorkspaceFolder {
         const folderPath = fs.mkdtempSync(path.join(os.tmpdir(), `cmake-variant-${name}-`));
         folders.push(folderPath);
-        const folder: vscode.WorkspaceFolder = { uri: vscode.Uri.file(folderPath), name, index: folders.length - 1 };
+        return { uri: vscode.Uri.file(folderPath), name, index: folders.length - 1 };
+    }
+
+    function variantManagerFor(folder: vscode.WorkspaceFolder): VariantManager {
         const stateManager = new StateManager({ globalState } as unknown as vscode.ExtensionContext, folder);
         const variantManager = new VariantManager(folder, stateManager, config, false);
         variantManagers.push(variantManager);
@@ -69,8 +72,8 @@ suite('Build variant state', () => {
     }
 
     test('Keeps the default variant of each kits folder when an older global state arrives while the folders load', async () => {
-        const first = kitsFolder('kitsNinja');
-        const second = kitsFolder('kitsMulti');
+        const first = variantManagerFor(kitsFolder('kitsNinja'));
+        const second = variantManagerFor(kitsFolder('kitsMulti'));
         const beforeFirstSave = globalState.snapshot();
         await first.initialize('kitsNinja');
         // The change event of an earlier save arrives after the first folder saved its default variant,
@@ -84,17 +87,29 @@ suite('Build variant state', () => {
         }
     });
 
-    test('Restores the saved variant and keeps the one selected later when an older global state arrives', async () => {
-        const variantManager = kitsFolder('kits');
-        await variantManager.stateManager.setActiveVariantSettings('kits', new Map([['buildType', 'release']]), false);
+    test('Keeps the selected variant when an older global state arrives after the selection', async () => {
+        const variantManager = variantManagerFor(kitsFolder('kits'));
         await variantManager.initialize('kits');
-        expect(variantManager.activeVariantOptions.buildType).to.equal('Release');
-
         const beforeSelection = globalState.snapshot();
-        expect(await variantManager.selectVariant('MinSizeRel')).to.equal(true);
+        expect(await variantManager.selectVariant('Release')).to.equal(true);
         globalState.acceptStorageChange(beforeSelection);
 
-        expect(variantManager.activeVariantOptions.buildType).to.equal('MinSizeRel');
-        expect(variantManager.activeKeywordSetting?.get('buildType')).to.equal('minsize');
+        expect(variantManager.activeVariantOptions.buildType).to.equal('Release');
+        expect(variantManager.activeKeywordSetting?.get('buildType')).to.equal('release');
+    });
+
+    test('Restores the variant selected in an earlier session', async () => {
+        const folder = kitsFolder('kits');
+        const earlier = variantManagerFor(folder);
+        await earlier.initialize('kits');
+        expect(await earlier.selectVariant('MinSizeRel')).to.equal(true);
+
+        // The next session starts from the global state that the selection saved.
+        globalState = new ExtensionMementoLike(globalState.snapshot());
+        const later = variantManagerFor(folder);
+        await later.initialize('kits');
+
+        expect(later.activeVariantOptions.buildType).to.equal('MinSizeRel');
+        expect(later.activeKeywordSetting?.get('buildType')).to.equal('minsize');
     });
 });
