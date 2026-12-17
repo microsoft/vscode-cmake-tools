@@ -61,7 +61,7 @@ suite('Build directory cleanup', () => {
         for (const scenario of [
             { name: 'refuses a whole-directory clean of the source', inSource: true, staleGenerator: false },
             { name: 'cleans a generated build directory', inSource: false, staleGenerator: false },
-            { name: 'keeps a protected cache when starting with a generator mismatch', inSource: true, staleGenerator: true }
+            { name: 'allows cache-only generator cleanup but refuses a full clean of the source', inSource: true, staleGenerator: true }
         ]) {
             const { name, inSource, staleGenerator } = scenario;
             test(`${mode}: ${name}`, async function () {
@@ -111,7 +111,7 @@ suite('Build directory cleanup', () => {
                     } else {
                         expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
                     }
-                    const cache = fs.readFileSync(driver.cachePath, 'utf8');
+                    let cache = fs.readFileSync(driver.cachePath, 'utf8');
                     const marker = path.join(binary, 'cleanup-marker.txt');
                     const cmakeFilesMarker = path.join(binary, 'CMakeFiles', 'cleanup-marker.txt');
                     fs.writeFileSync(marker, 'inside the deletion target');
@@ -136,6 +136,9 @@ suite('Build directory cleanup', () => {
                             : await driver.cleanConfigure(ConfigureTrigger.runTests, []);
 
                     if (staleGenerator) {
+                        expect(result.exitCode, 'cache-only generator cleanup must let configure run').to.equal(0);
+                        cache = fs.readFileSync(driver.cachePath, 'utf8');
+                        expect(cache).to.contain('CMAKE_GENERATOR:INTERNAL=Ninja');
                         deleteBuildDirectory = false;
                         const fullClean = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
                         expect(fullClean.exitCode).not.to.equal(0);
@@ -146,8 +149,10 @@ suite('Build directory cleanup', () => {
                         expect(fs.existsSync(cmakeFilesMarker), 'refusal must not fall back to removing CMakeFiles').to.equal(true);
                         expect(fs.readFileSync(path.join(source, 'CMakeLists.txt'), 'utf8')).to.equal(cmakeLists);
                         expect(fs.readFileSync(driver.cachePath, 'utf8')).to.equal(cache);
-                        expect(result.exitCode).not.to.equal(0);
-                        expect(configure.called).to.equal(false);
+                        if (!staleGenerator) {
+                            expect(result.exitCode).not.to.equal(0);
+                        }
+                        expect(configure.callCount).to.equal(staleGenerator ? 1 : 0);
                     } else {
                         expect(fs.existsSync(marker), 'normal cleanup must remove the previous build tree').to.equal(false);
                         expect(fs.existsSync(cmakeFilesMarker)).to.equal(false);
@@ -155,14 +160,9 @@ suite('Build directory cleanup', () => {
                         expect(configure.calledOnce).to.equal(true);
                     }
                     expect(driver.configInProgress()).to.equal(false);
-                    const countFile = path.join(source, 'configure-count.txt');
-                    if (staleGenerator) {
-                        expect(fs.existsSync(countFile)).to.equal(false);
-                    } else {
-                        expect(fs.readFileSync(countFile, 'utf8').trim().split(/\r?\n/)).to.deep.equal(
-                            inSource ? ['configured'] : ['configured', 'configured']
-                        );
-                    }
+                    expect(fs.readFileSync(path.join(source, 'configure-count.txt'), 'utf8').trim().split(/\r?\n/)).to.deep.equal(
+                        inSource ? ['configured'] : ['configured', 'configured']
+                    );
                     expect(fs.existsSync(path.join(fixture, 'sibling.txt'))).to.equal(true);
                 } finally {
                     await driver?.asyncDispose();

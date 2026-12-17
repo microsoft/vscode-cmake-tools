@@ -159,10 +159,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
         if (this.staleCachePath !== cachePath) {
             return super.cleanForGeneratorChange();
         }
-        if (this.config.deleteBuildDirOnCleanConfigure) {
-            await this.validateBuildDirectoryDeletion();
-        }
-        // Preserve the startup generator change's cache-only cleanup for allowed targets.
+        // A startup generator change only needs to discard the stale cache.
         if (await fs.exists(cachePath)) {
             log.info(localize('removing', 'Removing {0}', cachePath));
             try {
