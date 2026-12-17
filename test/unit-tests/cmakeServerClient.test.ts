@@ -64,6 +64,8 @@ suite('CMakeServerClient', () => {
             _startNewClient: { value: async () => newClient, writable: true },
             _clientChangeInProgress: { value: Promise.resolve() },
             _hadConfigurationChanged: { value: true, writable: true },
+            binaryDir: { value: os.tmpdir() },
+            failedConfigureBinaryDirs: { value: new Map() },
             onMessage: { value: () => ({ dispose: () => {} }) }
         });
     }
