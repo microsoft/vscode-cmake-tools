@@ -966,6 +966,7 @@ export class CMakeProject {
         this.recheckDriverOperations?.();
     }
     private _cmakeDriver: Promise<CMakeDriver | null> = Promise.resolve(null);
+    private cacheRecoveryGeneration = {};
 
     /**
      * This object manages the CMake Cache Editor GUI
@@ -1888,6 +1889,7 @@ export class CMakeProject {
                 } catch (e: any) {
                     this.cmakeDriver = Promise.resolve(null);
                     if (e instanceof BadHomeDirectoryError) {
+                        const recoveryGeneration = this.cacheRecoveryGeneration;
                         void vscode.window
                             .showErrorMessage(
                                 localize('source.directory.does.not.match', 'The source directory {0} does not match the source directory in the CMake cache: {1}.  You will need to run a clean-configure to configure this project.', `"${e.expecting}"`, e.cached),
@@ -1898,10 +1900,11 @@ export class CMakeProject {
                                 if (chosen) {
                                     // There was only one choice: to clean-configure
                                     rollbar.invokeAsync(localize('clean.reconfigure.after.bad.home.dir', 'Clean reconfigure after bad home dir'), async () => {
-                                        // The notification can outlive a project that has been replaced.
-                                        if (this.isDisposed) {
+                                        // A notification can outlive its project or an earlier recovery.
+                                        if (this.isDisposed || recoveryGeneration !== this.cacheRecoveryGeneration) {
                                             return;
                                         }
+                                        this.cacheRecoveryGeneration = {};
                                         const buildDirectory = path.dirname(e.badCachePath);
                                         if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
                                             const currentSourceDirectory = this.sourceDir;

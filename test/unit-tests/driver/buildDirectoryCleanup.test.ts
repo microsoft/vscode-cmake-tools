@@ -1,9 +1,11 @@
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
-import { CMakeProject, ConfigureTrigger } from '@cmt/cmakeProject';
+import { CMakeProject, ConfigureTrigger, ConfigureType } from '@cmt/cmakeProject';
 import { ConfigurationReader, OptionConfig } from '@cmt/config';
+import { InputFileSet } from '@cmt/dirty';
 import { CMakeDriver, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { BadHomeDirectoryError } from '@cmt/drivers/cmakeServerClient';
+import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
 import { fs as cmakeFs } from '@cmt/pr';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
@@ -59,21 +61,26 @@ async function withProjectCleanupFixture(
     }
 }
 
-function openRecoveryPrompt(sandbox: sinon.SinonSandbox) {
-    let choose!: (choice: vscode.MessageItem) => void;
-    const choice = new Promise<vscode.MessageItem>(resolve => choose = resolve);
+function openRecoveryPrompt(sandbox: sinon.SinonSandbox, count = 1) {
     const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
-    messages.onFirstCall().returns(choice);
+    const prompts = Array.from({ length: count }, (_, index) => {
+        let choose!: (choice: vscode.MessageItem) => void;
+        const choice = new Promise<vscode.MessageItem>(resolve => choose = resolve);
+        messages.onCall(index).returns(choice);
+        return { choose, choice };
+    });
     const pending: Thenable<unknown>[] = [];
     sandbox.stub(rollbar, 'takePromise').callsFake((_what, _additional, promise) => {
         pending.push(promise);
     });
     return {
         messages,
-        accept: async () => {
+        accept: async (index = 0) => {
+            const { choose, choice } = prompts[index];
+            const previous = pending.length;
             choose({ title: 'Clean Configure' });
             await choice;
-            await Promise.all(pending);
+            await Promise.all(pending.slice(previous));
         }
     };
 }
@@ -215,6 +222,126 @@ suite('Build directory cleanup', () => {
             expect(configure.calledOnceWithExactly(ConfigureTrigger.badHomeDir)).to.equal(true);
             expect(configure.calledAfter(remove)).to.equal(true);
             expect(prompt.messages.calledOnce).to.equal(true);
+        });
+    });
+
+    suite('Server cleanup recovery', () => {
+        test('a second cache recovery prompt cannot clean while the first is configuring', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+                const previousSource = path.join(path.dirname(source), 'previous');
+                const cmakeFiles = path.join(build, 'CMakeFiles');
+                const cache = path.join(build, 'CMakeCache.txt');
+                fs.mkdirSync(previousSource);
+                fs.mkdirSync(cmakeFiles);
+                fs.writeFileSync(cache, `CMAKE_HOME_DIRECTORY:INTERNAL=${previousSource}\n`);
+                expect(fs.realpathSync.native(cmakeFiles)).to.equal(cmakeFiles);
+                expect(fs.realpathSync.native(cache)).to.equal(cache);
+                process.stdout.write(`Checked disposable recovery artifacts ${cmakeFiles} and ${cache}\n`);
+                remove.callsFake(async directory => {
+                    expect([build, cmakeFiles]).to.include(fs.realpathSync.native(directory));
+                });
+                sandbox.stub(cmakeFs, 'unlink').callsFake(async file => {
+                    expect(fs.realpathSync.native(file)).to.equal(cache);
+                });
+                const project = createRecoveryProject(folder, source, previousSource, build);
+                const prompt = openRecoveryPrompt(sandbox, 2);
+                let started!: () => void;
+                let finish!: () => void;
+                const configureStarted = new Promise<void>(resolve => started = resolve);
+                const configureFinished = new Promise<void>(resolve => finish = resolve);
+                const configure = sandbox.stub(project, 'configureInternal').resolves();
+                configure.onFirstCall().callsFake(async () => {
+                    started();
+                    await configureFinished;
+                    return { exitCode: 0, resultType: ConfigureResultType.NormalOperation };
+                });
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(prompt.messages.callCount).to.equal(2);
+
+                const first = prompt.accept();
+                try {
+                    await configureStarted;
+                    await prompt.accept(1);
+                    expect(remove.callCount, 'only the first prompt may clean the build directory').to.equal(1);
+                    expect(configure.calledOnce).to.equal(true);
+                } finally {
+                    finish();
+                    await first;
+                }
+            });
+        });
+
+        test('a build reconfigures the server after protected cleanup is refused', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                const cache = path.join(build, 'CMakeCache.txt');
+                expect(fs.realpathSync.native(cache)).to.equal(cache);
+                process.stdout.write(`Checked disposable cleanup cache ${cache}\n`);
+                sandbox.stub(cmakeFs, 'unlink').callsFake(async file => {
+                    expect(fs.realpathSync.native(file)).to.equal(cache);
+                });
+                const inputs = {
+                    buildFiles: [{ isCMake: true, isTemporary: false, sources: [path.join(build, 'CMakeLists.txt')] }],
+                    cmakeRootDirectory: build,
+                    sourceDirectory: build
+                };
+                const shutdown = sandbox.stub().resolves();
+                const compute = sandbox.stub().resolves();
+                const freshClient = {
+                    ended: false,
+                    configure: sandbox.stub().resolves(),
+                    compute,
+                    cmakeInputs: async () => {
+                        expect(compute.called, 'cmakeInputs requires a configured server').to.equal(true);
+                        return inputs;
+                    },
+                    getCMakeCacheContent: async () => ({ cache: [] }),
+                    codemodel: async () => null
+                };
+                const driver: CMakeServerDriver = Object.create(CMakeServerDriver.prototype, {
+                    binaryDir: { value: build },
+                    sourceDir: { value: build },
+                    workspaceFolder: { value: folder.uri.fsPath },
+                    config: { value: { deleteBuildDirOnCleanConfigure: true } },
+                    cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
+                    _cmsClient: { value: Promise.resolve({ ended: false, shutdownAsync: shutdown }), writable: true },
+                    _clientChangeInProgress: { value: Promise.resolve() },
+                    _hadConfigurationChanged: { value: false, writable: true },
+                    _cmakeInputFileSet: { value: await InputFileSet.create(inputs), writable: true },
+                    _codeModelChanged: { value: { fire() {} } },
+                    _startNewClient: { value: async () => freshClient },
+                    onMessage: { value: () => ({ dispose() {} }) }
+                });
+                const server = driver as unknown as {
+                    doConfigure(flags: string[], trigger: ConfigureTrigger): Promise<number>;
+                    doPostBuild(): Promise<boolean>;
+                };
+                sandbox.stub(driver, 'configure').callsFake(async trigger => ({
+                    exitCode: await server.doConfigure([], trigger),
+                    resultType: ConfigureResultType.NormalOperation
+                }));
+                const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                    workspaceContext: { value: { config: { skipConfigureIfCachePresent: false } } },
+                    getCMakeDriverInstance: { value: async () => driver },
+                    maybeAutoSaveAll: { value: async () => true },
+                    configureInternal: { value: (trigger: ConfigureTrigger, args: string[], type: ConfigureType) => {
+                        expect(type).to.equal(ConfigureType.Normal);
+                        return driver.configure(trigger, args);
+                    } }
+                });
+                sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                expect(await driver.checkNeedsReconfigure(), 'the original server is configured').to.equal(false);
+
+                const cleanResult = await driver.cleanConfigure(ConfigureTrigger.runTests, []);
+                const configuredDuringClean = freshClient.configure.called;
+                expect((await project.ensureConfigured())?.exitCode).to.equal(0);
+                expect(await server.doPostBuild()).to.equal(true);
+                expect(freshClient.configure.calledOnce).to.equal(true);
+                expect(cleanResult.exitCode, 'clean must refuse to delete its source directory').not.to.equal(0);
+                expect(configuredDuringClean).to.equal(false);
+                expect(shutdown.calledOnce).to.equal(true);
+                expect(remove.called).to.equal(false);
+            });
         });
     });
 

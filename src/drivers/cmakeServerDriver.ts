@@ -162,6 +162,7 @@ export class CMakeServerDriver extends CMakeDriver {
         // Stop the server before cleanup. Configure starts a fresh client only after cleanup succeeds.
         await this.shutdownClient();
         this._cmsClient = Promise.resolve(null);
+        this._hadConfigurationChanged = true;
         await this._cleanPriorConfiguration();
     }
 
