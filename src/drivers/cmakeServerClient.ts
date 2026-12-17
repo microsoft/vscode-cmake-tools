@@ -368,6 +368,10 @@ interface MessageResolutionCallbacks {
 export class CMakeServerClient {
     private accInput: string = '';
     private readonly promisesResolvers: Map<string, MessageResolutionCallbacks> = new Map();
+    private _ended = false;
+    get ended(): boolean {
+        return this._ended;
+    }
     private readonly params: ClientInitPrivate;
     // TODO: Refactor init so these init-assertions are not necessary
     private endPromise!: Promise<void>;
@@ -402,6 +406,9 @@ export class CMakeServerClient {
     private takePromiseForCookie(cookie: string): MessageResolutionCallbacks | undefined {
         const item = this.promisesResolvers.get(cookie);
         if (!item) {
+            if (this.ended) {
+                return undefined; // The request was already rejected.
+            }
             throw new global.Error(localize('invalid.cookie', 'Invalid cookie: {0}', cookie));
         }
         this.promisesResolvers.delete(cookie);
@@ -491,6 +498,9 @@ export class CMakeServerClient {
     private sendRequest(type: 'cmakeInputs', params?: CMakeInputsParams): Promise<CMakeInputsContent>;
     private sendRequest(type: 'cache', params?: CacheParams): Promise<CacheContent>;
     private sendRequest(type: string, params: any = {}): Promise<any> {
+        if (this.ended) {
+            return Promise.reject(this.endedError(''));
+        }
         const cookiedMessage = { type, ...params };
         const cookie = cookiedMessage.cookie = Math.random().toString();
         const promise = new Promise((resolve, reject) => this.promisesResolvers.set(cookie, { resolve, reject }));
@@ -502,6 +512,10 @@ export class CMakeServerClient {
         this.pipe.write(jsonMessage);
         this.pipe.write('\n]== "CMake Server" ==]\n');
         return promise;
+    }
+
+    private endedError(cookie: string): ServerError {
+        return new ServerError({ type: 'error', cookie, inReplyTo: '', errorMessage: localize('cmake-server.ended', 'cmake-server ended') });
     }
 
     /**
@@ -569,11 +583,22 @@ export class CMakeServerClient {
         });
         this.serverProcess = child;
         log.debug(localize('started.new.cmake.server.instance', 'Started new CMake Server instance with PID {0}', child.pid));
-        child.stdout.on('data', data => {
-            void this.params.onOtherOutput(data.toLocaleString());
-        });
-        child.stderr.on('data', data => {
-            void this.params.onOtherOutput(data.toLocaleString());
+        const onOutput = (data: any) => {
+            // The next configure may already run with a new cmake-server. Don't mix the output of the old one into it.
+            if (!this.ended) {
+                void this.params.onOtherOutput(data.toLocaleString());
+            }
+        };
+        child.stdout.on('data', onOutput);
+        child.stderr.on('data', onOutput);
+        child.on('exit', () => {
+            // No more answers come, so end the running configure instead of leaving it waiting. Don't wait for 'close',
+            // because a child process of cmake-server can delay it by keeping the output open.
+            this._ended = true;
+            for (const [cookie, pending] of this.promisesResolvers) {
+                pending.reject(this.endedError(cookie));
+            }
+            this.promisesResolvers.clear();
         });
         child.on('close', (retc: number, signal: string) => {
             if (retc !== 0) {

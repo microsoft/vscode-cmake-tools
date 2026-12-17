@@ -529,9 +529,10 @@ export class ProjectController implements vscode.Disposable {
     private async doUseCMakePresetsChange(folder: vscode.WorkspaceFolder, useCMakePresets: string): Promise<void> {
         const projects: CMakeProject[] | undefined = this.getProjectsForWorkspaceFolder(folder);
         if (projects) {
-            for (const project of projects) {
-                await project.doUseCMakePresetsChange(useCMakePresets);
-            }
+            // Not one after the other, because each project waits for its own running configure or build.
+            const changes = Promise.all(projects.map(project => project.doUseCMakePresetsChange(useCMakePresets)));
+            // Which commands are available also depends on the setting itself, so don't wait for the projects with that.
+            await Promise.all([changes, this.activeProject && this.updateUsePresetsState(this.activeProject)]);
         }
         if (this.activeProject) {
             await this.updateUsePresetsState(this.activeProject);
