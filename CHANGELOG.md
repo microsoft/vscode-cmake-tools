@@ -21,6 +21,8 @@ Bug Fixes:
 - Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
 - Fix `CMake: Run Without Debugging` and `CMake: Debug` running a stale executable, without saving or building, when rerun within 10 seconds of a previous launch while `cmake.buildBeforeRun` is enabled. The short-lived cache that coalesces the builds of the `${command:cmake.launchTarget*}` substitutions of a single launch is now only read and written by those substitutions, and is dropped when a debug session starts or a document is saved. [#5132](https://github.com/microsoft/vscode-cmake-tools/issues/5132) [@dhivadhiva](https://github.com/dhivadhiva)
 - Fix custom build problem matchers missing diagnostics when a disabled built-in parser recognizes the same output. [#5186](https://github.com/microsoft/vscode-cmake-tools/issues/5186)
+- Fix switching between kits and presets during a configure or build, by changing `cmake.useCMakePresets` or creating or deleting a presets file. The switch now waits until the configure or build has finished, so that it can still be canceled (build tasks are not covered), and `CMake: Cancel Build` no longer asks for a kit or configure preset. `CMake: Cancel Build for All Projects` now cancels every running configure and build instead of stopping at the first project. [#5201](https://github.com/microsoft/vscode-cmake-tools/pull/5201) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Fix configuring with the CMake debugger never ending when CMake ends before the debugger can connect, and configuring with `cmake-server` never ending when `cmake-server` ends. [#5201](https://github.com/microsoft/vscode-cmake-tools/pull/5201) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Prevent clean configure from deleting a build directory that resolves to a filesystem root, is or contains a source or workspace folder, or cannot be verified. [#5221](https://github.com/microsoft/vscode-cmake-tools/pull/5221)
 
 ## 1.25.10
@@ -281,7 +283,7 @@ Improvements:
 
 Bug Fixes:
 
-- Fix bug that makes `Configure Task` lists only first folder in workspace. [#3232](https//github.com/microsoft/vscode-cmake-tools/issues/3232)
+- Fix bug that makes `Configure Task` lists only first folder in workspace. [#3232](https://github.com/microsoft/vscode-cmake-tools/issues/3232)
 - Fix displaying "Go to Test" in the Test Explorer when the DEF_SOURCE_LINE property is set, but there is no backtrace information present. [4321](https://github.com/microsoft/vscode-cmake-tools/pull/4321) [@rjaegers](https://github.com/rjaegers)
 - Fix gnuld error parsing false positive on make errors, false negative due to trailing \r, and false parsing of new "multiple definitions" error [#2864](https://github.com/microsoft/vscode-cmake-tools/issues/2864) [@0xemgy](https://github.com/0xemgy)
 - Fixes for small bug string bugs. [#4319](https://github.com/microsoft/vscode-cmake-tools/issues/4319), [#4317](https://github.com/microsoft/vscode-cmake-tools/issues/4317), [#4312](https://github.com/microsoft/vscode-cmake-tools/issues/4312)
