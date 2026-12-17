@@ -64,7 +64,16 @@ suite('Visual Studio developer environment in always mode', () => {
         expect(execute.calledWith(where, ['ninja'])).to.equal(true);
     });
 
-    test('does not probe or add Ninja when the preset pins the build program', async () => {
+    test('appends bundled Ninja when the PATH probe is unavailable', async () => {
+        const preset: ConfigurePreset = { name: 'no-probe', generator: 'Ninja' };
+        execute.withArgs('where.exe', ['where.exe']).returns(searchResult(''));
+
+        await tryApplyVsDevEnv(preset, workspace, workspace);
+
+        expect(preset.__parentEnvironment).to.include({ PATH: `${vsPath};${path.dirname(bundledNinja)}`, CC: 'cl.exe' });
+    });
+
+    test('keeps the existing environment when the preset pins the build program', async () => {
         const preset: ConfigurePreset = {
             name: 'pinned',
             generator: 'Ninja',
@@ -73,8 +82,8 @@ suite('Visual Studio developer environment in always mode', () => {
 
         await tryApplyVsDevEnv(preset, workspace, workspace);
 
-        expect(preset.__parentEnvironment).to.include({ PATH: vsPath, CC: 'cl.exe' });
-        expect(execute.calledWith(where, ['ninja'])).to.equal(false);
+        expect(preset.__parentEnvironment).to.include({ PATH: `${path.dirname(bundledNinja)};${vsPath}`, CC: 'cl.exe' });
+        expect(execute.calledWith('where.exe', ['where.exe'])).to.equal(false);
     });
 
     for (const generator of ['NMake Makefiles', undefined]) {

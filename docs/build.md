@@ -106,7 +106,7 @@ For advanced scenarios, additional flags to `--build` can be set with [cmake.bui
 
 Environment variables are inherited from the calling Visual Studio Code process, along with any additional variables set in the CMake [CMake Presets Environment](cmake-presets.md#set-and-reference-environment-variables).
 
-For CMake presets on Windows, `cmake.useVsDeveloperEnvironment` set to `auto` lets CMake Tools detect when to load the Visual Studio developer environment. Setting it to `always` loads the environment regardless of the compiler or generator.
+For CMake presets on Windows, `cmake.useVsDeveloperEnvironment` set to `auto` lets CMake Tools detect whether to load the Visual Studio developer environment when a preset uses `cl.exe`, a supported Clang compiler, or a Ninja generator. Setting it to `always` loads the environment regardless of the compiler or generator.
 
 With `always`, a `Ninja` or `Ninja Multi-Config` preset without `CMAKE_MAKE_PROGRAM` uses Ninja already on `PATH`. If Ninja isn't found, CMake Tools adds the bundled Visual Studio Ninja as a fallback. This does not change the Ninja executable already stored in an existing build's CMake cache.
 

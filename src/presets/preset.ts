@@ -1126,16 +1126,16 @@ export async function tryApplyVsDevEnv(preset: ConfigurePreset, workspaceFolder:
             }
         } else if (useVsDeveloperEnvironmentMode === "always") {
             const generator = preset.generator?.toLowerCase();
-            const preferNinjaOnPath = generator === 'ninja' || generator === 'ninja multi-config';
             const makeProgram = getStringValueFromCacheVar(preset.cacheVariables?.['CMAKE_MAKE_PROGRAM']);
-            const hasPinnedMakeProgram = makeProgram && makeProgram !== 'NOTFOUND' && !makeProgram.endsWith('-NOTFOUND');
-            const tools = preferNinjaOnPath && !hasPinnedMakeProgram
+            const hasPinnedMakeProgram = !!makeProgram && makeProgram !== 'NOTFOUND' && !makeProgram.endsWith('-NOTFOUND');
+            const preferNinjaOnPath = !hasPinnedMakeProgram && (generator === 'ninja' || generator === 'ninja multi-config');
+            const tools = preferNinjaOnPath
                 ? await getVsDevEnvToolsOnPath(preset, workspaceFolder, sourceDir, undefined, true)
                 : undefined;
             developerEnvironment = await getVsDevEnv({
                 preset,
                 preferNinjaOnPath,
-                shouldInterrogateForNinja: !preferNinjaOnPath || tools?.ninja === false
+                shouldInterrogateForNinja: !preferNinjaOnPath || !tools?.ninja
             });
         }
     }
