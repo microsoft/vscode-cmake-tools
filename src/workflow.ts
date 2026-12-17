@@ -87,6 +87,8 @@ export class WorkflowDriver implements vscode.Disposable {
         let newPackagePreset: PackagePreset | null = null;
         const workflowSteps = workflowPreset?.steps || [];
         let cleanWorkflowConfigure: boolean = false;
+        // Like `cmake --workflow`, stop at the first step that fails and return its result.
+        let stepResult: number = 0;
         for (const step of workflowSteps) {
             switch (step.type) {
                 case "configure":
@@ -111,11 +113,13 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        await prj.configureInternal(
-                            ConfigureTrigger.workflow,
-                            [],
-                            ConfigureType.Clean
-                        );
+                        stepResult = (
+                            await prj.configureInternal(
+                                ConfigureTrigger.workflow,
+                                [],
+                                ConfigureType.Clean
+                            )
+                        ).exitCode;
                     } else {
                         log.info(
                             localize(
@@ -124,7 +128,7 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        await prj.configureInternal(ConfigureTrigger.workflow);
+                        stepResult = (await prj.configureInternal(ConfigureTrigger.workflow)).exitCode;
                     }
 
                     break;
@@ -145,7 +149,7 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.runBuild();
+                    stepResult = (await prj.runBuild()).exitCode;
 
                     break;
 
@@ -165,7 +169,7 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.ctest(/*fromWorkflow = */ true);
+                    stepResult = (await prj.ctest(/*fromWorkflow = */ true)).exitCode;
 
                     break;
 
@@ -185,9 +189,12 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.cpack(true /*fromWorkflow*/);
+                    stepResult = await prj.cpack(true /*fromWorkflow*/);
 
                     break;
+            }
+            if (stepResult !== 0) {
+                break;
             }
         }
 
@@ -229,7 +236,7 @@ export class WorkflowDriver implements vscode.Disposable {
             await prj.setPackagePreset(oldPackagePreset.name);
         }
 
-        return 0;
+        return stepResult;
     }
 }
 
