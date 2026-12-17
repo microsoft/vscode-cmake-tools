@@ -6,6 +6,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { fs } from '@cmt/pr';
 import { ExecutableTarget } from '@cmt/drivers/drivers';
+import { CodeModelContent } from '@cmt/drivers/codeModel';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -174,40 +175,30 @@ const debuggerGenerators: DebuggerGenerators = {
     }
 };
 
-/**
- * Searches for the compiler path in the provided CMake cache.
- *
- * This function iterates over a predefined list of programming languages
- * (CXX, C, CUDA) and checks if the corresponding compiler path is present
- * in the cache. If found, it returns the compiler path as a string.
- * If no compiler path is found for any of the languages, it returns null.
- *
- * @param cache - The CMake cache to search for the compiler path.
- * @returns The compiler path as a string if found, otherwise null.
- */
-function searchForCompilerPathInCache(cache: CMakeCache): string | null {
+function findCompilerPath(cache: CMakeCache, toolchains?: CodeModelContent['toolchains']): string | undefined {
     const languages = ['CXX', 'C', 'CUDA'];
     for (const lang of languages) {
-        const entry = cache.get(`CMAKE_${lang}_COMPILER`);
-        if (!entry) {
-            continue;
+        const candidates = [toolchains?.get(lang)?.path, cache.get(`CMAKE_${lang}_COMPILER`)?.value];
+        for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate && candidate !== 'NOTFOUND' && !candidate.endsWith('-NOTFOUND')) {
+                return candidate;
+            }
         }
-        return entry.value as string;
     }
-    return null;
 }
 
 /**
- * Retrieves the debug configuration from the CMake cache for a given target and platform.
+ * Selects a debug configuration for a given target and platform.
  * @param cache - The CMake cache containing build configuration information.
  * @param target - The executable target for which the debug configuration is being retrieved.
  * @param platform - The platform for which the debug configuration is being retrieved (e.g., 'darwin', 'win32').
  * @param modeOverride - Optional override for the MI mode (e.g., 'gdb', 'lldb').
  * @param debuggerPathOverride - Optional override for the debugger path.
+ * @param toolchains - The CMake File API toolchains for the same build directory as the cache.
  * @returns A promise that resolves to a VSCode debug configuration or null if no suitable configuration is found.
- * @throws An error if no compiler is found in the cache.
+ * @throws An error if neither source identifies a compiler.
  */
-export async function getDebugConfigurationFromCache(cache: CMakeCache, target: ExecutableTarget, platform: string, modeOverride?: MIModes, debuggerPathOverride?: string): Promise<VSCodeDebugConfiguration | null> {
+export async function getDebugConfiguration(cache: CMakeCache, target: ExecutableTarget, platform: string, modeOverride?: MIModes, debuggerPathOverride?: string, toolchains?: CodeModelContent['toolchains']): Promise<VSCodeDebugConfiguration | null> {
     const entry = cache.get('CMAKE_LINKER');
     if (entry !== null && !modeOverride && !debuggerPathOverride) {
         const linker = entry.value as string;
@@ -229,9 +220,9 @@ export async function getDebugConfigurationFromCache(cache: CMakeCache, target: 
             '"miDebuggerPath"', '"cmake.debugConfig"', `"${debuggerPathOverride}"`));
     }
 
-    const compilerPath = searchForCompilerPathInCache(cache);
-    if (compilerPath === null) {
-        throw Error(localize('no.compiler.found.in.cache', 'No compiler found in cache file.'));  // MSVC should be already found by CMAKE_LINKER
+    const compilerPath = findCompilerPath(cache, toolchains);
+    if (!compilerPath) {
+        throw Error(localize('no.compiler.found', 'No compiler found in the CMake File API toolchains or cache.'));
     }
 
     if (compilerPath.endsWith('cl.exe')) {

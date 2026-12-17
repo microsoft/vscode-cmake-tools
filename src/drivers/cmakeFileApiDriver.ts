@@ -209,6 +209,11 @@ export class CMakeFileApiDriver extends CMakeDriver {
         await this._cleanPriorConfiguration();
     }
 
+    protected async _cleanPriorConfiguration(): Promise<void> {
+        this._codeModelBinaryDir = undefined;
+        await super._cleanPriorConfiguration();
+    }
+
     async doCacheConfigure(): Promise<number> {
         await this.updateCodeModel();
         return 0;
@@ -338,7 +343,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
     private toolchainWarningProvided: boolean = false;
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
-        const initialReplyPath = this.getCMakeReplyPath(binaryDir);
+        const buildDirectory = binaryDir ?? this.binaryDir;
+        const initialReplyPath = this.getCMakeReplyPath(buildDirectory);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
         const indexFile = await loadIndexFile(reply_path);
         if (indexFile) {
@@ -358,7 +364,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 throw Error('No code model object found');
             }
             this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
-            this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
+            const codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -372,10 +378,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
                         'toolchains.object.unsupported',
                         'This version of CMake does not support the "toolchains" object kind. Compiler paths will be determined by reading CMakeCache.txt.'));
                 }
-            } else {
-                if (this._codeModelContent) {
-                    this._codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
-                }
+            } else if (codeModelContent) {
+                codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
             }
 
             // load cmake files if available
@@ -386,14 +390,26 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 this._cmakeFiles = [];
             }
 
-            this._codeModelChanged.fire(this._codeModelContent);
+            this._codeModelContent = codeModelContent;
+            this._codeModelBinaryDir = buildDirectory;
+            this._codeModelChanged.fire(codeModelContent);
+        } else if (this._codeModelBinaryDir && util.platformPathEquivalent(this._codeModelBinaryDir, buildDirectory)) {
+            this._codeModelBinaryDir = undefined;
         }
         return indexFile !== null;
     }
 
     private _codeModelContent: codeModel.CodeModelContent | null = null;
+    private _codeModelBinaryDir?: string;
+
     get codeModelContent() {
         return this._codeModelContent;
+    }
+
+    get currentToolchains(): codeModel.CodeModelContent['toolchains'] {
+        if (this._codeModelBinaryDir && util.platformPathEquivalent(this._codeModelBinaryDir, this.binaryDir)) {
+            return this._codeModelContent?.toolchains;
+        }
     }
 
     get cmakeCacheEntries(): Map<string, CacheEntry> {
