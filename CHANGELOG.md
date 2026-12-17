@@ -20,6 +20,7 @@ Bug Fixes:
 - Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
 - Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
 - Fix `CMake: Run Without Debugging` and `CMake: Debug` running a stale executable, without saving or building, when rerun within 10 seconds of a previous launch while `cmake.buildBeforeRun` is enabled. The short-lived cache that coalesces the builds of the `${command:cmake.launchTarget*}` substitutions of a single launch is now only read and written by those substitutions, and is dropped when a debug session starts or a document is saved. [#5132](https://github.com/microsoft/vscode-cmake-tools/issues/5132) [@dhivadhiva](https://github.com/dhivadhiva)
+- Fix a kits folder in a multi-root workspace sometimes losing its build variant while the folders load, which made its next configure ask for a build variant. [#5206](https://github.com/microsoft/vscode-cmake-tools/issues/5206)
 
 ## 1.25.10
 
