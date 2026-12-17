@@ -3788,7 +3788,8 @@ export class CMakeProject {
                     return null;
                 }
             } else {
-                const buildTargets = await this.getDefaultBuildTargets() || [];
+                // A copy, because in presets mode this is the active build preset's own targets array.
+                const buildTargets = [...(await this.getDefaultBuildTargets() || [])];
                 const allTargetName = await this.allTargetName;
                 if (!buildTargets.includes(allTargetName) && !buildTargets.includes(chosen.name)) {
                     buildTargets.push(chosen.name);
