@@ -1,4 +1,5 @@
-import { checkBuildDirectoryDeletion } from '@cmt/drivers/buildDirectoryGuard';
+import { checkBuildDirectoryDeletion, readCacheForBuildDirectoryDeletion } from '@cmt/drivers/buildDirectoryGuard';
+import { lightNormalizePath } from '@cmt/util';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -14,6 +15,30 @@ suite('[buildDirectoryGuard]', () => {
         }
         expect((await inspect('/project/source/build')).kind).to.equal('allowed');
         expect((await inspect('/project/sour')).kind).to.equal('allowed');
+    });
+
+    test('keeps normalized Windows UNC sources eligible for native protection', function () {
+        if (process.platform !== 'win32') {
+            this.skip();
+        }
+        expect(lightNormalizePath('\\\\server\\share\\src\\subdir\\..')).to.equal('//server/share/src');
+    });
+
+    test('Windows cleanup distinguishes descendants of a source from builds containing source', async () => {
+        const fileSystem = { realpath: (value: string) => value };
+        const base = 'C:\\workspace';
+        const child = path.win32.join(base, '..source', 'leaf');
+        expect((await checkBuildDirectoryDeletion(path.win32.join(child, 'out'), [child], fileSystem, path.win32)).kind).to.equal('allowed');
+        expect((await checkBuildDirectoryDeletion(base, [child], fileSystem, path.win32)).kind).to.equal('protected');
+        for (const root of ['\\\\?\\C:\\', '\\\\.\\C:\\']) {
+            expect((await checkBuildDirectoryDeletion(root, [child], fileSystem, path.win32)).kind).to.equal('root');
+            expect((await checkBuildDirectoryDeletion(path.win32.join(root, 'workspace'), [child], fileSystem, path.win32)).kind).to.equal('protected');
+        }
+    });
+
+    test('POSIX cleanup protects a dot-dot-prefixed child name', async () => {
+        const fileSystem = { realpath: (value: string) => value };
+        expect((await checkBuildDirectoryDeletion('/tree', ['/tree/..source/leaf'], fileSystem, path.posix)).kind).to.equal('protected');
     });
 
     test('does not resolve a path relative to the process or current Windows drive', async () => {
@@ -42,6 +67,25 @@ suite('[buildDirectoryGuard]', () => {
                 }
             }, path.posix);
             expect(result).to.deep.equal({ kind: 'unresolved', path: unreadable });
+        }
+    });
+
+    test('refuses relative protected directories and failures to obtain POSIX identity', async () => {
+        const pathOnly = { realpath: (value: string) => value };
+        expect(await checkBuildDirectoryDeletion('/build', ['relative/source'], pathOnly, path.posix))
+            .to.deep.equal({ kind: 'unresolved', path: 'relative/source' });
+        for (const unavailable of ['/build', '/source']) {
+            const fileSystem = {
+                ...pathOnly,
+                identity: (value: string) => {
+                    if (value === unavailable) {
+                        throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+                    }
+                    return value;
+                }
+            };
+            expect(await checkBuildDirectoryDeletion('/build', ['/source'], fileSystem, path.posix))
+                .to.deep.equal({ kind: 'unresolved', path: unavailable });
         }
     });
 
@@ -178,6 +222,33 @@ suite('[buildDirectoryGuard]', () => {
                 fs.mkdirSync(otherCase);
                 expect((await checkBuildDirectoryDeletion(otherCase, [leaf])).kind).to.equal('allowed');
             }
+        } finally {
+            process.stdout.write(`Removing verified test fixture ${fixture}\n`);
+            fs.rmSync(fixture, { recursive: true, force: true });
+        }
+    });
+
+    test('a dangling cache link is not treated as an absent cache', async function () {
+        const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-build-dir-cache-')));
+        try {
+            const cache = path.join(fixture, 'CMakeCache.txt');
+            const target = path.join(fixture, 'missing-cache.txt');
+            const read = async () => {
+                throw new Error('A missing or dangling cache must not be read');
+            };
+            expect(await readCacheForBuildDirectoryDeletion(cache, read)).to.equal(undefined);
+            try {
+                fs.symlinkSync(target, cache, 'file');
+            } catch (error) {
+                if (process.platform === 'win32' && ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                    this.skip();
+                }
+                throw error;
+            }
+            const outcome = await readCacheForBuildDirectoryDeletion(cache, read).then(
+                () => 'allowed', error => (error as NodeJS.ErrnoException).code
+            );
+            expect(outcome).to.equal('ENOENT');
         } finally {
             process.stdout.write(`Removing verified test fixture ${fixture}\n`);
             fs.rmSync(fixture, { recursive: true, force: true });

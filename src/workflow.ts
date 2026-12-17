@@ -2,7 +2,7 @@ import { DirectoryContext } from '@cmt/workspace';
 import * as vscode from 'vscode';
 import { CMakeDriver } from '@cmt/drivers/drivers';
 import * as nls from 'vscode-nls';
-import { ConfigureType } from '@cmt/cmakeProject';
+import { CMakeProject, ConfigureType } from '@cmt/cmakeProject';
 import { WorkflowPreset, ConfigurePreset, BuildPreset, TestPreset, PackagePreset, getPresetByName, allConfigurePresets, allBuildPresets, allTestPresets, allPackagePresets } from '@cmt/presets/preset';
 import * as proc from '@cmt/proc';
 import { ProjectController } from '@cmt/projectController';
@@ -98,6 +98,10 @@ export class WorkflowDriver implements vscode.Disposable {
                         await prj.setConfigurePreset(
                             newConfigurePreset?.name || null
                         );
+                        if (!newConfigurePreset || prj.configurePreset?.name !== newConfigurePreset.name) {
+                            log.error(localize('workflow.configure.preset.failed', 'Workflow stopped: unable to switch to configure preset "{0}".', step.name));
+                            return -1;
+                        }
                         // If the workflow configure preset is different than the current project configure preset
                         // it is better to re-configure clean.
                         cleanWorkflowConfigure = true;
@@ -111,11 +115,6 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        await prj.configureInternal(
-                            ConfigureTrigger.workflow,
-                            [],
-                            ConfigureType.Clean
-                        );
                     } else {
                         log.info(
                             localize(
@@ -124,9 +123,11 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        await prj.configureInternal(ConfigureTrigger.workflow);
                     }
-
+                    const configureExit = await this.configureProject(prj, cleanWorkflowConfigure);
+                    if (configureExit !== 0) {
+                        return configureExit;
+                    }
                     break;
 
                 case "build":
@@ -196,6 +197,10 @@ export class WorkflowDriver implements vscode.Disposable {
             oldConfigurePreset
         ) {
             await prj.setConfigurePreset(oldConfigurePreset?.name);
+            if (prj.configurePreset?.name !== oldConfigurePreset.name) {
+                log.error(localize('workflow.restore.preset.failed', 'Unable to restore workflow configure preset "{0}".', oldConfigurePreset.name));
+                return -1;
+            }
             log.info(
                 localize(
                     "workflow.restore.configuring",
@@ -203,14 +208,9 @@ export class WorkflowDriver implements vscode.Disposable {
                     oldConfigurePreset?.name ?? ""
                 )
             );
-            if (cleanWorkflowConfigure) {
-                await prj.configureInternal(
-                    ConfigureTrigger.workflow,
-                    [],
-                    ConfigureType.Clean
-                );
-            } else {
-                await prj.configureInternal(ConfigureTrigger.workflow);
+            const configureExit = await this.configureProject(prj, cleanWorkflowConfigure);
+            if (configureExit !== 0) {
+                return configureExit;
             }
         }
 
@@ -230,6 +230,17 @@ export class WorkflowDriver implements vscode.Disposable {
         }
 
         return 0;
+    }
+
+    private async configureProject(project: CMakeProject, clean: boolean): Promise<number> {
+        const result = await project.configureInternal(ConfigureTrigger.workflow, [], clean ? ConfigureType.Clean : ConfigureType.Normal);
+        if (result.exitCode !== 0) {
+            log.error(localize('workflow.configure.failed', 'Workflow stopped: configure failed with exit code {0}.', result.exitCode));
+            if (result.stderr) {
+                log.error(result.stderr);
+            }
+        }
+        return result.exitCode;
     }
 }
 

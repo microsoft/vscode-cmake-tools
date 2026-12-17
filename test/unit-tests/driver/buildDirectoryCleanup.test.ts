@@ -1,16 +1,23 @@
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { CMakeProject, ConfigureTrigger, ConfigureType } from '@cmt/cmakeProject';
 import { ConfigurationReader, OptionConfig } from '@cmt/config';
+import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
 import { InputFileSet } from '@cmt/dirty';
-import { CMakeDriver, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
+import { CMakeDriver, ConfigureResult, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { BadHomeDirectoryError } from '@cmt/drivers/cmakeServerClient';
 import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
+import { KitsController } from '@cmt/kits/kitsController';
+import * as preset from '@cmt/presets/preset';
+import { PresetsController } from '@cmt/presets/presetsController';
 import { fs as cmakeFs } from '@cmt/pr';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
+import { ProgressHandle } from '@cmt/util';
+import { WorkflowDriver } from '@cmt/workflow';
 import { DirectoryContext } from '@cmt/workspace';
 import { expect } from 'chai';
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -69,6 +76,13 @@ function createFileApiCleanupDriver(source: string, build: string, folder: vscod
         cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
         onCodeModelChanged: { value: () => ({ dispose() {} }) }
     });
+}
+
+function configureThroughProject(project: CMakeProject, driver: CMakeDriver): Promise<ConfigureResult> {
+    const configure = project as unknown as {
+        doConfigure(type: ConfigureType, progress: ProgressHandle, operation: (output: CMakeOutputConsumer) => Promise<ConfigureResult>): Promise<ConfigureResult>;
+    };
+    return configure.doConfigure(ConfigureType.FullClean, { report() {} }, consumer => driver.fullCleanConfigure(ConfigureTrigger.api, [], consumer));
 }
 
 function openRecoveryPrompt(sandbox: sinon.SinonSandbox, count = 1) {
@@ -391,6 +405,228 @@ suite('Build directory cleanup', () => {
             expect(messages.firstCall?.args[0]).to.contain(cachePath).and.contain(remedy);
         });
     });
+
+    test('preserves the guard refusal in the configure result when CMake did not start', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const driver = createFileApiCleanupDriver(source, build, folder);
+            const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                sourceDir: { value: source },
+                useCMakePresets: { value: true },
+                configurePreset: { value: { name: 'cleanup-test' } },
+                maybeAutoSaveAll: { value: async () => true }
+            });
+            sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+            const configure = sandbox.stub(driver, 'configure');
+            const result = await configureThroughProject(project, driver);
+
+            expect(result.exitCode).not.to.equal(0);
+            expect(result.stderr).to.contain('Cannot delete build directory');
+            expect(result.stderr).to.contain(build);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+        });
+    });
+
+    test('a refused generator cleanup stops ordinary configure and clears its busy flag', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+            const cachePath = path.join(build, 'CMakeCache.txt');
+            fs.writeFileSync(cachePath, 'CMAKE_GENERATOR:INTERNAL=Previous Generator\n');
+            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
+                binaryDir: { value: build },
+                sourceDir: { value: build },
+                workspaceFolder: { value: folder.uri.fsPath },
+                config: { value: { deleteBuildDirOnCleanConfigure: true } },
+                cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
+                _generator: { value: { name: 'Ninja' } },
+                shouldUseCachedConfiguration: { value: () => false },
+                _refreshExpansions: { value: async () => {} },
+                _beforeConfigureOrBuild: { value: async () => true }
+            });
+            const configure = sandbox.stub(driver, 'doConfigure').resolves(0);
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+            const result = await driver.configure(ConfigureTrigger.api, []);
+
+            expect(result.exitCode).not.to.equal(0);
+            expect(result.stderr).to.contain(build);
+            expect(result.resultType).to.equal(ConfigureResultType.Other);
+            expect(messages.calledOnce).to.equal(true);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+            expect(driver.configInProgress()).to.equal(false);
+            expect(fs.readFileSync(cachePath, 'utf8')).to.equal('CMAKE_GENERATOR:INTERNAL=Previous Generator\n');
+        });
+    });
+
+    test('keeps a cache regenerated by external CMake between driver startup and configure', async function () {
+        const cmake = await getCMakeExecutableInformation(process.env.CMAKE_EXECUTABLE || 'cmake');
+        if (!cmake.isFileApiModeSupported) {
+            this.skip();
+        }
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const config = ConfigurationReader.create();
+            let driver: CMakeFileApiDriver | undefined;
+            try {
+                fs.writeFileSync(path.join(source, 'CMakeLists.txt'), 'cmake_minimum_required(VERSION 3.14)\nproject(ReplacedCache NONE)\n');
+                fs.writeFileSync(path.join(build, 'CMakeCache.txt'), 'CMAKE_GENERATOR:INTERNAL=Previous Generator\n');
+                sandbox.stub(config, 'buildDirectory').returns(build);
+                sandbox.stub(config, 'configureOnOpen').get(() => true);
+                driver = await CMakeFileApiDriver.create(cmake, config, source, false, false,
+                    { name: 'External cache test', isTrusted: true }, null, null, null, null, null, folder.uri.fsPath,
+                    async () => false, [{ name: 'Ninja' }]);
+
+                fs.renameSync(build, path.join(path.dirname(build), 'stale-build'));
+                execFileSync(cmake.path, ['-S', source, '-B', build, '-G', 'Ninja', '-DEXTERNAL_CACHE_VALUE:STRING=keep']);
+                const unlink = sandbox.spy(cmakeFs, 'unlink');
+                const result = await driver.configure(ConfigureTrigger.api, []);
+                expect(unlink.withArgs(driver.cachePath).called, 'the replacement cache must not be unlinked').to.equal(false);
+                expect(result.exitCode).to.equal(0);
+                expect(fs.readFileSync(driver.cachePath, 'utf8')).to.contain('EXTERNAL_CACHE_VALUE:STRING=keep');
+                expect(remove.called).to.equal(false);
+            } finally {
+                await driver?.asyncDispose();
+                config.dispose();
+            }
+        });
+    });
+
+    test('stops a workflow after refused cleanup and reports the failing exit code', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+            const original = { name: 'original' };
+            const workflowConfig = { name: 'workflow-config' };
+            const workflowPreset: preset.WorkflowPreset = {
+                name: 'workflow',
+                steps: [{ type: 'configure', name: workflowConfig.name }, { type: 'build', name: 'build' }]
+            };
+            const driver = createFileApiCleanupDriver(build, build, folder);
+            Object.assign(driver, { config: { deleteBuildDirOnCleanConfigure: true } });
+            sandbox.stub(driver, 'useCMakePresets').get(() => true);
+            sandbox.stub(driver, 'workflowPreset').get(() => workflowPreset);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+            const configureInternal = sandbox.stub().callsFake(() => driver.cleanConfigure(ConfigureTrigger.workflow, []));
+            let selectedPreset = original;
+            const select = sandbox.stub().callsFake(async (name: string) => {
+                selectedPreset = name === original.name ? original : workflowConfig;
+            });
+            const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                getCMakeDriverInstance: { value: async () => driver },
+                workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
+                    getProjectForFolder: async () => project
+                } as unknown as ProjectController) },
+                configurePreset: { get: () => selectedPreset },
+                workflowPreset: { value: workflowPreset },
+                buildPreset: { value: null },
+                testPreset: { value: null },
+                packagePreset: { value: null },
+                setConfigurePreset: { value: select },
+                setBuildPreset: { value: sandbox.stub().resolves() },
+                configureInternal: { value: configureInternal },
+                runBuild: { value: runBuild }
+            });
+            preset.setExpandedPresets(folder.uri.fsPath, { version: 6, configurePresets: [original, workflowConfig] });
+            try {
+                const error = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                const exitCode = await project.workflow();
+                expect(runBuild.called).to.equal(false);
+                expect(configureInternal.calledOnceWithExactly(ConfigureTrigger.workflow, [], ConfigureType.Clean)).to.equal(true);
+                expect(select.calledOnceWithExactly(workflowConfig.name)).to.equal(true);
+                expect(exitCode).to.equal(-1);
+                expect(error.firstCall?.args[0]).to.contain(build);
+                expect(remove.called).to.equal(false);
+                expect(configure.called).to.equal(false);
+
+                selectedPreset = original;
+                configureInternal.resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                expect(await project.workflow()).to.equal(0);
+                expect(runBuild.calledOnce).to.equal(true);
+                expect(project.configurePreset).to.equal(original);
+            } finally {
+                preset.setExpandedPresets(folder.uri.fsPath, undefined);
+            }
+        });
+    });
+
+    for (const usePresets of [false, true]) {
+        test(`a refused ${usePresets ? 'preset' : 'kit'} switch does not start automatic configure`, async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                const setting = { name: 'selected', isTrusted: true };
+                const driver = createFileApiCleanupDriver(build, build, folder);
+                sandbox.stub(driver, 'setKit').callsFake(async () => CMakeDriver.deleteBuildDirectory(build, build, folder.uri.fsPath));
+                sandbox.stub(driver, 'setConfigurePreset').callsFake(async selected => {
+                    if (selected) {
+                        await CMakeDriver.deleteBuildDirectory(build, build, folder.uri.fsPath);
+                    }
+                });
+                sandbox.stub(driver, 'setBuildPreset').resolves();
+                sandbox.stub(driver, 'setTestPreset').resolves();
+                sandbox.stub(driver, 'setPackagePreset').resolves();
+                sandbox.stub(driver, 'setWorkflowPreset').resolves();
+                const setOrClearPreset = sandbox.stub().resolves();
+                const notify = sandbox.stub();
+                const configure = sandbox.stub().resolves();
+                const prop = () => ({ value: null, set() {} });
+                const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                    cmakeDriver: { value: Promise.resolve(driver), writable: true },
+                    workspaceContext: { value: { folder, config: { automaticReconfigure: true },
+                        state: { setConfigurePresetName: setOrClearPreset } } },
+                    statusMessage: { value: prop() },
+                    _configurePreset: { value: { value: null as preset.ConfigurePreset | null, set(value: preset.ConfigurePreset | null) {
+                        this.value = value;
+                    } } },
+                    _buildPreset: { value: prop() },
+                    _testPreset: { value: prop() },
+                    _packagePreset: { value: prop() },
+                    _workflowPreset: { value: prop() },
+                    getPreferredGenerators: { value: () => [] },
+                    getCMakePathofProject: { value: async () => '' },
+                    expandConfigPresetbyName: { value: async () => ({ name: setting.name }) },
+                    notifyOnSelectedConfigurationChanged: { value: notify },
+                    configureInternal: { value: configure }
+                });
+                const token = new vscode.CancellationTokenSource();
+                const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                sandbox.stub(vscode.window, 'withProgress').callsFake((_options, task) => task({ report() {} }, token.token));
+                try {
+                    if (usePresets) {
+                        const controller: PresetsController = Object.create(PresetsController.prototype, {
+                            project: { value: project },
+                            getAllConfigurePresets: { value: async () => [setting] },
+                            folderName: { value: folder.name },
+                            selectNonHiddenPreset: { value: async () => setting.name },
+                            guessBuildPreset: { value: async () => {} },
+                            guessTestPreset: { value: async () => {} },
+                            guessPackagePreset: { value: async () => {} },
+                            guessWorkflowPreset: { value: async () => {} }
+                        });
+                        expect(await controller.selectConfigurePreset()).to.equal(false);
+                        expect(project.configurePreset).to.equal(null);
+                        expect(setOrClearPreset.calledOnceWithExactly(project.folderName, null, project.isMultiProjectFolder)).to.equal(true);
+                    } else {
+                        const controller: KitsController = Object.create(KitsController.prototype, {
+                            project: { value: project },
+                            checkHaveKits: { value: async () => true },
+                            availableKits: { value: [setting] },
+                            _pickKitCancellationTokenSource: { value: token, writable: true }
+                        });
+                        sandbox.stub(vscode.window, 'showQuickPick').resolves({ label: setting.name, kit: setting } as vscode.QuickPickItem);
+                        try {
+                            expect(await controller.selectKit()).to.equal(false);
+                        } finally {
+                            (controller as unknown as { _pickKitCancellationTokenSource: vscode.CancellationTokenSource })._pickKitCancellationTokenSource.dispose();
+                        }
+                        expect(project.activeKit).to.equal(null);
+                        expect(notify.called).to.equal(false);
+                    }
+                    expect(messages.calledOnce).to.equal(true);
+                    expect(messages.firstCall?.args[0]).to.contain(build);
+                    expect(configure.called).to.equal(false);
+                    expect(remove.called).to.equal(false);
+                } finally {
+                    token.dispose();
+                }
+            });
+        });
+    }
 
     test('full clean protects a cached source even when the cache is a file symlink', async () => {
         await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {

@@ -131,11 +131,12 @@ export function normalizePath(p: string, opt: PathNormalizationOptions): string 
     }
     // Remove trailing slashes
     norm = norm.replace(/\/$/g, '');
-    // Remove duplicate slashes
+    // Keep the UNC introducer; one slash would root the path on the current drive.
+    const isWindowsUnc = process.platform === 'win32' && norm.startsWith('//');
     while (norm.includes('//')) {
         norm = replaceAll(norm, '//', '/');
     }
-    return norm;
+    return isWindowsUnc ? norm.replace(/^\//, '//') : norm;
 }
 
 /**

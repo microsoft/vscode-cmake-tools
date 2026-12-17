@@ -424,6 +424,9 @@ export class CMakeProject {
                     await this.workspaceContext.state.setConfigurePresetName(this.folderName, configurePreset, this.isMultiProjectFolder);
                     this.statusMessage.set(localize('ready.status', 'Ready'));
                 } catch (error: any) {
+                    if (error instanceof BuildDirectoryDeletionError) {
+                        log.error(error.message);
+                    }
                     void vscode.window.showErrorMessage(localize('unable.to.set.config.preset', 'Unable to set configure preset {0}.', `"${error}"`));
                     this.statusMessage.set(localize('error.on.switch.config.preset', 'Error on switch of configure preset ({0})', error.message));
                     this.cmakeDriver = Promise.resolve(null);
@@ -1777,6 +1780,9 @@ export class CMakeProject {
                     await this.workspaceContext.state.setActiveKitName(this.folderName, kit.name, this.isMultiProjectFolder);
                     this.statusMessage.set(localize('ready.status', 'Ready'));
                 } catch (error: any) {
+                    if (error instanceof BuildDirectoryDeletionError) {
+                        log.error(error.message);
+                    }
                     void vscode.window.showErrorMessage(localize('unable.to.set.kit', 'Unable to set kit {0}.', `"${error.message}"`));
                     this.statusMessage.set(localize('error.on.switch.status', 'Error on switch of kit ({0})', error.message));
                     this.cmakeDriver = Promise.resolve(null);
@@ -2616,7 +2622,7 @@ export class CMakeProject {
         const consumer = new CMakeOutputConsumer(this.sourceDir, cmakeLogger);
         const result = await cb(consumer);
         result.stdout = consumer.stdout;
-        result.stderr = consumer.stderr;
+        result.stderr = consumer.stderr || result.stderr || '';
         populateCollection(collections.cmake, consumer.diagnostics);
         return result;
     }
@@ -3440,7 +3446,7 @@ export class CMakeProject {
         }
 
         // We shouldn't set isBusy here, because the workflow is composed of phases that each set this flag.
-        return (await this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset)) ? 0 : -1;
+        return this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
     }
 
     async revealTestExplorer() {

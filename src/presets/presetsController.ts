@@ -929,6 +929,9 @@ export class PresetsController implements vscode.Disposable {
             } else {
                 log.debug(localize('user.selected.config.preset', 'User selected configure preset {0}', JSON.stringify(chosenPreset)));
                 await this.setConfigurePreset(chosenPreset);
+                if (this.project.configurePreset?.name !== chosenPreset) {
+                    return false;
+                }
             }
 
             // Skip the automatic reconfigure when the caller (e.g. configure-on-open) is going to

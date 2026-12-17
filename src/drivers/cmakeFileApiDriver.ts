@@ -137,6 +137,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 await this.doConfigure([], undefined, undefined);
             }
         } else {
+            // With configureOnOpen disabled, respect the cache of a project configured outside VS Code.
             if (cacheExists && this.config.configureOnOpen) {
                 // Don't invalidate the cache before a requested clean has checked its target.
                 this.staleCachePath = this.cachePath;
@@ -160,7 +161,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
             return super.cleanForGeneratorChange();
         }
         // A startup generator change only needs to discard the stale cache.
-        if (await fs.exists(cachePath)) {
+        if (await this._hasGeneratorChanged(this.generator?.name)) {
             log.info(localize('removing', 'Removing {0}', cachePath));
             try {
                 await fs.unlink(cachePath);
