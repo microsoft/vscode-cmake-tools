@@ -73,8 +73,12 @@ export class CompileOutputConsumer implements OutputConsumer {
     }
 
     error(line: string) {
-        // Built-in parsers get first priority
+        const enabledOutputParsers = this.config.enableOutputParsers;
+        // Enabled built-in parsers get first priority
         for (const cand in this.compilers) {
+            if (!enabledOutputParsers?.includes(cand)) {
+                continue;
+            }
             const parser = this.compilers[cand];
             const countBefore = parser.diagnostics.length;
             if (parser.handleLine(line)) {
