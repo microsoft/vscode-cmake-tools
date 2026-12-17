@@ -44,17 +44,14 @@ const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 
 const log = logging.createLogger('driver');
 
-function buildDirectoryDeletionRemedy(): string {
-    return localize('build.directory.deletion.remedy', 'Choose a separate build directory, or turn off cmake.deleteBuildDirOnCleanConfigure and run CMake: Delete Cache and Reconfigure.');
-}
-
 export class NoGeneratorError extends Error {
     message: string = localize('no.usable.generator.found', 'No usable generator found.');
 }
 
 export class BuildDirectoryDeletionError extends Error {
-    constructor(message: string) {
-        super(localize('build.directory.deletion.with.remedy', '{0} {1}', message, buildDirectoryDeletionRemedy()));
+    static refused(message: string): BuildDirectoryDeletionError {
+        const remedy = localize('build.directory.deletion.remedy', 'Choose a separate build directory, or turn off cmake.deleteBuildDirOnCleanConfigure and run CMake: Delete Cache and Reconfigure.');
+        return new BuildDirectoryDeletionError(localize('build.directory.deletion.with.remedy', '{0} {1}', message, remedy));
     }
 
     report(): void {
@@ -753,15 +750,15 @@ export abstract class CMakeDriver implements vscode.Disposable {
             case 'allowed':
                 return true;
             case 'unresolved':
-                throw new BuildDirectoryDeletionError(localize(
+                throw BuildDirectoryDeletionError.refused(localize(
                     'build.directory.deletion.unresolved', 'Cannot delete build directory "{0}" because CMake Tools could not verify its relationship to "{1}".', directory, check.path
                 ));
             case 'root':
-                throw new BuildDirectoryDeletionError(localize(
+                throw BuildDirectoryDeletionError.refused(localize(
                     'build.directory.deletion.root', 'Cannot delete build directory "{0}" because it resolves to the filesystem root "{1}".', directory, check.path
                 ));
             case 'protected':
-                throw new BuildDirectoryDeletionError(localize(
+                throw BuildDirectoryDeletionError.refused(localize(
                     'build.directory.deletion.protected', 'Cannot delete build directory "{0}" because it is or contains a source or workspace folder "{1}".', directory, check.path
                 ));
         }
@@ -778,7 +775,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
             const source = cache.get('CMAKE_HOME_DIRECTORY')?.as<unknown>();
             return typeof source === 'string' && isAbsoluteHostPath(source) ? source : undefined;
         } catch {
-            throw new BuildDirectoryDeletionError(localize(
+            throw BuildDirectoryDeletionError.refused(localize(
                 'build.directory.deletion.cache.unreadable', 'Cannot delete build directory "{0}" because CMake Tools could not read the cache file "{1}".', directory, cachePath
             ));
         }

@@ -126,6 +126,8 @@ function createRecoveryProject(folder: vscode.WorkspaceFolder, source: string, c
 }
 
 suite('Build directory cleanup', () => {
+    const remedy = 'Choose a separate build directory';
+
     test('a delayed cache recovery refuses cleanup after the source directory changes', async () => {
         const source = path.join(os.tmpdir(), 'original-source');
         const build = path.join(os.tmpdir(), 'original-build');
@@ -163,6 +165,7 @@ suite('Build directory cleanup', () => {
             accept({ title: 'Clean Configure' });
 
             expect(await outcome).to.equal('refused');
+            expect(errorMessage.secondCall.args[0]).to.equal(`Cannot delete build directory "${build}" because the source directory changed. Run configure again for the current project.`);
             expect(configure.called).to.equal(false);
         } finally {
             sandbox.restore();
@@ -367,7 +370,7 @@ suite('Build directory cleanup', () => {
             expect(result.exitCode, 'the cached source must block full clean').not.to.equal(0);
             expect(remove.called).to.equal(false);
             expect(configure.called).to.equal(false);
-            expect(messages.firstCall?.args[0]).to.contain(build);
+            expect(messages.firstCall?.args[0]).to.contain(build).and.contain(remedy);
             expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
             expect(fs.existsSync(path.join(build, 'CMakeLists.txt'))).to.equal(true);
         });
@@ -385,7 +388,7 @@ suite('Build directory cleanup', () => {
             expect(result.exitCode, 'cleanup must stop if the cache cannot be read').not.to.equal(0);
             expect(remove.called).to.equal(false);
             expect(configure.called).to.equal(false);
-            expect(messages.firstCall?.args[0]).to.contain(cachePath);
+            expect(messages.firstCall?.args[0]).to.contain(cachePath).and.contain(remedy);
         });
     });
 
@@ -568,6 +571,7 @@ suite('Build directory cleanup', () => {
                         const remove = sandbox.stub(cmakeFs, 'rmdir').rejects(new Error('Build directory is busy'));
                         const failed = await driver.cleanConfigure(ConfigureTrigger.runTests, []);
                         expect(failed.exitCode).not.to.equal(0);
+                        expect(failed.stderr).to.equal(`Failed to delete build directory "${driver.binaryDir}": Error: Build directory is busy`);
                         expect(driver.configInProgress()).to.equal(false);
                         expect(configure.called).to.equal(false);
                         expect(fs.existsSync(marker)).to.equal(true);
