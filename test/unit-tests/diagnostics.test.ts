@@ -53,11 +53,13 @@ function feedLines(consumer: OutputConsumer, output: string[], error: string[]) 
 
 suite('Diagnostics', () => {
     let consumer = new CMakeOutputConsumer('dummyPath');
-    let build_consumer = new diags.CompileOutputConsumer(new ConfigurationReader({} as ExtensionConfigurationSettings));
+    let build_consumer: diags.CompileOutputConsumer;
+    const allCompilerParsers = Object.keys(new diags.Compilers());
     setup(() => {
-        // FIXME: SETUP IS NOT BEING CALLED
         consumer = new CMakeOutputConsumer('dummyPath');
-        build_consumer = new diags.CompileOutputConsumer(new ConfigurationReader({} as ExtensionConfigurationSettings));
+        build_consumer = new diags.CompileOutputConsumer(new ConfigurationReader({
+            enabledOutputParsers: allCompilerParsers
+        } as ExtensionConfigurationSettings));
     });
     test('Waring-free CMake output', async () => {
         const cmake_output = [
@@ -1191,7 +1193,7 @@ suite('Diagnostics', () => {
     msvcLinkerTestCases.forEach((testCase, index) => {
         test(`Parse MSVC Linker errors - Case ${index + 1}: ${testCase.expectedCode}`, () => {
             const test_consumer = new diags.CompileOutputConsumer(
-                new ConfigurationReader({} as ExtensionConfigurationSettings)
+                new ConfigurationReader({ enabledOutputParsers: allCompilerParsers } as ExtensionConfigurationSettings)
             );
             feedLines(test_consumer, [], [testCase.line]);
 
@@ -1601,7 +1603,9 @@ suite('Diagnostics', () => {
     });
 
     test('CompileOutputConsumer fires onDiagnostic event with source', () => {
-        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader({} as ExtensionConfigurationSettings));
+        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader({
+            enabledOutputParsers: ['gcc']
+        } as ExtensionConfigurationSettings));
         const fired: diags.RawDiagnosticWithSource[] = [];
         consumer.onDiagnostic(e => fired.push(e));
         feedLines(consumer, [], [
@@ -1615,7 +1619,9 @@ suite('Diagnostics', () => {
     });
 
     test('CompileOutputConsumer fires onDiagnostic for each diagnostic with source', () => {
-        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader({} as ExtensionConfigurationSettings));
+        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader({
+            enabledOutputParsers: ['gcc']
+        } as ExtensionConfigurationSettings));
         const fired: diags.RawDiagnosticWithSource[] = [];
         consumer.onDiagnostic(e => fired.push(e));
         feedLines(consumer, [], [
@@ -1824,6 +1830,7 @@ suite('Diagnostics', () => {
 
     test('Custom parsers integrate with CompileOutputConsumer alongside built-in parsers', () => {
         const configSettings = {
+            enabledOutputParsers: allCompilerParsers,
             additionalBuildProblemMatchers: [
                 {
                     name: 'my-tool',
@@ -1854,28 +1861,69 @@ suite('Diagnostics', () => {
         expect(customDiags[0].message).to.eq('possible null dereference');
     });
 
-    test('Built-in parsers take priority over custom parsers', () => {
-        // Configure a custom parser that could also match GCC output
-        const configSettings = {
-            additionalBuildProblemMatchers: [
-                {
-                    name: 'greedy',
-                    regexp: '^(.+?):(\\d+):(\\d+):\\s+(warning|error):\\s+(.+)$',
-                    file: 1,
-                    line: 2,
-                    column: 3,
-                    severity: 4,
-                    message: 5
-                }
-            ]
-        } as unknown as ExtensionConfigurationSettings;
-        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader(configSettings));
+    for (const gccEnabled of [true, false]) {
+        test(gccEnabled ? 'Enabled GCC takes priority over a matching custom parser' : 'A custom matcher gets GCC output when GCC is disabled', async () => {
+            const spy = new SpyLogger();
+            const consumer = new diags.CMakeBuildConsumer(spy, new ConfigurationReader({
+                enabledOutputParsers: gccEnabled ? ['gcc', 'gnuld'] : ['gnuld'],
+                logBuildOutputBySeverity: true,
+                additionalBuildProblemMatchers: [{
+                    name: 'custom-warning',
+                    regexp: '^(.+?):(\\d+): Warning: (.+)$',
+                    severity: 'error'
+                }]
+            } as ExtensionConfigurationSettings));
 
-        // Feed a line that both GCC and the custom parser could match
-        consumer.error('/home/user/src/main.cpp:15:3: error: undeclared identifier');
+            try {
+                const line = 'main.cpp:5: Warning: Custom parser test';
+                consumer.output(line);
 
-        // GCC should claim this line, NOT the custom parser
-        expect(consumer.compilers.gcc.diagnostics).to.have.length(1);
-        expect(consumer.customParsers.get('greedy')!.diagnostics).to.have.length(0);
+                const resolved = await consumer.compileConsumer.resolveDiagnostics();
+                expect(resolved).to.have.length(1);
+                const [{ filepath, diag }] = resolved;
+                expect(filepath).to.eq('main.cpp');
+                expect(diag.range.start.line).to.eq(4);
+                expect(diag.message).to.eq('Custom parser test');
+                expect(diag.source).to.eq(gccEnabled ? 'cmake GCC' : 'cmake custom-warning');
+                expect(diag.severity).to.eq(gccEnabled ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error);
+                expect(spy.calls).to.deep.eq([{ level: gccEnabled ? 'warning' : 'error', args: [line] }]);
+            } finally {
+                consumer.dispose();
+            }
+        });
+    }
+
+    test('A disabled GCC parser does not claim an enabled MSVC diagnostic', async () => {
+        build_consumer.config.updatePartial({ enabledOutputParsers: ['msvc'] });
+        // The text of this MSVC static assertion also matches the GCC template backtrace header.
+        build_consumer.output('main.cpp(5): error C2338: In instantiation of a custom type');
+
+        const resolved = await build_consumer.resolveDiagnostics();
+        expect(resolved).to.have.length(1);
+        const [{ filepath, diag }] = resolved;
+        expect(filepath).to.eq('main.cpp');
+        expect(diag.range.start.line).to.eq(4);
+        expect(diag.source).to.eq('cmake MSVC');
+        expect(diag.code).to.eq('C2338');
+    });
+
+    test('Default build parsers report GCC diagnostics without custom matchers', async () => {
+        const consumer = new diags.CompileOutputConsumer(new ConfigurationReader(ConfigurationReader.loadConfig()));
+        try {
+            feedLines(consumer, [
+                'main.cpp:5: Warning: Compiler warning',
+                'main.cpp should add these lines:',
+                '#include <string>',
+                '---',
+                '    ^',
+                '"main.cpp",5  Error[Pe020]: Unrecognized identifier'
+            ], []);
+            const resolved = await consumer.resolveDiagnostics();
+            expect(resolved.map(({ diag }) => [diag.source, diag.message])).to.deep.eq([
+                ['cmake GCC', 'Compiler warning']
+            ]);
+        } finally {
+            consumer.dispose();
+        }
     });
 });
