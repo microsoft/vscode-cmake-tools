@@ -285,14 +285,19 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
                 this.skip();
             }
             expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            // The first configure stores the compilers it found in CMakeCache.txt, and the next one writes the compiler
+            // arguments of the kit back (the Linux and macOS test kit has them), which makes Ninja run CMake again during
+            // the build. Configure once more so that the failed configure below leaves CMakeCache.txt unchanged.
+            expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
             const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
             expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
 
             const replyDir = path.join(driver.binaryDir, '.cmake', 'api', 'v1', 'reply');
             const replyIndexes = () => fs.readdirSync(replyDir).filter(file => file.startsWith('index-'));
             const indexesBeforeBuild = replyIndexes();
             expect(await driver.build([driver.allTargetName])).to.be.eq(0);
-            expect(replyIndexes()).to.deep.equal(indexesBeforeBuild);
+            expect(replyIndexes(), 'the build ran CMake again').to.deep.equal(indexesBeforeBuild);
             expect(await driver.checkLastConfigureFailed()).to.be.true;
         }).timeout(300000);
 
