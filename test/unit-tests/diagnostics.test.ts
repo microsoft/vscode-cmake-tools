@@ -102,6 +102,76 @@ suite('Diagnostics', () => {
         expect(diag.diag.message).to.match(/I am deprecated!$/);
         expect(diag.diag.range.start.line).to.eq(13);  // Line numbers are one-based
     });
+    for (const [category, line, command, message, footer] of [
+        ['author', 3, 'message', 'Example author warning', 'This warning is for project developers.  Use -Wno-author to suppress it.'],
+        ['deprecated', 4, 'message', 'Example deprecation warning', 'This warning is for project developers.  Use -Wno-author or -Wno-deprecated'],
+        ['non-target-directive', 3, 'add_compile_definitions', 'Use of non-target directives is not recommended.  Consider', 'This warning is for project developers.  Use -Wno-author or'],
+        ['uninitialized', 4, 'message', "uninitialized variable 'undefined_var'"],
+        ['experimental', 7, 'cmake_language', "CMake's EXPORT_PACKAGE_DEPENDENCIES support is experimental.  It is meant", 'This warning is for project developers.  Use -Wno-author or -Wno-experimental'],
+        ['policy', 8, 'find_package', 'Policy CMP0167 is not set: The FindBoost module is removed.  Run "cmake', 'This warning is for project developers.  Use -Wno-author or -Wno-policy to'],
+        ['install-absolute-destination', 5, 'install', 'INSTALL command given absolute DESTINATION path:', 'This warning is for project developers.  Use -Wno-author or'],
+        ['dev', 3, 'message', 'Example author warning', 'This warning is for project developers.  Use -Wno-dev to suppress it.']
+    ] as const) {
+        test(`Parse a CMake warning in category ${category}`, () => {
+            feedLines(consumer, [], [
+                `CMake Warning (${category}) at CMakeLists.txt:${line} (${command}):`,
+                `  ${message}`,
+                ...(footer ? [footer, ''] : ['', ''])
+            ]);
+            expect(consumer.diagnostics).to.have.lengthOf(1);
+            const { filepath, diag } = consumer.diagnostics[0];
+            expect(filepath).to.eq('dummyPath/CMakeLists.txt');
+            expect(diag.range.start.line).to.eq(line - 1);
+            expect(diag.message).to.include(message);
+            expect(diag.severity).to.eq(vscode.DiagnosticSeverity.Warning);
+        });
+    }
+    test('Parse consecutive author and deprecation errors', () => {
+        feedLines(consumer, [], [
+            'CMake Error (author) at CMakeLists.txt:3 (message):',
+            '  Example author warning',
+            'This error is for project developers.  Use -Wno-error=author to suppress it.',
+            '',
+            'CMake Error (deprecated) at CMakeLists.txt:4 (message):',
+            '  Example deprecation warning',
+            'This error is for project developers.  Use -Wno-error=author or',
+            '-Wno-error=deprecated to suppress it.',
+            ''
+        ]);
+        expect(consumer.diagnostics).to.have.lengthOf(2);
+        for (const [index, message] of ['Example author warning', 'Example deprecation warning'].entries()) {
+            const { filepath, diag } = consumer.diagnostics[index];
+            expect(filepath).to.eq('dummyPath/CMakeLists.txt');
+            expect(diag.range.start.line).to.eq(index + 2);
+            expect(diag.message).to.include(message);
+            expect(diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
+        }
+    });
+    test('Parse a legacy deprecation error', () => {
+        feedLines(consumer, [], [
+            'CMake Deprecation Error at CMakeLists.txt:4 (message):',
+            '  Example deprecation warning',
+            '',
+            ''
+        ]);
+        expect(consumer.diagnostics).to.have.lengthOf(1);
+        const { filepath, diag } = consumer.diagnostics[0];
+        expect(filepath).to.eq('dummyPath/CMakeLists.txt');
+        expect(diag.range.start.line).to.eq(3);
+        expect(diag.message).to.include('Example deprecation warning');
+        expect(diag.severity).to.eq(vscode.DiagnosticSeverity.Error);
+    });
+    test('Do not report CMake debug logs as errors', () => {
+        feedLines(consumer, [], [
+            'CMake Debug Log at CMakeLists.txt:9 (find_program):',
+            '  find_program called with the following settings:',
+            '',
+            '    VAR: TEST_TOOL',
+            '',
+            ''
+        ]);
+        expect(consumer.diagnostics).to.be.empty;
+    });
     test('Parse two diags', () => {
         const error_output = [
             'CMake Warning at CMakeLists.txt:14 (message):',
