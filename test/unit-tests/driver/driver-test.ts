@@ -12,7 +12,7 @@ import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
 
 chai.use(chaiString);
 
-import { Kit, CMakeGenerator } from '@cmt/kits/kit';
+import { Kit, CMakeGenerator, SpecialKits } from '@cmt/kits/kit';
 import { CMakePreconditionProblems, CMakeDriver, CMakePreconditionProblemSolver, NoGeneratorError, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 
 const here = __dirname;
@@ -445,6 +445,39 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
                 expect(driver.allTargetName).to.eq('all');
             }
 
+        }).timeout(90000);
+
+        test('Clean configure applies edited platform and toolset settings (#1334)', async function () {
+            if (process.platform !== 'win32') {
+                this.skip();
+            }
+            const config = ConfigurationReader.create();
+            try {
+                const executable = await getCMakeExecutableInformation(cmakePath);
+                if (!driverSupportsCMake(executable)) {
+                    this.skip();
+                }
+
+                config.updatePartial({ generator: 'Visual Studio 17 2022', platform: 'x64', toolset: null });
+                driver = await driver_generator(executable, config, { name: SpecialKits.Unspecified, isTrusted: true },
+                    defaultWorkspaceFolder, async () => true, []);
+                const configuredDriver = driver;
+                const generatorOptions = () => ['CMAKE_GENERATOR_PLATFORM', 'CMAKE_GENERATOR_TOOLSET']
+                    .map(key => configuredDriver.cmakeCacheEntries.get(key)?.value);
+
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.eq(0);
+                expect(generatorOptions()).to.deep.eq(['x64', '']);
+
+                config.updatePartial({ platform: 'Win32', toolset: 'host=x64' });
+                expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.eq(0);
+                expect(generatorOptions()).to.deep.eq(['Win32', 'host=x64']);
+
+                config.updatePartial({ platform: null, toolset: null });
+                expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.eq(0);
+                expect(generatorOptions()).to.deep.eq(['', '']);
+            } finally {
+                config.dispose();
+            }
         }).timeout(90000);
 
         test('Test Visual Studio kit with wrong all target name', async function () {

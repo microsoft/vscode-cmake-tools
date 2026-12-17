@@ -51,6 +51,8 @@ CMake Tools is designed to work well with an external CMake process. If you choo
 
 To get CMake Tools to do a clean configure, run **CMake: Delete Cache and Reconfigure** from the command palette in VS Code.
 
+In kits mode, use this command to apply changes to `cmake.platform` or `cmake.toolset` when `cmake.generator` is set.
+
 A clean configure deletes the `CMakeCache.txt` file and `CMakeFiles` directory from the build directory. This resets all of CMake's default state.
 
 A clean configure is required for certain build system changes, such as when the active kit changes, but may also be convenient as a reset if you have changed configuration settings outside of CMake Tools.
