@@ -12,6 +12,7 @@ import {
     CMakeDriver,
     generatorMismatch,
     CMakePreconditionProblemSolver,
+    ConfigureFailure,
     ExecutableTarget,
     Index,
     RichTarget,
@@ -70,7 +71,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
         workspaceRootPath: string,
         preconditionHandler: CMakePreconditionProblemSolver,
         preferredGenerators: CMakeGenerator[],
-        failedConfigureBinaryDirs?: Map<string, string | undefined>): Promise<CMakeFileApiDriver> {
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<CMakeFileApiDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "CMakeFileApiDriver"));
         return this.createDerived(new CMakeFileApiDriver(cmake, config, sourceDir, isMultiProject, workspaceRootPath, preconditionHandler),
             useCMakePresets,

@@ -7,6 +7,7 @@ import {
     CMakeDriver,
     CMakePreconditionProblemSolver,
     CMakeServerClient,
+    ConfigureFailure,
     ExecutableTarget,
     GlobalSettingsContent,
     ProgressMessage,
@@ -461,7 +462,7 @@ export class CMakeServerDriver extends CMakeDriver {
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
         preferredGenerators: CMakeGenerator[],
-        failedConfigureBinaryDirs?: Map<string, string | undefined>): Promise<CMakeServerDriver> {
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<CMakeServerDriver> {
         return this.createDerived(new CMakeServerDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,
             kit,

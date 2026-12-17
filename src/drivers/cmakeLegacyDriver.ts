@@ -8,7 +8,7 @@ import { CMakeExecutable } from '@cmt/cmakeExecutable';
 import * as vscode from 'vscode';
 
 import { CMakeCache, CacheEntry } from '@cmt/cache';
-import { CMakeDriver, CMakePreconditionProblemSolver } from '@cmt/drivers/drivers';
+import { CMakeDriver, CMakePreconditionProblemSolver, ConfigureFailure } from '@cmt/drivers/drivers';
 import { Kit, CMakeGenerator } from '@cmt/kits/kit';
 import * as logging from '@cmt/logging';
 import { fs } from '@cmt/pr';
@@ -188,7 +188,7 @@ export class CMakeLegacyDriver extends CMakeDriver {
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
         preferredGenerators: CMakeGenerator[],
-        failedConfigureBinaryDirs?: Map<string, string | undefined>): Promise<CMakeLegacyDriver> {
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<CMakeLegacyDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "LegacyCMakeDriver"));
         return this.createDerived(new CMakeLegacyDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,

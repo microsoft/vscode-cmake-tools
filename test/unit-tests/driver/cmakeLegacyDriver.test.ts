@@ -1,6 +1,7 @@
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { ConfigureTrigger } from '@cmt/cmakeProject';
 import { ConfigurationReader } from '@cmt/config';
+import { ConfigureFailure } from '@cmt/drivers/cmakeDriver';
 import { CMakeLegacyDriver } from '@cmt/drivers/cmakeLegacyDriver';
 import { Kit } from '@cmt/kits/kit';
 import * as util from '@cmt/util';
@@ -48,7 +49,7 @@ suite('CMake legacy driver tests', () => {
 
     test('A configure with -B marks and clears only the build tree that -B names', async function () {
         const executable = await getCMakeExecutableInformation(cmakePath);
-        const failedConfigures = new Map<string, string | undefined>();
+        const failedConfigures = new Map<string, ConfigureFailure>();
         driver = await CMakeLegacyDriver.create(executable, ConfigurationReader.create(), workspaceFolder, false, false, kit, null, null, null, null, null, workspaceFolder, async () => true, [], failedConfigures);
         const missingCacheFile = path.join(workspaceFolder, 'missing-initial-cache.cmake');
         // CMake resolves -B against its working directory, which is the active build directory here.

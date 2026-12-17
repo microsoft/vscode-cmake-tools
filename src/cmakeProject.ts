@@ -18,6 +18,7 @@ import {
     CMakeLegacyDriver,
     CMakePreconditionProblems,
     CMakeServerDriver,
+    ConfigureFailure,
     ConfigureResult,
     ConfigureResultType,
     ExecutableTarget,
@@ -256,7 +257,7 @@ export class CMakeProject {
 
     // Build directories whose last configure failed. Every driver this project starts shares it, so the record
     // survives a driver restart, for example after a generator change (#5204).
-    private readonly failedConfigureBinaryDirs = new Map<string, string | undefined>();
+    private readonly failedConfigureBinaryDirs = new Map<string, ConfigureFailure>();
 
     get useCMakePresets(): boolean {
         return this._useCMakePresets;

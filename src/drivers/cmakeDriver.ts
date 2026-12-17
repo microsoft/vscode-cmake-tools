@@ -165,15 +165,42 @@ export function generatorMismatch(newGeneratorName: string | undefined, cachedGe
 }
 
 /**
- * The name of the newest File API reply index in a build directory, or undefined when it has none. CMake writes a new
- * index each time it generates the build directory and none when the configure fails.
+ * The current File API reply index of a build directory. CMake writes an index-*.json file when it generates the build
+ * directory and, since CMake 4.1, an error-*.json file when generating fails.
  */
-async function newestFileApiReplyIndex(binaryDir: string): Promise<string | undefined> {
-    const replyDir = path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
-    if (!await fs.exists(replyDir)) {
-        return undefined;
+interface ReplyIndex {
+    readonly succeeded: boolean;
+    /** The file name without its index- or error- prefix. The current index has the largest one. */
+    readonly name: string;
+}
+
+/**
+ * The failed configure of a build directory, with the reply index that was current when it failed: null when there was
+ * none, undefined while it is read or when the reply directory could not be read.
+ */
+export interface ConfigureFailure {
+    replyIndex?: ReplyIndex | null;
+}
+
+/**
+ * The current reply index of a build directory: null when it has no reply directory or no index, undefined when the
+ * reply directory cannot be read.
+ */
+async function currentReplyIndex(binaryDir: string): Promise<ReplyIndex | null | undefined> {
+    let files: string[];
+    try {
+        files = await fs.readdir(path.join(binaryDir, '.cmake', 'api', 'v1', 'reply'));
+    } catch (e: any) {
+        return e?.code === 'ENOENT' ? null : undefined;
     }
-    return (await fs.readdir(replyDir)).filter(file => file.startsWith('index-') && file.endsWith('.json')).sort().pop();
+    let current: ReplyIndex | null = null;
+    for (const file of files) {
+        const match = /^(index|error)-(.+)\.json$/.exec(file);
+        if (match && (!current || match[2] > current.name)) {
+            current = { succeeded: match[1] === 'index', name: match[2] };
+        }
+    }
+    return current;
 }
 
 export abstract class CMakeDriver implements vscode.Disposable {
@@ -199,11 +226,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
 
     /**
-     * Build directories whose last configure failed, each with the newest File API reply index it had then. The CMake
-     * project gives every driver it starts the same map, so a driver started later, for example after a generator
-     * change, still knows about earlier failures.
+     * Build directories whose last configure failed. The CMake project gives every driver it starts the same map, so a
+     * driver started later, for example after a generator change, still knows about earlier failures.
      */
-    private failedConfigureBinaryDirs = new Map<string, string | undefined>();
+    private failedConfigureBinaryDirs = new Map<string, ConfigureFailure>();
 
     /**
      * Remember whether the last configure of a build directory failed. A failed configure leaves the files of the
@@ -213,23 +239,38 @@ export abstract class CMakeDriver implements vscode.Disposable {
         const key = util.platformNormalizePath(binaryDir);
         if (succeeded) {
             this.failedConfigureBinaryDirs.delete(key);
-        } else {
-            this.failedConfigureBinaryDirs.set(key, await newestFileApiReplyIndex(binaryDir));
+            return;
         }
+        // Recorded before the reply directory is read, so the failure counts even when reading it fails.
+        const failure: ConfigureFailure = {};
+        this.failedConfigureBinaryDirs.set(key, failure);
+        failure.replyIndex = await currentReplyIndex(binaryDir);
     }
 
     /**
-     * True when the last configure of the current build directory failed and CMake has not generated it since. A
-     * build can generate it again, for example when Ninja reruns CMake after a CMakeLists.txt edit, and CMake then
-     * writes a new File API reply index.
+     * True when the last generation of the current build directory failed: its last configure failed and CMake has not
+     * generated it successfully since, or its current File API reply index is an error index. A build can generate the
+     * directory again, for example when Ninja reruns CMake after a CMakeLists.txt edit.
      */
     public async checkLastConfigureFailed(): Promise<boolean> {
         const key = util.platformNormalizePath(this.binaryDir);
-        if (!this.failedConfigureBinaryDirs.has(key)) {
+        const failure = this.failedConfigureBinaryDirs.get(key);
+        const current = await currentReplyIndex(this.binaryDir);
+        if (this.failedConfigureBinaryDirs.get(key) !== failure) {
+            // A configure finished while the reply directory was read, and its result decides.
+            return this.failedConfigureBinaryDirs.has(key);
+        }
+        if (current && !current.succeeded) {
+            if (!failure) {
+                this.failedConfigureBinaryDirs.set(key, { replyIndex: current });
+            }
+            return true;
+        }
+        if (!failure) {
             return false;
         }
-        const replyIndex = await newestFileApiReplyIndex(this.binaryDir);
-        if (replyIndex !== undefined && replyIndex !== this.failedConfigureBinaryDirs.get(key)) {
+        // Only a successful generation newer than the failure clears it. A failure whose reply index is unknown is kept.
+        if (current && failure.replyIndex !== undefined && (failure.replyIndex === null || current.name > failure.replyIndex.name)) {
             this.failedConfigureBinaryDirs.delete(key);
             return false;
         }
@@ -2175,7 +2216,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         packagePreset: preset.PackagePreset | null,
         workflowPreset: preset.WorkflowPreset | null,
         preferredGenerators: CMakeGenerator[],
-        failedConfigureBinaryDirs?: Map<string, string | undefined>): Promise<T> {
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<T> {
         if (failedConfigureBinaryDirs) {
             // Before initialization, which can already configure.
             inst.failedConfigureBinaryDirs = failedConfigureBinaryDirs;

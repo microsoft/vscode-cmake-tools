@@ -13,7 +13,10 @@ import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
 chai.use(chaiString);
 
 import { Kit, CMakeGenerator } from '@cmt/kits/kit';
-import { CMakePreconditionProblems, CMakeDriver, CMakePreconditionProblemSolver, NoGeneratorError, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
+import { CMakePreconditionProblems, CMakeDriver, CMakePreconditionProblemSolver, ConfigureFailure, NoGeneratorError, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
+import * as pr from '@cmt/pr';
+import * as util from '@cmt/util';
+import * as sinon from 'sinon';
 
 const here = __dirname;
 function getTestRootFilePath(filename: string): string {
@@ -25,7 +28,31 @@ function cleanupBuildDir(build_dir: string): boolean {
     return !fs.existsSync(build_dir);
 }
 
-export function makeDriverTestsuite(driverName: string, driver_generator: (cmake: CMakeExecutable, config: ConfigurationReader, kit: Kit | null, workspaceFolder: string, preconditionHandler: CMakePreconditionProblemSolver, preferredGenerators: CMakeGenerator[], failedConfigureBinaryDirs?: Map<string, string | undefined>) => Promise<CMakeDriver>, driverSupportsCMake: (cmake: CMakeExecutable) => boolean) {
+function replyDirectory(binaryDir: string): string {
+    return path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
+}
+
+/**
+ * Adds a File API reply index, index-*.json for a successful generation or error-*.json for a failed one, that is newer
+ * than the others: the current index has the largest name after that prefix (cmake-file-api(7)).
+ */
+function addReplyIndex(binaryDir: string, prefix: 'index' | 'error') {
+    const replyDir = replyDirectory(binaryDir);
+    const files = fs.readdirSync(replyDir);
+    const newest = files.map(file => /^(?:index|error)-(.+)\.json$/.exec(file)?.[1]).filter((name): name is string => !!name).sort().pop();
+    const index = files.filter(file => file.startsWith('index-')).sort().pop()!;
+    fs.copyFileSync(path.join(replyDir, index), path.join(replyDir, `${prefix}-${newest}~.json`));
+}
+
+/** Makes `fs.readdir` of '@cmt/pr' call `listReplyDirectory` instead for the reply directory of `binaryDir`. */
+function stubReplyDirectoryListing(binaryDir: string, listReplyDirectory: () => Promise<string[]>): sinon.SinonStub {
+    const replyDir = util.platformNormalizePath(replyDirectory(binaryDir));
+    const readdir = pr.fs.readdir as (dir: fs.PathLike, ...args: any[]) => Promise<any>;
+    return sinon.stub(pr.fs as any, 'readdir').callsFake((dir: fs.PathLike, ...args: any[]) =>
+        util.platformNormalizePath(String(dir)) === replyDir ? listReplyDirectory() : readdir(dir, ...args));
+}
+
+export function makeDriverTestsuite(driverName: string, driver_generator: (cmake: CMakeExecutable, config: ConfigurationReader, kit: Kit | null, workspaceFolder: string, preconditionHandler: CMakePreconditionProblemSolver, preferredGenerators: CMakeGenerator[], failedConfigureBinaryDirs?: Map<string, ConfigureFailure>) => Promise<CMakeDriver>, driverSupportsCMake: (cmake: CMakeExecutable) => boolean) {
     let driver: CMakeDriver | null = null;
 
     suite(`CMake ${driverName} driver tests`, () => {
@@ -162,7 +189,7 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             }
 
             // The CMake project gives every driver it starts the same record of failed configures.
-            const failedConfigureBinaryDirs = new Map<string, string | undefined>();
+            const failedConfigureBinaryDirs = new Map<string, ConfigureFailure>();
             const startDriver = (kit: Kit) => driver_generator(executable, config, kit, defaultWorkspaceFolder, async () => true, [], failedConfigureBinaryDirs);
             const buildDirectoryA = config.buildDirectory(false);
             const binaryDirB = path.join(defaultWorkspaceFolder, 'build-b');
@@ -209,7 +236,7 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             await driver.asyncDispose();
 
             // With configure on open, the File API driver configures such a build directory as it starts.
-            const failedConfigureBinaryDirs = new Map<string, string | undefined>();
+            const failedConfigureBinaryDirs = new Map<string, ConfigureFailure>();
             config.updatePartial({ configureOnOpen: true }, false);
             driver = await driver_generator(executable, config, ninjaKitDefault, badCommandWorkspaceFolder, async () => true, [], failedConfigureBinaryDirs);
             expect(await driver.checkLastConfigureFailed()).to.be.true;
@@ -262,6 +289,110 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             const indexesBeforeBuild = replyIndexes();
             expect(await driver.build([driver.allTargetName])).to.be.eq(0);
             expect(replyIndexes()).to.deep.equal(indexesBeforeBuild);
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+        }).timeout(300000);
+
+        test('A failed generation after a newer successful one keeps the failed configure', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+            // Since CMake 4.1, a failed generation writes an error index and keeps the older index of the last success.
+            addReplyIndex(driver.binaryDir, 'index');
+            addReplyIndex(driver.binaryDir, 'error');
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+
+            addReplyIndex(driver.binaryDir, 'index');
+            expect(await driver.checkLastConfigureFailed()).to.be.false;
+            addReplyIndex(driver.binaryDir, 'error');
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+        }).timeout(300000);
+
+        test('A reply folder that cannot be read keeps the failed configure', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            const failedExitCode = (await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode;
+            expect(failedExitCode).to.not.be.oneOf([0, -1]);
+            const binaryDir = driver.binaryDir;
+            const unreadable = stubReplyDirectoryListing(binaryDir, async () => {
+                throw Object.assign(new Error(`EPERM: operation not permitted, scandir '${replyDirectory(binaryDir)}'`), { code: 'EPERM' });
+            });
+            try {
+                // The configure still returns the result of CMake, and the failure is recorded.
+                expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.be.eq(failedExitCode);
+                expect(await driver.checkLastConfigureFailed()).to.be.true;
+            } finally {
+                unreadable.restore();
+            }
+
+            // Without the reply index from the time of the failure, a newer successful generation cannot be told apart.
+            addReplyIndex(binaryDir, 'index');
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+            expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            expect(await driver.checkLastConfigureFailed()).to.be.false;
+        }).timeout(300000);
+
+        test('A failed configure recorded while the reply folder is read is kept', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+            // The next reading of the reply folder is held, and then returns a listing with a successful generation newer
+            // than that failure.
+            const binaryDir = driver.binaryDir;
+            addReplyIndex(binaryDir, 'index');
+            const olderListing = fs.readdirSync(replyDirectory(binaryDir));
+            let release = () => {};
+            const held = new Promise<void>(resolve => release = resolve);
+            let readings = 0;
+            const delayed = stubReplyDirectoryListing(binaryDir, async () => {
+                if (readings++ === 0) {
+                    await held;
+                    return olderListing;
+                }
+                return fs.readdirSync(replyDirectory(binaryDir));
+            });
+            try {
+                const check = driver.checkLastConfigureFailed();
+                // Meanwhile CMake generates the build directory once more, and then another configure fails.
+                addReplyIndex(binaryDir, 'index');
+                expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+                release();
+                expect(await check).to.be.true;
+            } finally {
+                release();
+                delayed.restore();
+            }
             expect(await driver.checkLastConfigureFailed()).to.be.true;
         }).timeout(300000);
 
