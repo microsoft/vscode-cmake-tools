@@ -56,6 +56,15 @@
       "cacheVariables": {
         "USE_COVERAGE": "ON"
       }
+    },
+    {
+      "name": "OptionalTargetOtherTree",
+      "description": "Linux1 without the optional target, in another build directory",
+      "inherits": "Linux1",
+      "binaryDir": "${sourceDir}/build/other-tree",
+      "cacheVariables": {
+        "CMT_SKIP_OPTIONAL_TARGET": "ON"
+      }
     }
   ]
 }

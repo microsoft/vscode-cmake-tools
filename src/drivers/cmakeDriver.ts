@@ -218,6 +218,14 @@ export abstract class CMakeDriver implements vscode.Disposable {
     abstract get codeModelContent(): codeModel.CodeModelContent | null;
 
     /**
+     * The build directory that `codeModelContent` was read from. A configure task can configure another preset into a
+     * different build directory, which also updates the code model.
+     */
+    get codeModelBinaryDir(): string {
+        return this.binaryDir;
+    }
+
+    /**
      * List of executable targets known to CMake
      */
     abstract get executableTargets(): ExecutableTarget[];

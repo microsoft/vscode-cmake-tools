@@ -369,6 +369,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
             }
             this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
             this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
+            this._codeModelBinaryDir = binaryDir ?? this.binaryDir;
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -404,6 +405,11 @@ export class CMakeFileApiDriver extends CMakeDriver {
     private _codeModelContent: codeModel.CodeModelContent | null = null;
     get codeModelContent() {
         return this._codeModelContent;
+    }
+
+    private _codeModelBinaryDir?: string;
+    get codeModelBinaryDir(): string {
+        return this._codeModelBinaryDir ?? this.binaryDir;
     }
 
     get cmakeCacheEntries(): Map<string, CacheEntry> {

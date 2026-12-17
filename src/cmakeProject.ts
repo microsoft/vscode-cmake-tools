@@ -1385,15 +1385,19 @@ export class CMakeProject {
             this.codeModelDriverSub.dispose();
         }
         if (!(drv instanceof CMakeLegacyDriver)) {
-            // Start from the targets that the driver loaded from an existing build directory, so that a target
-            // removed by the next configure is also noticed after the folder was reopened.
-            let knownTargets = codeModelTargetNames(drv.codeModelContent);
+            // Only code models of the same, active build directory show that a configure removed a target: a configure
+            // task can configure another preset into another build directory. Start from the code model that the
+            // driver loaded from an existing build directory, so that a target removed by the next configure is also
+            // noticed after the folder was reopened.
+            let known = { binaryDir: drv.codeModelBinaryDir, targets: codeModelTargetNames(drv.codeModelContent) };
             this.codeModelDriverSub = drv.onCodeModelChanged(cm => {
                 this._codeModelContent.set(cm);
-                if (cm) {
+                if (cm && util.platformPathEquivalent(drv.codeModelBinaryDir, drv.binaryDir)) {
                     const targets = codeModelTargetNames(cm);
-                    this.resetRemovedDefaultBuildTarget(knownTargets, targets, drv);
-                    knownTargets = targets;
+                    if (util.platformPathEquivalent(known.binaryDir, drv.binaryDir)) {
+                        this.resetRemovedDefaultBuildTarget(known.targets, targets, drv);
+                    }
+                    known = { binaryDir: drv.binaryDir, targets };
                 }
             });
         }

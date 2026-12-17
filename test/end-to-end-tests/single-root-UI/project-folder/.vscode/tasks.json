@@ -1,0 +1,11 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "type": "cmake",
+            "label": "Configure another build directory",
+            "command": "configure",
+            "preset": "OptionalTargetOtherTree"
+        }
+    ]
+}
