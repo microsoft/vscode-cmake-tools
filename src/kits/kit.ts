@@ -1098,13 +1098,13 @@ async function getVSInstallForKit(kit: Kit): Promise<VSInstallation | undefined>
     return inst;
 }
 
-export async function getVSKitEnvironment(kit: Kit): Promise<Environment | null> {
+export async function getVSKitEnvironment(kit: Kit, basePath?: string): Promise<Environment | null> {
     const requested = await getVSInstallForKit(kit);
     if (!requested) {
         return null;
     }
 
-    return varsForVSInstallation(requested, kit.visualStudioArchitecture!, kit.preferredGenerator?.platform, undefined, kit.visualStudioArguments);
+    return varsForVSInstallation(requested, kit.visualStudioArchitecture!, kit.preferredGenerator?.platform, undefined, kit.visualStudioArguments, basePath);
 }
 
 /**
@@ -1115,13 +1115,8 @@ export async function getVSKitEnvironment(kit: Kit): Promise<Environment | null>
  * @returns `Environment`
  */
 export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionOptions): Promise<Environment> {
-    let host_env: Environment = process.env;
-    if (kit.environmentSetupScript) {
-        const shell_vars = await getShellScriptEnvironment(kit, opts);
-        if (shell_vars) {
-            host_env = shell_vars;
-        }
-    }
+    const shell_vars = kit.environmentSetupScript ? await getShellScriptEnvironment(kit, opts) : undefined;
+    const host_env = shell_vars ?? process.env;
     let env = EnvironmentUtils.create(host_env);
     const kit_env = EnvironmentUtils.create(kit.environmentVariables);
     const getVSKitEnv = process.platform === 'win32' && kit.visualStudio && kit.visualStudioArchitecture;
@@ -1153,7 +1148,7 @@ export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionO
             }
         }
     } else {
-        const vs_vars = await getVSKitEnvironment(kit);
+        const vs_vars = await getVSKitEnvironment(kit, shell_vars?.PATH);
         env = EnvironmentUtils.merge([env, vs_vars]);
         const expandOptions: expand.ExpansionOptions = opts ? { ...opts, envOverride: env, penvOverride: env } : {
             vars: {} as expand.KitContextVars,

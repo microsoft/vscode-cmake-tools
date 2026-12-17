@@ -5,6 +5,8 @@ import * as path from 'path';
 import paths from '@cmt/paths';
 import { fs } from '@cmt/pr';
 import { EnvironmentUtils } from '@cmt/environmentVariables';
+import * as visualStudio from '@cmt/installs/visualStudio';
+import * as sinon from 'sinon';
 
 const here = __dirname;
 function getTestResourceFilePath(filename: string): string {
@@ -147,5 +149,48 @@ suite('Kits test', () => {
 
         expect(normalizePathList(setup_env_vars?.PATH)).to.deep.eq(normalizePathList(`${scriptPath}${pathSeparator}${basePath}`));
         expect(normalizePathList(env_vars.PATH)).to.deep.eq(normalizePathList(`${scriptPath}${pathSeparator}${basePath}${pathSeparator}${appendedPath}`));
+    });
+
+    test('Preserve setup script PATH alongside Visual Studio tool paths', async function () {
+        if (process.platform !== 'win32') {
+            this.skip();
+        }
+
+        const root = path.join(paths.tmpDir, `cmake-vs-kit-${Math.random()}`);
+        const devBat = path.join(root, 'VC', 'Auxiliary', 'Build', 'vcvarsall.bat');
+        const setupBat = path.join(root, 'setup.bat');
+        const developerPath = path.join(root, 'tools');
+        const setupPath = path.join(root, 'Script & Tools');
+        const explicitPath = path.join(root, 'extra');
+        const kit = { name: 'Test VS kit', visualStudio: 'test-vs', visualStudioArchitecture: 'x64', isTrusted: true };
+        const pathEntries = (value?: string) => value?.split(path.delimiter).map(entry => path.normalize(entry)) ?? [];
+        const sandbox = sinon.createSandbox();
+        try {
+            await fs.mkdir_p(path.dirname(devBat));
+            await fs.writeFile(devBat, `set "PATH=${developerPath};%PATH%"\r\nset "INCLUDE=developer"\r\n`);
+            await fs.writeFile(setupBat, `set "PATH=${setupPath};%PATH%"\r\nset "INCLUDE=setup"\r\n`);
+            sandbox.stub(visualStudio, 'vsInstallations').resolves([{
+                instanceId: kit.visualStudio,
+                installationPath: root,
+                installationVersion: '17.0',
+                description: '',
+                isPrerelease: false
+            }]);
+
+            const withoutSetup = await effectiveKitEnvironment(kit);
+            const [developer, ...inheritedPaths] = pathEntries(withoutSetup.PATH);
+            expect(developer).to.eq(developerPath);
+
+            const withSetup = await effectiveKitEnvironment({
+                ...kit,
+                environmentSetupScript: setupBat,
+                environmentVariables: { PATH: `\${env:PATH}${path.delimiter}${explicitPath}` }
+            });
+            expect(pathEntries(withSetup.PATH)).to.deep.eq([developerPath, setupPath, ...inheritedPaths, explicitPath]);
+            expect(withSetup.INCLUDE).to.eq('developer');
+        } finally {
+            sandbox.restore();
+            await fs.rmdir(root);
+        }
     });
 });
