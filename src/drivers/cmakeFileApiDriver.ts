@@ -304,13 +304,23 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
             if (debuggerInformation) {
                 if (outputConsumer instanceof CMakeOutputConsumer) {
-                    while (!outputConsumer.stateMessages.includes(StateMessage.WaitingForDebuggerClient)) {
+                    // CMake can end before it waits for the debugger, for example because the generator doesn't exist.
+                    let ended = false;
+                    const setEnded = () => {
+                        ended = true;
+                    };
+                    child.result.then(setEnded, setEnded);
+                    while (!ended && !outputConsumer.stateMessages.includes(StateMessage.WaitingForDebuggerClient)) {
                         await new Promise(resolve => setTimeout(resolve, 50));
                     }
 
-                    // This cmake debug invocation was started from a startDebugging command.
-                    // All telemetry is handled in the createDebugAdapterDescriptor handler.
-                    debuggerInformation.debuggerIsReady();
+                    if (outputConsumer.stateMessages.includes(StateMessage.WaitingForDebuggerClient)) {
+                        // This cmake debug invocation was started from a startDebugging command.
+                        // All telemetry is handled in the createDebugAdapterDescriptor handler.
+                        debuggerInformation.debuggerIsReady();
+                    } else {
+                        debuggerInformation.debuggerStoppedDueToPreconditions(localize('cmake.ended.before.debugger', 'CMake ended before the debugger could connect.'));
+                    }
                 }
             }
 
