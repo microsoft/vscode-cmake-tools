@@ -368,8 +368,10 @@ export const defaultWorkflowPreset: WorkflowPreset = {
  * original*PresetsFile's are each used to keep a copy by **value**. They are used to update
  * the presets files when new presets are added.
  *
- * *presetsFilesIncluded is used to store the original presets files with included files.
- * They are used for expansion.
+ * presetsPlusIncluded and userPresetsPlusIncluded store the presets files merged with their included files,
+ * before macro expansion. They are used for expansion. Their presets aren't the original definitions: resolving
+ * inheritance, both when the presets files are parsed and when a preset is selected, merges the inherited fields
+ * into the cached preset in place and sets __expanded.
  *
  * expanded*PresetsFiles is used to cache the expanded presets files, without the VS dev env applied.
  */
