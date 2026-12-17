@@ -1,9 +1,40 @@
 # What's New?
 
+## 1.26
+
+Features:
+- Add a `cmakeArgs` option to `cmake` script debug launch configurations for passing arguments such as `-D` definitions to CMake. They are placed before `-P` so CMake applies them in script mode. [#5168](https://github.com/microsoft/vscode-cmake-tools/issues/5168) [@orshih6](https://github.com/orshih6)
+- Add checkbox filters for advanced and internal variables in the CMake Cache Editor, hiding both by default and combining them with text search. [#2676](https://github.com/microsoft/vscode-cmake-tools/issues/2676) [@Trighap52](https://github.com/Trighap52)
+
+Improvements:
+- Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+
+Bug Fixes:
+- Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
+- Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
+- Remove latency in remote/tunnel setups when using the Test Explorer to run all tests in a test suite. If build before run is set, the extension would sit for a delay proportional to the number of tests after completing a successful build before calling ctest to start executing the tests. [#5180](https://github.com/microsoft/vscode-cmake-tools/issues/5180) [@mzhu48](https://github.com/mzhu48)
+- Fix configure failing when `cmake.generator` or `cmake.preferredGenerators` names a generator with incorrect casing (for example `ninja` instead of `Ninja`). The name is now normalized to the canonical CMake generator name. [#917](https://github.com/microsoft/vscode-cmake-tools/issues/917) [@krishmittal1301](https://github.com/krishmittal1301)
+- Fix CMake Tools not switching between kits and presets when `CMakePresets.json` or `CMakeUserPresets.json` is created or deleted while a folder is open and `cmake.useCMakePresets` is `auto`. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Fix "Use kits and variants" in the prompt for an unsupported presets file version switching every folder of a multi-root workspace to kits instead of only the folder with that presets file. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
+- Fix a test run being reported as successful when `cmake.ctest.testExplorerIntegrationEnabled` is `false` and a failing test prints `<CTestDetails>Disabled</CTestDetails>`. [#5194](https://github.com/microsoft/vscode-cmake-tools/issues/5194)
+- Fix `CMake: Run Without Debugging` and `CMake: Debug` running a stale executable, without saving or building, when rerun within 10 seconds of a previous launch while `cmake.buildBeforeRun` is enabled. The short-lived cache that coalesces the builds of the `${command:cmake.launchTarget*}` substitutions of a single launch is now only read and written by those substitutions, and is dropped when a debug session starts or a document is saved. [#5132](https://github.com/microsoft/vscode-cmake-tools/issues/5132) [@dhivadhiva](https://github.com/dhivadhiva)
+- Fix custom build problem matchers missing diagnostics when a disabled built-in parser recognizes the same output. [#5186](https://github.com/microsoft/vscode-cmake-tools/issues/5186)
+
+## 1.25.10
+
+Features:
+- Stop automatically installing the C/C++ DevTools extension with CMake Tools.
+- Suggest C/C++ DevTools at most once per session when a CMake project is open, GitHub Copilot is installed (including bundled Copilot), and C/C++ DevTools is not installed. "Install" installs the extension directly. Dismissing the notification allows it to appear again after reloading or restarting VS Code; "Don't Show Again" disables future suggestions across workspaces and sessions.
+
 Bug Fixes:
 - Fix test discovery failure if commands or properties are missing in a test (e.g. because its target isn't built yet). [#5095](https://github.com/microsoft/vscode-cmake-tools/pull/5095)
 - Fix running a single test from the Test Explorer failing with "Could not determine the test program" for every project except the one that created the Test Explorer, when a workspace holds more than one CMake project folder. Debugging the same test already worked. [#5097](https://github.com/microsoft/vscode-cmake-tools/issues/5097)
-- Enable Ctrl+S (and File > Save) to save changes in the CMake Cache Editor UI. [#4696](https://github.com/microsoft/vscode-cmake-tools/pull/4696)
+- Fix CMake syntax highlighting keyword collisions in argument lists. Target names, property values, and filenames whose basename collides with a command/property keyword (for example `add_library(Log ...)`, `target_sources(... test.cpp ...)`, or `my_function(type.cpp value.h)`) are no longer split or colored as those keywords by broad top-level grammar rules. `add_library`/`add_executable` target-type keywords and `set_target_properties` `PROPERTIES`/property-name arguments are also now scoped correctly. [#5083](https://github.com/microsoft/vscode-cmake-tools/issues/5083)
+- Reduce excessive CPU usage in the GCC, MSVC linker, GHS and Diab diagnostic parsers on very long build output lines, such as the command lines that `xcodebuild` (Xcode generator) and `ninja -v` print. [#5144](https://github.com/microsoft/vscode-cmake-tools/pull/5144)
+- Prevent shell metacharacters in executable paths and arguments from being interpreted as commands when running build tools through a shell, while preserving kit setup scripts and Visual Studio detection. [#5152](https://github.com/microsoft/vscode-cmake-tools/pull/5152)
+- Fix dependency restore failures in network-isolated CI builds by resolving packages through the configured Azure Artifacts feed, and update PostCSS, minimatch, URI decoding, and `serialize-javascript` to address security vulnerabilities. [#5151](https://github.com/microsoft/vscode-cmake-tools/pull/5151)
 
 ## 1.24
 

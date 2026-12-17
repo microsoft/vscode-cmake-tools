@@ -101,6 +101,26 @@ export async function getCMakeExecutableInformation(path: string, config?: Confi
     return cmake;
 }
 
+let lastCMakeDebuggerAvailable: boolean | undefined;
+let debuggerContextQueue: Promise<void> = Promise.resolve();
+
 export async function setCMakeDebuggerAvailableContext(value: boolean): Promise<void> {
-    await setContextAndStore("cmake:cmakeDebuggerAvailable", value);
+    const update = debuggerContextQueue.then(async () => {
+        if (lastCMakeDebuggerAvailable === value) {
+            return;
+        }
+        try {
+            await setContextAndStore("cmake:cmakeDebuggerAvailable", value);
+            lastCMakeDebuggerAvailable = value;
+        } catch (e) {
+            lastCMakeDebuggerAvailable = undefined; // UI state unknown after error, unset so its always resent the next time
+            throw e;
+        }
+    });
+
+    // catch any exceptions that occur so the rest of the queue is handled. The error can still be
+    // observed through the return value
+    debuggerContextQueue = update.catch(() => {});
+
+    return update;
 }
