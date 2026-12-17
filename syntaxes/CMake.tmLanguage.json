@@ -21,6 +21,7 @@
     { "include": "#scopedSetCommand" },
     { "include": "#scopedInstallCommand" },
     { "include": "#scopedFindPackageHandleStdArgsCommand" },
+    { "include": "#scopedExternalProjectGetPropertyCommand" },
     { "include": "#scopedExternalContentCommand" },
     { "include": "#scopedSetTargetPropertiesCommand" },
     { "include": "#commandControl" },
@@ -373,9 +374,27 @@
         }
       ]
     },
+    "scopedExternalProjectGetPropertyCommand": {
+      "comment": "ExternalProject_Get_Property() keys are case-insensitive, unlike other argument keywords: CMake uppercases them before the lookup, and the ExternalProject module itself passes keys such as binary_dir and stamp_dir. The keys are the scopedExternalContentCommand keywords.",
+      "begin": "\\b(?i:(ExternalProject_Get_Property))\\b\\s*(\\()",
+      "beginCaptures": {
+        "1": { "name": "support.function.cmake" },
+        "2": { "name": "punctuation.section.arguments.begin.cmake" }
+      },
+      "end": "\\)",
+      "endCaptures": { "0": { "name": "punctuation.section.arguments.end.cmake" } },
+      "patterns": [
+        { "include": "#nestedParens" },
+        { "include": "#commonArgPatterns" },
+        {
+          "name": "keyword.other.cmake",
+          "match": "\\b(?i:PREFIX|TMP_DIR|STAMP_DIR|LOG_DIR|DOWNLOAD_DIR|SOURCE_DIR|BINARY_DIR|INSTALL_DIR|SUBBUILD_DIR|URL|URL_HASH|URL_MD5|DOWNLOAD_NAME|DOWNLOAD_EXTRACT_TIMESTAMP|DOWNLOAD_NO_EXTRACT|DOWNLOAD_NO_PROGRESS|DOWNLOAD_COMMAND|TIMEOUT|INACTIVITY_TIMEOUT|HTTP_USERNAME|HTTP_PASSWORD|HTTP_HEADER|TLS_VERSION|TLS_VERIFY|TLS_CAINFO|NETRC|NETRC_FILE|GIT_REPOSITORY|GIT_TAG|GIT_REMOTE_NAME|GIT_SUBMODULES|GIT_SUBMODULES_RECURSE|GIT_SHALLOW|GIT_PROGRESS|GIT_CONFIG|GIT_REMOTE_UPDATE_STRATEGY|SVN_REPOSITORY|SVN_REVISION|SVN_USERNAME|SVN_PASSWORD|SVN_TRUST_CERT|HG_REPOSITORY|HG_TAG|CVS_REPOSITORY|CVS_MODULE|CVS_TAG|UPDATE_COMMAND|UPDATE_DISCONNECTED|PATCH_COMMAND|CONFIGURE_COMMAND|CMAKE_COMMAND|CMAKE_GENERATOR|CMAKE_GENERATOR_PLATFORM|CMAKE_GENERATOR_TOOLSET|CMAKE_GENERATOR_INSTANCE|CMAKE_ARGS|CMAKE_CACHE_ARGS|CMAKE_CACHE_DEFAULT_ARGS|SOURCE_SUBDIR|CONFIGURE_HANDLED_BY_BUILD|BUILD_COMMAND|BUILD_IN_SOURCE|BUILD_ALWAYS|BUILD_BYPRODUCTS|BUILD_JOB_SERVER_AWARE|INSTALL_COMMAND|INSTALL_BYPRODUCTS|INSTALL_JOB_SERVER_AWARE|TEST_COMMAND|TEST_BEFORE_INSTALL|TEST_AFTER_INSTALL|TEST_EXCLUDE_FROM_MAIN|LOG_DOWNLOAD|LOG_UPDATE|LOG_PATCH|LOG_CONFIGURE|LOG_BUILD|LOG_INSTALL|LOG_TEST|LOG_MERGED_STDOUTERR|LOG_OUTPUT_ON_FAILURE|USES_TERMINAL_DOWNLOAD|USES_TERMINAL_UPDATE|USES_TERMINAL_PATCH|USES_TERMINAL_CONFIGURE|USES_TERMINAL_BUILD|USES_TERMINAL_INSTALL|USES_TERMINAL_TEST|DEPENDS|EXCLUDE_FROM_ALL|STEP_TARGETS|INDEPENDENT_STEP_TARGETS|LIST_SEPARATOR|COMMAND|DEPENDEES|DEPENDERS|COMMENT|ALWAYS|BYPRODUCTS|EXCLUDE_FROM_MAIN|WORKING_DIRECTORY|LOG|USES_TERMINAL|JOB_SERVER_AWARE|INDEPENDENT|SYSTEM|OVERRIDE_FIND_PACKAGE|FIND_PACKAGE_ARGS|QUIET|POPULATED)\\b"
+        }
+      ]
+    },
     "scopedExternalContentCommand": {
       "comment": "FetchContent and ExternalProject commands with scoped keywords (modules: FetchContent, ExternalProject). Merged because FetchContent passes through most ExternalProject options, so the keyword union is correct for both.",
-      "begin": "\\b(?i:(FetchContent_Declare|FetchContent_MakeAvailable|FetchContent_Populate|FetchContent_GetProperties|FetchContent_SetPopulated|ExternalProject_Add|ExternalProject_Add_Step|ExternalProject_Add_StepTargets|ExternalProject_Add_StepDependencies|ExternalProject_Get_Property))\\b\\s*(\\()",
+      "begin": "\\b(?i:(FetchContent_Declare|FetchContent_MakeAvailable|FetchContent_Populate|FetchContent_GetProperties|FetchContent_SetPopulated|ExternalProject_Add|ExternalProject_Add_Step|ExternalProject_Add_StepTargets|ExternalProject_Add_StepDependencies))\\b\\s*(\\()",
       "beginCaptures": {
         "1": { "name": "support.function.cmake" },
         "2": { "name": "punctuation.section.arguments.begin.cmake" }

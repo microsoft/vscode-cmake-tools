@@ -288,6 +288,8 @@ ExternalProject_Add_Step(foobar docs
   ALWAYS            TRUE
   EXCLUDE_FROM_MAIN TRUE
 )
+# ExternalProject_Get_Property() keys are case-insensitive, unlike other keywords
+ExternalProject_Get_Property(foobar binary_dir stamp_dir SOURCE_DIR)
 
 # Return
 function(early_return)

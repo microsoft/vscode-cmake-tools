@@ -173,7 +173,11 @@ suite('[CMake grammar highlighting]', () => {
 
         // Only command names are case-insensitive in CMake. `list(FILTER x include ...)` is an error and
         // `target_include_directories(t PUBLIC include)` passes a directory named `include`.
+        // ExternalProject_Get_Property() keys are the exception, see the test below.
         for (const [name, entry] of Object.entries(grammar.repository)) {
+            if (name === 'scopedExternalProjectGetPropertyCommand') {
+                continue;
+            }
             for (const pattern of entry.patterns ?? []) {
                 if (pattern.match) {
                     expect(pattern.match, `${name} argument pattern ${pattern.name}`).to.not.contain('(?i:');
@@ -187,13 +191,35 @@ suite('[CMake grammar highlighting]', () => {
             [grammar.repository.operators, 'STRING', 'string'],
             [grammar.repository.conditionalOperators, 'STREQUAL', 'strequal'],
             [namedPattern(grammar.repository.scopedSetCommand, 'keyword.other.cmake'), 'STRING', 'string'],
-            [namedPattern(grammar.repository.scopedListCommand, 'keyword.other.cmake'), 'INCLUDE', 'include']
+            [namedPattern(grammar.repository.scopedListCommand, 'keyword.other.cmake'), 'INCLUDE', 'include'],
+            [namedPattern(grammar.repository.scopedExternalContentCommand, 'keyword.other.cmake'), 'BINARY_DIR', 'binary_dir']
         ];
         for (const [pattern, keyword, argument] of cases) {
             const expression = toJavaScriptRegex(pattern);
             expect(keyword).to.match(expression);
             expect(argument).to.not.match(expression);
         }
+    });
+
+    test('ExternalProject_Get_Property() keys are case-insensitive (#4436)', () => {
+        const grammar = loadGrammar();
+        const rule = grammar.repository.scopedExternalProjectGetPropertyCommand;
+        const sharedRule = grammar.repository.scopedExternalContentCommand;
+        const toBeginRegex = (entry: GrammarRepositoryEntry) => new RegExp(entry.begin!.replace(/\(\?i:/g, '(?:'), 'i');
+
+        // CMake uppercases the keys before the lookup, and its ExternalProject module passes `binary_dir` and `stamp_dir`.
+        expect('ExternalProject_Get_Property(foobar binary_dir)').to.match(toBeginRegex(rule));
+        expect('ExternalProject_Get_Property(foobar binary_dir)').to.not.match(toBeginRegex(sharedRule));
+        expect(includeOrder(grammar.patterns, '#scopedExternalProjectGetPropertyCommand')).to.be.greaterThan(-1);
+
+        const keys = namedPattern(rule, 'keyword.other.cmake');
+        const sharedKeys = namedPattern(sharedRule, 'keyword.other.cmake');
+        expect(keys.match, 'the keys are the scopedExternalContentCommand keywords').to.equal(sharedKeys.match!.replace('(?:', '(?i:'));
+        const expression = toJavaScriptRegex(keys);
+        for (const key of ['binary_dir', 'stamp_dir', 'SOURCE_DIR', 'Install_Dir']) {
+            expect(key).to.match(expression);
+        }
+        expect('foobar').to.not.match(expression);
     });
 
     test('control-flow command names are only highlighted when invoked (#4436)', () => {
