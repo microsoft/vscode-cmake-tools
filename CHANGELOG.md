@@ -23,6 +23,7 @@ Bug Fixes:
 - Fix custom build problem matchers missing diagnostics when a disabled built-in parser recognizes the same output. [#5186](https://github.com/microsoft/vscode-cmake-tools/issues/5186)
 - Fix switching between kits and presets during a configure or build, by changing `cmake.useCMakePresets` or creating or deleting a presets file. The switch now waits until the configure or build has finished, so that it can still be canceled (build tasks are not covered), and `CMake: Cancel Build` no longer asks for a kit or configure preset. `CMake: Cancel Build for All Projects` now cancels every running configure and build instead of stopping at the first project. [#5201](https://github.com/microsoft/vscode-cmake-tools/pull/5201) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix configuring with the CMake debugger never ending when CMake ends before the debugger can connect, and configuring with `cmake-server` never ending when `cmake-server` ends. [#5201](https://github.com/microsoft/vscode-cmake-tools/pull/5201) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Fix `CMake: Run CPack` failing with a multi-config generator when the package preset lists configurations other than the one of the build preset. Every configuration that the package preset lists is now built before packaging, and the configurations are passed to CPack once. [#4096](https://github.com/microsoft/vscode-cmake-tools/issues/4096)
 
 ## 1.25.10
 

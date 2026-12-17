@@ -110,10 +110,11 @@ export class CPackDriver implements vscode.Disposable {
                 args.push(await expandString(value, opts));
             }
 
-            const configuration = driver.currentBuildType;
-            const configs: string = packagePreset?.configurations?.join(";") || configuration;
             const presetArgs = await this.getCPackArgs(driver, packagePreset) || [];
-            cpackArgs = [`-C`, configs].concat(presetArgs).concat(args);
+            // The configurations of the package preset are already in the preset arguments.
+            const presetConfigurations = driver.useCMakePresets ? (packagePreset ?? driver.packagePreset)?.configurations : undefined;
+            const configurationArgs = presetConfigurations?.length ? [] : ['-C', driver.currentBuildType];
+            cpackArgs = configurationArgs.concat(presetArgs).concat(args);
         }
 
         const child = driver.executeCommand(

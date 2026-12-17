@@ -77,6 +77,8 @@ All Test Presets must specify an associated `configurePreset` value. CMake Tools
 
 Select a Package Preset to make it the active Package Preset. This is the `packagePreset` value that will be used when you invoke **CMake: Run CPack** to package. This will package your code in the format specified in the presets file.
 
+**CMake: Run CPack** builds the project with the active Build Preset before packaging. With a multi-config generator such as Visual Studio or Ninja Multi-Config, it also builds the other configurations that the Package Preset lists in `configurations`, so that CPack can package all of them.
+
 ### CMake: Select Workflow Preset
 
 **CMake: Select Workflow Preset** lists the default Workflow Presets and the union of non-hidden Workflow Presets defined in `CMakePresets.json` and `CMakeUserPresets.json`. The default Workflow Preset will simply configure the project.

@@ -2736,8 +2736,9 @@ export class CMakeProject {
 
     /**
      * Implementation of `cmake.build`
+     * @param configuration Build this configuration instead of the one of the build preset or variant.
      */
-    async runBuild(targets?: string[], showCommandOnly?: boolean, taskConsumer?: proc.OutputConsumer, isBuildCommand?: boolean, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false): Promise<CommandResult> {
+    async runBuild(targets?: string[], showCommandOnly?: boolean, taskConsumer?: proc.OutputConsumer, isBuildCommand?: boolean, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false, configuration?: string): Promise<CommandResult> {
         if (!showCommandOnly) {
             log.showChannel(undefined, isAutomatic);
             log.info(localize('run.build', 'Building folder: {0}', await this.binaryDir || this.folderName), (targets && targets.length > 0) ? targets.join(', ') : '');
@@ -2748,7 +2749,7 @@ export class CMakeProject {
             if (!drv) {
                 throw new Error(localize('failed.to.get.cmake.driver', 'Failed to get CMake driver'));
             }
-            const buildCmd = await drv.getCMakeBuildCommand(targets || await this.getDefaultBuildTargets());
+            const buildCmd = await drv.getCMakeBuildCommand(targets || await this.getDefaultBuildTargets(), configuration);
             if (buildCmd) {
                 log.showChannel();
                 log.info(buildCmdStr(buildCmd.command, buildCmd.args));
@@ -2820,7 +2821,7 @@ export class CMakeProject {
             if (taskConsumer) {
                 buildLogger.info(localize('starting.build', 'Starting build'));
                 await setContextAndStore(isBuildingKey, true);
-                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand);
+                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration);
                 if (rc !== 0) {
                     log.showChannel(true); // in case build has failed
                 }
@@ -2868,7 +2869,7 @@ export class CMakeProject {
                         combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
-                        const rc = await drv!.build(newTargets, consumer, isBuildCommand);
+                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration);
                         await setContextAndStore(isBuildingKey, false);
                         if (rc !== 0) {
                             log.showChannel(true); // in case build has failed
@@ -2916,9 +2917,10 @@ export class CMakeProject {
     }
     /**
      * Implementation of `cmake.build`
+     * @param configuration Build this configuration instead of the one of the build preset or variant.
      */
-    async build(targets?: string[], showCommandOnly?: boolean, isBuildCommand: boolean = true, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false): Promise<CommandResult> {
-        this.activeBuild = this.runBuild(targets, showCommandOnly, undefined, isBuildCommand, cancellationToken, isAutomatic);
+    async build(targets?: string[], showCommandOnly?: boolean, isBuildCommand: boolean = true, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false, configuration?: string): Promise<CommandResult> {
+        this.activeBuild = this.runBuild(targets, showCommandOnly, undefined, isBuildCommand, cancellationToken, isAutomatic, configuration);
         return this.activeBuild;
     }
 
@@ -3369,9 +3371,33 @@ export class CMakeProject {
     async cpack(fromWorkflow: boolean = false): Promise<number> {
         this.isBusy.set(true);
         const drv = await this.preTest(fromWorkflow);
+        // A workflow builds the configurations it packages in its own build steps.
+        if (!fromWorkflow) {
+            for (const configuration of this.packageConfigurationsToBuild(drv)) {
+                const buildResult = await this.build(undefined, false, false, undefined, false, configuration);
+                if (buildResult.exitCode !== 0) {
+                    throw new Error(localize('build.failed', 'Build failed.'));
+                }
+            }
+        }
         const retc = await this.cPackageController.runCPack(drv);
         this.isBusy.set(false);
         return retc;
+    }
+
+    /**
+     * The configurations of the package preset that the build before packaging didn't build. With a multi-config
+     * generator, that build only covers the configuration of the build preset, but CPack packages every
+     * configuration that the package preset lists.
+     */
+    private packageConfigurationsToBuild(drv: CMakeDriver): string[] {
+        const configurations = drv.useCMakePresets ? drv.packagePreset?.configurations : undefined;
+        if (!configurations?.length || !(drv.isMultiConfig || drv.isMultiConfFast)) {
+            return [];
+        }
+        // Without a configuration in the build preset, the build used the generator's default one, so build them all.
+        const built = this.buildPreset?.configuration;
+        return [...new Set(configurations)].filter(configuration => configuration !== built);
     }
 
     async workflow(): Promise<number> {
