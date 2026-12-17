@@ -175,6 +175,12 @@ export class CMakeProject {
     private wasUsingCMakePresets: boolean | undefined;
     private onDidOpenTextDocumentListener: vscode.Disposable | undefined;
     private _useCMakePresetsChangeInProgress: Promise<void> = Promise.resolve();
+    // The configures and builds that are using a CMake driver. A change between presets and kits waits for those of the
+    // current driver, which are the ones that stop() can cancel.
+    private readonly driverOperations = new Set<{ drv: CMakeDriver }>();
+    private recheckDriverOperations?: () => void;
+    private readonly replacedDrivers = new WeakSet<CMakeDriver>();
+    private disposed = false;
     private disposables: vscode.Disposable[] = [];
     private readonly onUseCMakePresetsChangedEmitter = new vscode.EventEmitter<boolean>();
     public projectController: ProjectController | undefined;
@@ -273,7 +279,12 @@ export class CMakeProject {
             const drv = await this.cmakeDriver;
             if (drv) {
                 log.debug(localize('disposing.driver', 'Disposing CMake driver'));
-                await drv.asyncDispose();
+                this.replacedDrivers.add(drv);
+                try {
+                    await drv.asyncDispose();
+                } catch (e: any) {
+                    log.error(localize('failed.to.dispose.driver', 'Failed to shut down the CMake driver'), e);
+                }
                 this.cmakeDriver = Promise.resolve(null);
             }
         }
@@ -946,7 +957,15 @@ export class CMakeProject {
      * two-phase init and a private constructor. The driver may be replaced at
      * any time by the user making changes to the workspace configuration.
      */
-    private cmakeDriver: Promise<CMakeDriver | null> = Promise.resolve(null);
+    private get cmakeDriver(): Promise<CMakeDriver | null> {
+        return this._cmakeDriver;
+    }
+    private set cmakeDriver(driver: Promise<CMakeDriver | null>) {
+        this._cmakeDriver = driver;
+        // A change between presets and kits only waits for the current driver.
+        this.recheckDriverOperations?.();
+    }
+    private _cmakeDriver: Promise<CMakeDriver | null> = Promise.resolve(null);
 
     /**
      * This object manages the CMake Cache Editor GUI
@@ -966,6 +985,8 @@ export class CMakeProject {
      */
     dispose() {
         log.debug(localize({key: 'disposing.extension', comment: ["'CMake Tools' shouldn't be localized"]}, 'Disposing CMake Tools extension'));
+        this.disposed = true;
+        this.recheckDriverOperations?.();
         this.disposeEmitter.fire();
         this.termCloseSub.dispose();
         this.launchTerminals.forEach(term => term.dispose());
@@ -1092,6 +1113,18 @@ export class CMakeProject {
         // This is a good place for an update.
         await updateFullFeatureSet();
         return false;
+    }
+
+    /**
+     * The precondition handler that the CMake driver calls from inside a configure or build.
+     */
+    private async driverPreConditionProblemHandler(drv: CMakeDriver, e: CMakePreconditionProblems, config?: ConfigurationReader): Promise<boolean> {
+        if (e === CMakePreconditionProblems.MissingCMakeListsFile) {
+            // The configure ends after this without using the driver again. Until then it waits for the user or for a
+            // change between presets and kits, so that change must not wait for the configure.
+            this.endDriverOperations(this.getDriverOperations(drv));
+        }
+        return this.cmakePreConditionProblemHandler(e, true, config);
     }
 
     /**
@@ -1236,7 +1269,7 @@ export class CMakeProject {
         const workspace: string = this.workspaceFolder.uri.fsPath;
         let drv: CMakeDriver;
         const preferredGenerators = this.getPreferredGenerators();
-        const preConditionHandler = async (e: CMakePreconditionProblems, config?: ConfigurationReader) => this.cmakePreConditionProblemHandler(e, true, config);
+        const preConditionHandler = async (e: CMakePreconditionProblems, config?: ConfigurationReader) => this.driverPreConditionProblemHandler(drv, e, config);
         let communicationMode = this.workspaceContext.config.cmakeCommunicationMode.toLowerCase();
         const fileApi = 'fileapi';
         const serverApi = 'serverapi';
@@ -1486,25 +1519,34 @@ export class CMakeProject {
 
     // Concurrent calls are serialized so that an awaited call does not return while a change started by
     // the presets changed listeners is still running. Don't await this from inside a change or a presets reload,
-    // since a change to presets waits for the reload.
+    // since a change to presets waits for the reload. A change also waits for driver operations, see startDriverOperation().
     async doUseCMakePresetsChange(useCMakePresets?: string, autoSelectSinglePreset: boolean = false) {
         const doChange = async () => {
             const shouldUseCMakePresets = async (setting: string) => setting === 'always' ? true : setting === 'never' ? false : this.hasPresetsFiles();
             let usingCMakePresets = await shouldUseCMakePresets(useCMakePresets ?? this.workspaceContext.config.useCMakePresets);
 
-            if (usingCMakePresets && usingCMakePresets !== this.wasUsingCMakePresets) {
-                // The presets changed events fire while the presets are being reloaded, before all presets files
-                // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
-                try {
-                    await this.presetsController.waitForReapply();
-                } catch {
-                    // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
+            let driverInUse = true;
+            while (driverInUse && usingCMakePresets !== this.wasUsingCMakePresets) {
+                const waitedForDriver = await this.waitForDriverOperations();
+                if (usingCMakePresets) {
+                    // The presets changed events fire while the presets are being reloaded, before all presets files
+                    // are read. Wait for the reload so that initializeKitOrPresets sees all presets.
+                    try {
+                        await this.presetsController.waitForReapply();
+                    } catch {
+                        // reapplyPresets() rejects for its caller (unhandled for the file watcher); switch with what was read.
+                    }
                 }
-                // The reload may have waited for the user, who can choose kits there. Decide again with the current setting.
-                usingCMakePresets = await shouldUseCMakePresets(this.workspaceContext.config.useCMakePresets);
+                if (usingCMakePresets || waitedForDriver) {
+                    // The reload may have waited for the user, who can choose kits there, and the setting or the presets
+                    // files may have changed during a configure or build. Decide again with the current state.
+                    usingCMakePresets = await shouldUseCMakePresets(this.workspaceContext.config.useCMakePresets);
+                }
+                // Another configure or build may have started meanwhile.
+                driverInUse = this.isDriverInUse(await this.getCurrentDriver());
             }
 
-            if (usingCMakePresets !== this.wasUsingCMakePresets) {
+            if (!this.disposed && usingCMakePresets !== this.wasUsingCMakePresets) {
                 this.wasUsingCMakePresets = usingCMakePresets;
                 await this.setUseCMakePresets(usingCMakePresets);
                 await this.initializeKitOrPresets(autoSelectSinglePreset);
@@ -1540,6 +1582,109 @@ export class CMakeProject {
         this._useCMakePresetsChangeInProgress = this._useCMakePresetsChangeInProgress.then(doChange, doChange);
         return this._useCMakePresetsChangeInProgress;
     }
+
+    /**
+     * Changes between presets and kits run one at a time, so there is at most one waiter.
+     * @returns Whether it had to wait.
+     */
+    private async waitForDriverOperations(): Promise<boolean> {
+        let status: vscode.Disposable | undefined;
+        // Listen before reading the driver, so that a driver that is replaced meanwhile is not missed.
+        const nextCheck = () => new Promise<void>(resolve => this.recheckDriverOperations = resolve);
+        let recheck = nextCheck();
+        while (this.isDriverInUse(await this.getCurrentDriver())) {
+            if (!status) {
+                const message = localize('waiting.to.switch.presets.kits', 'Waiting for the running configure or build to finish before switching between presets and kits.');
+                log.info(message);
+                status = vscode.window.setStatusBarMessage(message);
+            }
+            await recheck;
+            recheck = nextCheck();
+        }
+        status?.dispose();
+        return status !== undefined;
+    }
+
+    private async getCurrentDriver(): Promise<CMakeDriver | null> {
+        try {
+            return await this.cmakeDriver;
+        } catch {
+            return null;
+        }
+    }
+
+    private isDriverInUse(drv: CMakeDriver | null): boolean {
+        return !this.disposed && drv !== null && this.getDriverOperations(drv).length > 0;
+    }
+
+    /**
+     * Whether stop() has something to stop. This includes a configure that did not end after it was stopped.
+     */
+    async isConfigureOrBuildRunning(): Promise<boolean> {
+        const drv = await this.getCurrentDriver();
+        return this.isDriverInUse(drv) || !!drv?.configOrBuildInProgress();
+    }
+
+    private getDriverOperations(drv: CMakeDriver): { drv: CMakeDriver }[] {
+        return [...this.driverOperations].filter(operation => operation.drv === drv);
+    }
+
+    private endDriverOperations(operations: { drv: CMakeDriver }[]) {
+        operations.forEach(operation => this.driverOperations.delete(operation));
+        this.recheckDriverOperations?.();
+    }
+
+    /**
+     * Call this right before running a configure or build with the CMake driver, and dispose the result when the driver
+     * has finished. A change between presets and kits disposes the driver, so it waits until then. Don't wait for the
+     * user or for a task in between.
+     * @returns undefined if the project changed between presets and kits after it created the driver.
+     */
+    startDriverOperation(drv: CMakeDriver, debuggerInformation?: DebuggerInformation): vscode.Disposable | undefined {
+        if (this.isDriverReplaced(drv)) {
+            this.reportPresetsChange(debuggerInformation);
+            return undefined;
+        }
+        const operation = { drv };
+        this.driverOperations.add(operation);
+        return new vscode.Disposable(() => this.endDriverOperations([operation]));
+    }
+
+    /**
+     * Stops the running configure or build. If it does not end soon after that, a change between presets and kits no
+     * longer waits for it. For example, a process that the build left in the background can keep it open.
+     */
+    private async stopDriver(drv: CMakeDriver): Promise<void> {
+        const stopped = this.getDriverOperations(drv);
+        await drv.stopCurrentProcess();
+        setTimeout(() => this.endDriverOperations(stopped), 5000);
+    }
+
+    /**
+     * Whether the project changed between presets and kits after it created the driver, even if it changed back since.
+     */
+    private isDriverReplaced(drv: CMakeDriver): boolean {
+        return drv.useCMakePresets !== this.useCMakePresets || this.replacedDrivers.has(drv);
+    }
+
+    private async refreshTestsAfterConfigure(drv: CMakeDriver) {
+        const driverOperation = this.isDriverReplaced(drv) ? undefined : this.startDriverOperation(drv);
+        if (driverOperation) {
+            try {
+                await this.cTestController.refreshTests(drv);
+            } finally {
+                driverOperation.dispose();
+            }
+        }
+    }
+
+    private reportPresetsChange(debuggerInformation?: DebuggerInformation) {
+        const message = localize('switched.presets.kits.before.operation', 'The configure or build was not started because the project switched between presets and kits.');
+        log.error(message);
+        log.showChannel(true);
+        debuggerInformation?.debuggerStoppedDueToPreconditions(message);
+    }
+
     /**
      * Call configurePresets, buildPresets, testPresets, packagePresets or workflowPresets to get the latest presets when the event is fired.
      */
@@ -2023,14 +2168,20 @@ export class CMakeProject {
                 return preConfigureResult;
             }
 
-            const result: ConfigureResult = await drv.configure(trigger, []);
+            const driverOperation = this.startDriverOperation(drv, debuggerInformation);
+            if (!driverOperation) {
+                const refused: ConfigureResult = { exitCode: -1, resultType: ConfigureResultType.Other };
+                this._onConfigureResultEmitter.fire(refused);
+                return refused;
+            }
+            const result: ConfigureResult = await drv.configure(trigger, []).finally(() => driverOperation.dispose());
             if (result.exitCode === 0) {
                 await this.refreshCompileDatabase(drv.expansionOptions);
                 await this.executePostConfigureTask();
             } else {
                 log.showChannel(true);
             }
-            await this.cTestController.refreshTests(drv);
+            await this.refreshTestsAfterConfigure(drv);
             this.onReconfiguredEmitter.fire();
             this._onConfigureResultEmitter.fire(result);
             debuggerInformation?.debuggerStoppedDueToPreconditions(localize('no.debug.configured.with.cache', "Configured CMake with cache. CMake debugger is not supported with cache."));
@@ -2071,15 +2222,16 @@ export class CMakeProject {
                 });
 
                 let forciblyCanceled: boolean = false;
+                let trackerFactoryDisposable: vscode.Disposable | undefined;
 
                 // if there is a debugger information, we are debugging. Set up a listener for stopping a cmake debug session.
                 if (debuggerInformation) {
-                    const trackerFactoryDisposable = vscode.debug.registerDebugAdapterTrackerFactory("cmake", new DebugTrackerFactory(async () => {
+                    trackerFactoryDisposable = vscode.debug.registerDebugAdapterTrackerFactory("cmake", new DebugTrackerFactory(async () => {
                         // We need to update the canceled information by reference before starting the cancel to ensure it's updated before the process is cancelled.
                         cancelInformation.canceled = true;
                         forciblyCanceled = true;
                         await this.cancelConfiguration();
-                        trackerFactoryDisposable.dispose();
+                        trackerFactoryDisposable?.dispose();
                     }));
                 }
 
@@ -2105,6 +2257,11 @@ export class CMakeProject {
                             const preConfigureResult  = await this.executePreConfigureTask(type);
                             if (preConfigureResult.exitCode !== 0) {
                                 return preConfigureResult;
+                            }
+                            const driverOperation = this.startDriverOperation(drv, debuggerInformation);
+                            if (!driverOperation) {
+                                progressSub.dispose();
+                                return { exitCode: -1, resultType: ConfigureResultType.Other };
                             }
                             try {
                                 progress.report({ message: this.folderName });
@@ -2147,6 +2304,7 @@ export class CMakeProject {
                                 if (result.exitCode === 0) {
                                     await enableFullFeatureSet(true);
                                     await this.refreshCompileDatabase(drv.expansionOptions);
+                                    driverOperation.dispose();
                                     await this.executePostConfigureTask();
                                 } else if (result.exitCode !== 0 && (await this.getCMakeExecutable()).isDebuggerSupported && cmakeConfiguration.get(showDebuggerConfigurationString) && !forciblyCanceled && !cancelInformation.canceled && result.resultType === ConfigureResultType.NormalOperation) {
                                     log.showChannel(true);
@@ -2181,10 +2339,11 @@ export class CMakeProject {
                                     debuggerInformation?.debuggerStoppedDueToPreconditions(localize("no.configure.with.debug.due.to.preconditions", "Cannot configure with CMake debugger due to: \"{0}\"", ConfigureResultType[result.resultType]));
                                 }
 
-                                await this.cTestController.refreshTests(drv);
+                                await this.refreshTestsAfterConfigure(drv);
                                 this.onReconfiguredEmitter.fire();
                                 return result;
                             } finally {
+                                driverOperation.dispose();
                                 await setContextAndStore(isConfiguringKey, false);
                                 progress.report({ message: localize('finishing.configure', 'Finishing configure') });
                                 progressSub.dispose();
@@ -2194,7 +2353,7 @@ export class CMakeProject {
                             debuggerInformation?.debuggerStoppedDueToPreconditions(localize('no.driver.available.no.debug', 'Cannot configure with CMake debugger due to no CMake driver being available.'));
                             return { exitCode: -1, resultType: ConfigureResultType.NormalOperation };
                         }
-                    });
+                    }).finally(() => trackerFactoryDisposable?.dispose()); // If no debug session started, the next one must not cancel this project.
                 } catch (e: any) {
                     const error = e as Error;
                     progress.report({ message: error.message });
@@ -2601,6 +2760,7 @@ export class CMakeProject {
             };
         }
 
+        const usedCMakePresets = this.useCMakePresets;
         const configResult = await this.ensureConfigured(cancellationToken);
         if (configResult === null) {
             throw new Error(localize('unable.to.configure', 'Build failed: Unable to configure the project'));
@@ -2612,6 +2772,11 @@ export class CMakeProject {
             };
         }
         drv = await this.getCMakeDriverInstance();
+        if (this.useCMakePresets !== usedCMakePresets && await this.needsReconfigure()) {
+            // A change that waited for the configure comes before the build. The new kit or preset isn't configured yet.
+            this.reportPresetsChange();
+            return { exitCode: -1 };
+        }
         if (!drv) {
             throw new Error(localize('driver.died.after.successful.configure', 'CMake driver died immediately after successful configure'));
         }
@@ -2641,6 +2806,10 @@ export class CMakeProject {
                 buildLogger.info(message);
             }
         };
+        const driverOperation = this.startDriverOperation(drv);
+        if (!driverOperation) {
+            return { exitCode: -1 };
+        }
         try {
             this.statusMessage.set(localize('building.status', 'Building'));
             this.isBusy.set(true);
@@ -2736,6 +2905,7 @@ export class CMakeProject {
                 );
             }
         } finally {
+            driverOperation.dispose();
             await setContextAndStore(isBuildingKey, false);
             this.statusMessage.set(localize('ready.status', 'Ready'));
             this.isBusy.set(false);
@@ -3358,8 +3528,8 @@ export class CMakeProject {
             return false;
         }
 
-        return drv.stopCurrentProcess().then(async () => {
-            await this.activeBuild;
+        return this.stopDriver(drv).then(async () => {
+            await this.activeBuild.catch(() => {}); // build() reports its own errors.
             this.isBusy.set(false);
             return true;
         }, () => false);
@@ -3371,8 +3541,8 @@ export class CMakeProject {
             return false;
         }
 
-        return drv.stopCurrentProcess().then(async () => {
-            await this.activeBuild;
+        return this.stopDriver(drv).then(async () => {
+            await this.activeBuild.catch(() => {}); // build() reports its own errors.
             return true;
         }, () => false);
     }

@@ -288,6 +288,8 @@ ExternalProject_Add_Step(foobar docs
   ALWAYS            TRUE
   EXCLUDE_FROM_MAIN TRUE
 )
+# ExternalProject_Get_Property() keys are case-insensitive, unlike other keywords
+ExternalProject_Get_Property(foobar binary_dir stamp_dir SOURCE_DIR)
 
 # Return
 function(early_return)
@@ -481,6 +483,21 @@ set_target_properties(MyLib PROPERTIES
   SOURCES "lib.cpp"
   COMPILE_DEFINITIONS_DEBUG "DEBUG=1"
   LINK_FLAGS_RELEASE "/OPT:REF"
+)
+
+# Issue #4436: CMake keywords and property names are case-sensitive, so lowercase
+# arguments such as include, string or name must stay ordinary arguments, and
+# control-flow command names are only highlighted when they are invoked with ( .
+target_include_directories(mylib PUBLIC
+  include
+  src
+)
+set(MY_DIRS include file name string)
+list(APPEND MY_DIRS include)
+my_function(
+  return
+  else
+  endif
 )
 
 # Issue #5083: add_library()/add_executable() target names must not be mistaken for
