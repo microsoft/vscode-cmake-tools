@@ -348,7 +348,9 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
     private toolchainWarningProvided: boolean = false;
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
-        const initialReplyPath = this.getCMakeReplyPath(binaryDir);
+        // The active build directory can change while the reply is read, so take it now and publish it with the code model.
+        const replyBinaryDir = binaryDir ?? this.binaryDir;
+        const initialReplyPath = this.getCMakeReplyPath(replyBinaryDir);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
         const indexFile = await loadIndexFile(reply_path);
         if (indexFile) {
@@ -368,8 +370,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 throw Error('No code model object found');
             }
             this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
-            this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
-            this._codeModelBinaryDir = binaryDir ?? this.binaryDir;
+            const codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -384,8 +385,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
                         'This version of CMake does not support the "toolchains" object kind. Compiler paths will be determined by reading CMakeCache.txt.'));
                 }
             } else {
-                if (this._codeModelContent) {
-                    this._codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
+                if (codeModelContent) {
+                    codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
                 }
             }
 
@@ -397,7 +398,9 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 this._cmakeFiles = [];
             }
 
-            this._codeModelChanged.fire(this._codeModelContent);
+            this._codeModelContent = codeModelContent;
+            this._codeModelBinaryDir = replyBinaryDir;
+            this._codeModelChanged.fire(codeModelContent);
         }
         return indexFile !== null;
     }
