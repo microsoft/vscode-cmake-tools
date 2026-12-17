@@ -61,6 +61,16 @@ async function withProjectCleanupFixture(
     }
 }
 
+function createFileApiCleanupDriver(source: string, build: string, folder: vscode.WorkspaceFolder): CMakeFileApiDriver {
+    return Object.create(CMakeFileApiDriver.prototype, {
+        binaryDir: { value: build },
+        sourceDir: { value: source },
+        workspaceFolder: { value: folder.uri.fsPath },
+        cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
+        onCodeModelChanged: { value: () => ({ dispose() {} }) }
+    });
+}
+
 function openRecoveryPrompt(sandbox: sinon.SinonSandbox, count = 1) {
     const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
     const prompts = Array.from({ length: count }, (_, index) => {
@@ -345,15 +355,98 @@ suite('Build directory cleanup', () => {
         });
     });
 
+    test('full clean protects a former in-source build recorded in the cache', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const cachePath = path.join(build, 'CMakeCache.txt');
+            const cache = fs.readFileSync(cachePath, 'utf8');
+            const driver = createFileApiCleanupDriver(source, build, folder);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+            const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(result.exitCode, 'the cached source must block full clean').not.to.equal(0);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+            expect(messages.firstCall?.args[0]).to.contain(build);
+            expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
+            expect(fs.existsSync(path.join(build, 'CMakeLists.txt'))).to.equal(true);
+        });
+    });
+
+    test('full clean refuses an unreadable cache in an otherwise separate build directory', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const cachePath = path.join(build, 'CMakeCache.txt');
+            sandbox.stub(cmakeFs, 'readFile').withArgs(cachePath).rejects(Object.assign(new Error('Permission denied'), { code: 'EACCES' }));
+            const driver = createFileApiCleanupDriver(source, build, folder);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+            const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(result.exitCode, 'cleanup must stop if the cache cannot be read').not.to.equal(0);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+            expect(messages.firstCall?.args[0]).to.contain(cachePath);
+        });
+    });
+
+    test('full clean protects a cached source even when the cache is a file symlink', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const cachePath = path.join(build, 'CMakeCache.txt');
+            const cacheTarget = path.join(path.dirname(build), 'linked-cache.txt');
+            fs.renameSync(cachePath, cacheTarget);
+            try {
+                fs.symlinkSync(cacheTarget, cachePath, 'file');
+            } catch (error) {
+                if (process.platform === 'win32' && ['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+                    return;
+                }
+                throw error;
+            }
+            const driver = createFileApiCleanupDriver(source, build, folder);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+            const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(result.exitCode).not.to.equal(0);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+            expect(messages.firstCall?.args[0]).to.contain('because it is or contains a source or workspace folder');
+            expect(fs.realpathSync.native(cachePath)).to.equal(cacheTarget);
+        });
+    });
+
+    test('full clean ignores virtual workspace folders but still protects native roots', async () => {
+        await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+            const cachePath = path.join(build, 'CMakeCache.txt');
+            const foreignSource = process.platform === 'win32' ? '/workspaces/source' : 'C:/workspace/source';
+            fs.writeFileSync(cachePath, `CMAKE_HOME_DIRECTORY:INTERNAL=${foreignSource}\n`);
+            const otherFolder = { uri: vscode.Uri.file(build), name: 'another workspace', index: 1 };
+            const virtualFolder = { uri: vscode.Uri.parse('vscode-vfs://github/example/virtual-project'), name: 'virtual project', index: 2 };
+            const folders = [folder, otherFolder];
+            sandbox.stub(vscode.workspace, 'workspaceFolders').get(() => folders);
+            const driver = createFileApiCleanupDriver(source, build, folder);
+            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+            const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+            const refused = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(refused.exitCode, 'a different native workspace root must remain protected').not.to.equal(0);
+            expect(remove.called).to.equal(false);
+            expect(configure.called).to.equal(false);
+
+            folders[1] = virtualFolder;
+            messages.resetHistory();
+            const successful = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            expect(successful.exitCode, 'a virtual workspace folder must not block full clean').to.equal(0);
+            expect(remove.calledOnceWithExactly(build)).to.equal(true);
+            expect(configure.calledOnce).to.equal(true);
+            expect(configure.calledAfter(remove)).to.equal(true);
+            expect(messages.called).to.equal(false);
+        });
+    });
+
     test('full clean refuses another loaded project’s source as the build directory', async () => {
         await withProjectCleanupFixture(true, async ({ sandbox, folder, source, build, projects, controller, remove }) => {
-            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
-                binaryDir: { value: build },
-                sourceDir: { value: source },
-                workspaceFolder: { value: folder.uri.fsPath },
-                cmakeBuildRunner: { value: { isBuildInProgress: () => false } },
-                onCodeModelChanged: { value: () => ({ dispose() {} }) }
-            });
+            const driver = createFileApiCleanupDriver(source, build, folder);
             sandbox.stub(CMakeFileApiDriver, 'create').resolves(driver);
             const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
             const project: CMakeProject = Object.create(CMakeProject.prototype, {
@@ -381,7 +474,7 @@ suite('Build directory cleanup', () => {
             projects.push(project);
             expect(await project.getCMakeDriverInstance()).to.equal(driver);
             // A sibling can be loaded after this driver was created.
-            projects.push(Object.create(CMakeProject.prototype, { sourceDir: { value: build } }));
+            projects.push(Object.create(CMakeProject.prototype, { workspaceFolder: { value: folder }, sourceDir: { value: build } }));
             const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
 
             const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
@@ -391,9 +484,10 @@ suite('Build directory cleanup', () => {
             expect(configure.called).to.equal(false);
             expect(driver.configInProgress()).to.equal(false);
 
+            fs.writeFileSync(path.join(build, 'CMakeCache.txt'), `CMAKE_HOME_DIRECTORY:INTERNAL=${source}\n`);
             projects.pop();
             const missingSource = path.join(folder.uri.fsPath, 'missing-source');
-            projects.push(Object.create(CMakeProject.prototype, { sourceDir: { value: missingSource } }));
+            projects.push(Object.create(CMakeProject.prototype, { workspaceFolder: { value: folder }, sourceDir: { value: missingSource } }));
             messages.resetHistory();
             const resultWithMissingSource = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
             expect(resultWithMissingSource.exitCode, 'a missing sibling source must not block full clean').to.equal(0);
@@ -406,13 +500,16 @@ suite('Build directory cleanup', () => {
 
     for (const usePresets of [false, true]) {
         const mode = usePresets ? 'presets' : 'kits';
-        for (const scenario of [
+        const scenarios = [
             { name: 'refuses a whole-directory clean of the source', inSource: true, staleGenerator: false },
             { name: 'cleans a generated build directory', inSource: false, staleGenerator: false },
             { name: 'allows cache-only generator cleanup but refuses a full clean of the source', inSource: true, staleGenerator: true }
-        ]) {
-            const { name, inSource, staleGenerator } = scenario;
-            test(`${mode}: ${name}`, async function () {
+        ];
+        const matrix = ['Ninja', 'Ninja Multi-Config'].reduce<{ scenario: typeof scenarios[number]; generator: string }[]>(
+            (entries, generator) => entries.concat(scenarios.map(scenario => ({ scenario, generator }))), []
+        );
+        for (const { scenario: { name, inSource, staleGenerator }, generator } of matrix) {
+            test(`${mode} (${generator}): ${name}`, async function () {
                 const cmake = await getCMakeExecutableInformation(process.env.CMAKE_EXECUTABLE || 'cmake');
                 if (!cmake.isFileApiModeSupported) {
                     this.skip();
@@ -447,8 +544,8 @@ suite('Build directory cleanup', () => {
                     driver = await CMakeFileApiDriver.create(
                         cmake, config, source, false, usePresets,
                         usePresets ? null : { name: 'Cleanup test', isTrusted: true },
-                        usePresets ? { name: 'cleanup-test', binaryDir: binary, generator: 'Ninja' } : null,
-                        null, null, null, null, source, async () => false, [{ name: 'Ninja' }]
+                        usePresets ? { name: 'cleanup-test', binaryDir: binary, generator } : null,
+                        null, null, null, null, source, async () => false, [{ name: generator }]
                     );
                     const target = fs.realpathSync.native(driver.binaryDir);
                     expect(target, 'cleanup must target only the new fixture directory').to.equal(binary);
@@ -486,7 +583,7 @@ suite('Build directory cleanup', () => {
                     if (staleGenerator) {
                         expect(result.exitCode, 'cache-only generator cleanup must let configure run').to.equal(0);
                         cache = fs.readFileSync(driver.cachePath, 'utf8');
-                        expect(cache).to.contain('CMAKE_GENERATOR:INTERNAL=Ninja');
+                        expect(cache.trim().split(/\r?\n/)).to.include(`CMAKE_GENERATOR:INTERNAL=${generator}`);
                         deleteBuildDirectory = false;
                         const fullClean = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
                         expect(fullClean.exitCode).not.to.equal(0);

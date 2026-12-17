@@ -63,7 +63,9 @@ To get CMake Tools to do a full clean configure, run **CMake: Delete Build Direc
 
 A full clean configure deletes the entire build directory before reconfiguring. This goes beyond the standard clean configure by removing all build artifacts, not just CMake's cache and internal files. This is useful when CMake reuses stale build artifacts that cause unexpected errors, or when third-party tools write extra files into the build directory.
 
-CMake Tools stops before deleting files or reconfiguring if it cannot verify the build directory's location, or if it resolves to a filesystem root or a directory that is or contains a source or workspace folder. Use a separate, absolute build directory for full clean configure. To clean only CMake's cache and internal files, disable `cmake.deleteBuildDirOnCleanConfigure` and run **CMake: Delete Cache and Reconfigure**.
+CMake Tools resolves the build directory before removing it. It stops before deleting files or reconfiguring if the directory resolves to a filesystem root, is or contains a loaded project's source directory or a workspace folder on the extension host's filesystem, or cannot be verified. The check also protects the source recorded in `CMakeCache.txt` when its path is absolute on the current host. Cleanup stops if the cache file cannot be read.
+
+Choose a separate, absolute build directory for full clean configure. To clean only CMake's cache and internal files, turn off `cmake.deleteBuildDirOnCleanConfigure` and run **CMake: Delete Cache and Reconfigure**.
 
 ## Configure with CMake Debugger
 

@@ -11,6 +11,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import * as proc from '@cmt/proc';
 import { CodeModelContent } from '@cmt/drivers/codeModel';
+import { isAbsoluteHostPath } from '@cmt/drivers/buildDirectoryGuard';
 import {
     BadHomeDirectoryError,
     CMakeDriver,
@@ -1399,7 +1400,9 @@ export class CMakeProject {
     }
 
     private getLoadedSourceDirectories(): string[] {
-        return this.projectController?.getAllCMakeProjects().map(project => project.sourceDir) ?? [];
+        return this.projectController?.getAllCMakeProjects()
+            .filter(project => project.workspaceFolder.uri.scheme === 'file' || isAbsoluteHostPath(project.sourceDir))
+            .map(project => project.sourceDir) ?? [];
     }
 
     public getConfigurationReader(): ConfigurationReader {
@@ -1914,9 +1917,13 @@ export class CMakeProject {
                                                 )).report();
                                                 return;
                                             }
+                                            const protectedSources = this.getLoadedSourceDirectories();
+                                            if (isAbsoluteHostPath(e.cached)) {
+                                                protectedSources.push(e.cached);
+                                            }
                                             try {
                                                 await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath, {
-                                                    additionalProtectedDirectories: [...this.getLoadedSourceDirectories(), e.cached],
+                                                    additionalProtectedDirectories: protectedSources,
                                                     isCancelled: () => this.isDisposed
                                                 });
                                             } catch (error) {

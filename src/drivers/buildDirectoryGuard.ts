@@ -1,20 +1,36 @@
 import { realpath as nativeFsRealpath } from 'fs';
-import { lstat, stat } from 'fs/promises';
+import { lstat, readdir, stat } from 'fs/promises';
 import * as path from 'path';
 import { promisify } from 'util';
 
 type DirectoryIdentity = (directory: string) => string | Promise<string>;
+type FileId = { dev: bigint; ino: bigint };
+
 interface GuardFileSystem {
     realpath(directory: string): string | Promise<string>;
     identity?: DirectoryIdentity;
+    directoryIdentity?(directory: string): FileId | undefined | Promise<FileId | undefined>;
+    readDirectory?(directory: string): readonly DirectoryEntry[] | Promise<readonly DirectoryEntry[]>;
+}
+
+interface DirectoryEntry {
+    name: string;
+    isDirectory(): boolean;
+}
+
+async function statIdentity(directory: string): Promise<string> {
+    const { dev, ino } = await stat(directory, { bigint: true });
+    return `${dev}:${ino}`;
 }
 
 const nativeFileSystem: GuardFileSystem = {
     realpath: promisify(nativeFsRealpath.native),
-    identity: process.platform === 'win32' ? undefined : async directory => {
-        const { dev, ino } = await stat(directory, { bigint: true });
-        return `${dev}:${ino}`;
-    }
+    identity: process.platform === 'win32' ? undefined : statIdentity,
+    directoryIdentity: process.platform !== 'win32' ? undefined : async directory => {
+        const entry = await lstat(directory, { bigint: true });
+        return entry.isDirectory() ? entry : undefined;
+    },
+    readDirectory: process.platform !== 'win32' ? undefined : directory => readdir(directory, { withFileTypes: true })
 };
 
 type DeletionCheck =
@@ -40,14 +56,73 @@ function absoluteDirectory(value: string, pathApi: path.PlatformPath): string | 
     return pathApi.resolve(spelling);
 }
 
+export function isAbsoluteHostPath(value: string): boolean {
+    return absoluteDirectory(value, path) !== undefined;
+}
+
+export async function readCacheForBuildDirectoryDeletion(cachePath: string, read: (file: string) => Promise<string>): Promise<string | undefined> {
+    const entry = await lstat(cachePath).catch(error => {
+        if (!isNotFound(error)) {
+            throw error;
+        }
+        return undefined;
+    });
+    if (!entry) {
+        return undefined;
+    }
+    const target = entry.isSymbolicLink() ? await stat(cachePath) : entry;
+    if (!target.isFile()) {
+        throw new Error('Not a regular file');
+    }
+    return read(cachePath);
+}
+
 function isRoot(directory: string, pathApi: path.PlatformPath): boolean {
     return pathApi.dirname(directory) === directory;
 }
 
 function isAncestorOrSame(ancestor: string, target: string, pathApi: path.PlatformPath): boolean {
-    const windows = pathApi.sep === '\\';
-    const relative = pathApi.relative(windows ? ancestor.toLowerCase() : ancestor, windows ? target.toLowerCase() : target);
+    const relative = pathApi.relative(ancestor, target);
     return !pathApi.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${pathApi.sep}`);
+}
+
+function windowsComparisonRoot(root: string): string {
+    return root.toLowerCase().replace(/^\\\\wsl\$\\/, '\\\\wsl.localhost\\');
+}
+
+async function windowsContains(build: string, target: string, fileSystem: GuardFileSystem): Promise<boolean> {
+    const pathApi = path.win32;
+    const buildRoot = pathApi.parse(build).root;
+    const targetRoot = pathApi.parse(target).root;
+    if (windowsComparisonRoot(buildRoot) !== windowsComparisonRoot(targetRoot)) {
+        return false;
+    }
+    const buildParts = build.slice(buildRoot.length).split('\\').filter(Boolean);
+    const targetParts = target.slice(targetRoot.length).split('\\').filter(Boolean);
+    if (buildParts.every((part, index) => part === targetParts[index])) {
+        return true;
+    }
+    if (buildParts.length > targetParts.length || buildParts.some((part, index) => part.toLowerCase() !== targetParts[index].toLowerCase())) {
+        return false;
+    }
+    const different = buildParts.findIndex((part, index) => part !== targetParts[index]);
+    if (buildRoot !== targetRoot || !fileSystem.readDirectory || !fileSystem.directoryIdentity) {
+        return true;
+    }
+    const parent = pathApi.join(buildRoot, ...buildParts.slice(0, different));
+    const names = [buildParts[different], targetParts[different]];
+    // Use only the first differing entries in the same canonical directory, not IDs across provider views.
+    try {
+        const entries = await fileSystem.readDirectory(parent);
+        if (names.every(name => entries.some(entry => entry.name === name && entry.isDirectory()))) {
+            const first = await fileSystem.directoryIdentity(pathApi.join(parent, names[0]));
+            const second = await fileSystem.directoryIdentity(pathApi.join(parent, names[1]));
+            return !first?.ino || !second?.ino || first.dev !== second.dev || first.ino === second.ino;
+        }
+    } catch {
+        // Missing proof of distinct entries must not permit deletion.
+    }
+    return true;
 }
 
 async function matchesProtectedAncestor(identity: DirectoryIdentity, buildIdentity: string, directory: string, pathApi: path.PlatformPath): Promise<boolean> {
@@ -83,7 +158,8 @@ export async function checkBuildDirectoryDeletion(
     directory: string,
     protectedDirectories: readonly string[],
     fileSystem: GuardFileSystem = nativeFileSystem,
-    pathApi: path.PlatformPath = path
+    pathApi: path.PlatformPath = path,
+    readProtectedDirectory?: (resolvedBuildDirectory: string) => Promise<string | undefined>
 ): Promise<DeletionCheck> {
     const absolute = absoluteDirectory(directory, pathApi);
     if (!absolute) {
@@ -109,7 +185,8 @@ export async function checkBuildDirectoryDeletion(
     }
 
     // POSIX aliases such as bind mounts can have different real paths but the same identity.
-    const identity = fileSystem.identity;
+    const windows = pathApi.sep === '\\';
+    const identity = windows ? undefined : fileSystem.identity;
     let buildIdentity: string | undefined;
     if (identity) {
         try {
@@ -123,23 +200,38 @@ export async function checkBuildDirectoryDeletion(
         }
     }
 
-    for (const protectedDirectory of protectedDirectories) {
+    const build = resolved;
+    async function checkProtectedDirectory(protectedDirectory: string): Promise<DeletionCheck | undefined> {
         try {
             const canonical = absoluteDirectory(protectedDirectory, pathApi)
                 && absoluteDirectory(await fileSystem.realpath(protectedDirectory), pathApi);
             if (canonical) {
-                if (isAncestorOrSame(resolved, canonical, pathApi)
-                    || (identity && buildIdentity !== undefined && await matchesProtectedAncestor(identity, buildIdentity, canonical, pathApi))) {
+                const contains = windows ? await windowsContains(build, canonical, fileSystem) : isAncestorOrSame(build, canonical, pathApi);
+                if (contains || (identity && buildIdentity !== undefined && await matchesProtectedAncestor(identity, buildIdentity, canonical, pathApi))) {
                     return { kind: 'protected', path: canonical };
                 }
-                continue;
+                return undefined;
             }
         } catch (error) {
             if (isNotFound(error) && await entryIsAbsent(protectedDirectory)) {
-                continue;
+                return undefined;
             }
         }
         return { kind: 'unresolved', path: protectedDirectory };
+    }
+
+    for (const protectedDirectory of protectedDirectories) {
+        const refusal = await checkProtectedDirectory(protectedDirectory);
+        if (refusal) {
+            return refusal;
+        }
+    }
+    const recordedSource = await readProtectedDirectory?.(resolved);
+    if (recordedSource !== undefined && !protectedDirectories.includes(recordedSource)) {
+        const refusal = await checkProtectedDirectory(recordedSource);
+        if (refusal) {
+            return refusal;
+        }
     }
     return { kind: 'allowed' };
 }

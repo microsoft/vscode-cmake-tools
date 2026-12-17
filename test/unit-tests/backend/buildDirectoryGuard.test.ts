@@ -60,6 +60,73 @@ suite('[buildDirectoryGuard]', () => {
         expect((await checkBuildDirectoryDeletion('\\\\?\\UNC\\server\\share', [source], { realpath: value => value }, path.win32)).kind).to.equal('root');
     });
 
+    suite('Windows WSL UNC paths', () => {
+        const current = '\\\\wsl.localhost\\Ubuntu\\project';
+        const legacy = '\\\\wsl$\\Ubuntu\\project';
+        const fileSystem = { realpath: (value: string) => value };
+
+        test('refuses to remove the same directory through either WSL authority', async () => {
+            expect((await checkBuildDirectoryDeletion(legacy, [current], fileSystem, path.win32)).kind).to.equal('protected');
+            expect((await checkBuildDirectoryDeletion(current, [legacy], fileSystem, path.win32)).kind).to.equal('protected');
+        });
+
+        test('protects descendants across the WSL authorities without conflating distros or prefixes', async () => {
+            expect((await checkBuildDirectoryDeletion(legacy, [path.win32.join(current, 'source')], fileSystem, path.win32)).kind).to.equal('protected');
+            expect((await checkBuildDirectoryDeletion(current, [path.win32.join(current, 'source')], fileSystem, path.win32)).kind).to.equal('protected');
+            for (const unrelated of ['\\\\wsl.localhost\\Debian\\project\\source', '\\\\wsl.localhost\\Ubuntu\\project-extra', '\\\\server\\Ubuntu\\project']) {
+                expect((await checkBuildDirectoryDeletion(legacy, [unrelated], fileSystem, path.win32)).kind).to.equal('allowed');
+            }
+        });
+    });
+
+    test('allows Windows case-distinct directories only with same-parent directory entries and distinct identities', async () => {
+        const build = 'C:\\workspace\\project';
+        const source = 'C:\\workspace\\Project';
+        const parent = path.win32.dirname(build);
+        const directories = [
+            { name: 'project', isDirectory: () => true },
+            { name: 'Project', isDirectory: () => true }
+        ];
+        const directoryIdentity = (value: string) => {
+            if (value === build) {
+                return { dev: BigInt(22), ino: BigInt('9007199254740992') };
+            }
+            if (value === source) {
+                return { dev: BigInt(22), ino: BigInt('9007199254740993') };
+            }
+            throw new Error('Unexpected identity lookup');
+        };
+        const readDirectory = (value: string) => {
+            expect(value).to.equal(parent);
+            return directories;
+        };
+        const fileSystem = { realpath: (value: string) => value, directoryIdentity, readDirectory };
+        const protectedPath = path.win32.join(source, 'leaf');
+        const inspect = (fileSystemOverride: typeof fileSystem, operand = build, protectedDirectory = protectedPath) =>
+            checkBuildDirectoryDeletion(operand, [protectedDirectory], fileSystemOverride, path.win32);
+        expect((await inspect(fileSystem)).kind).to.equal('allowed');
+        expect((await inspect({
+            ...fileSystem, readDirectory: () => [directories[1]]
+        })).kind).to.equal('protected');
+        expect((await inspect({
+            ...fileSystem, directoryIdentity: () => directoryIdentity(source)
+        })).kind).to.equal('protected');
+        expect((await inspect({
+            ...fileSystem, directoryIdentity: value => ({ ...directoryIdentity(value), dev: BigInt(value === build ? 22 : 23) })
+        })).kind).to.equal('protected');
+        expect((await inspect({
+            ...fileSystem, directoryIdentity: () => {
+                throw new Error('Unavailable file ID');
+            }
+        })).kind).to.equal('protected');
+        expect((await inspect({
+            ...fileSystem, readDirectory: () => [directories[0], { name: 'Project', isDirectory: () => false }]
+        })).kind).to.equal('protected');
+        expect((await inspect({
+            ...fileSystem, readDirectory: () => directories, directoryIdentity: value => directoryIdentity(value.endsWith('project') ? build : source)
+        }, '\\\\wsl$\\Ubuntu\\project', '\\\\wsl.localhost\\Ubuntu\\Project')).kind).to.equal('protected');
+    });
+
     test('protects POSIX aliases of a source ancestor even when realpath does not recognize the alias', async () => {
         const fileSystem = {
             realpath: (value: string) => value,
@@ -79,10 +146,13 @@ suite('[buildDirectoryGuard]', () => {
             const dangling = path.join(fixture, 'dangling');
             fs.mkdirSync(source);
             fs.mkdirSync(build);
+            const leaf = path.join(source, 'leaf');
+            fs.mkdirSync(leaf);
             const linkType = process.platform === 'win32' ? 'junction' : 'dir';
             fs.symlinkSync(source, alias, linkType);
             fs.symlinkSync(missing, dangling, linkType);
             expect((await checkBuildDirectoryDeletion(alias, [source])).kind).to.equal('protected');
+            expect((await checkBuildDirectoryDeletion(path.join(alias, 'leaf'), [leaf])).kind).to.equal('protected');
             expect((await checkBuildDirectoryDeletion(build, [source])).kind).to.equal('allowed');
             expect((await checkBuildDirectoryDeletion(missing, [source])).kind).to.equal('absent');
             expect((await checkBuildDirectoryDeletion(dangling, [source])).kind).to.equal('unresolved');
@@ -94,4 +164,45 @@ suite('[buildDirectoryGuard]', () => {
             fs.rmSync(fixture, { recursive: true, force: true });
         }
     });
+
+    test('protects case aliases and allows case-distinct siblings according to the filesystem', async () => {
+        const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-build-dir-case-')));
+        try {
+            const source = path.join(fixture, 'Source');
+            const otherCase = path.join(fixture, 'source');
+            const leaf = path.join(source, 'leaf');
+            fs.mkdirSync(leaf, { recursive: true });
+            if (fs.existsSync(otherCase)) {
+                expect((await checkBuildDirectoryDeletion(otherCase, [leaf])).kind).to.equal('protected');
+            } else {
+                fs.mkdirSync(otherCase);
+                expect((await checkBuildDirectoryDeletion(otherCase, [leaf])).kind).to.equal('allowed');
+            }
+        } finally {
+            process.stdout.write(`Removing verified test fixture ${fixture}\n`);
+            fs.rmSync(fixture, { recursive: true, force: true });
+        }
+    });
+
+    for (const [name, aliasRoot] of [['/var', '/var'], ['the APFS Data volume', '/System/Volumes/Data/private/var']]) {
+        test(`protects the macOS spelling under ${name}`, async function () {
+            if (process.platform !== 'darwin' || !fs.existsSync(aliasRoot)) {
+                this.skip();
+            }
+            const fixture = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-build-dir-macos-')));
+            try {
+                const relativeToVar = path.relative('/private/var', fixture);
+                const alias = path.join(aliasRoot, relativeToVar);
+                if (relativeToVar.startsWith('..') || path.isAbsolute(relativeToVar) || !fs.existsSync(alias)) {
+                    this.skip();
+                }
+                const leaf = path.join(fixture, 'leaf');
+                fs.mkdirSync(leaf);
+                expect((await checkBuildDirectoryDeletion(alias, [leaf])).kind).to.equal('protected');
+            } finally {
+                process.stdout.write(`Removing verified test fixture ${fixture}\n`);
+                fs.rmSync(fixture, { recursive: true, force: true });
+            }
+        });
+    }
 });
