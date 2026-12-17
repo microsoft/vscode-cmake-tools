@@ -10,7 +10,6 @@ Improvements:
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 
 Bug Fixes:
-- Switch workflow build, test, and package steps against the current preset selection, so later steps can return to the initially selected preset and the original selections are restored correctly. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
 - Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
 - Remove latency in remote/tunnel setups when using the Test Explorer to run all tests in a test suite. If build before run is set, the extension would sit for a delay proportional to the number of tests after completing a successful build before calling ctest to start executing the tests. [#5180](https://github.com/microsoft/vscode-cmake-tools/issues/5180) [@mzhu48](https://github.com/mzhu48)
@@ -18,6 +17,7 @@ Bug Fixes:
 - Fix CMake Tools not switching between kits and presets when `CMakePresets.json` or `CMakeUserPresets.json` is created or deleted while a folder is open and `cmake.useCMakePresets` is `auto`. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix "Use kits and variants" in the prompt for an unsupported presets file version switching every folder of a multi-root workspace to kits instead of only the folder with that presets file. [#5174](https://github.com/microsoft/vscode-cmake-tools/pull/5174) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Fix Electron-based tools such as draw.io starting as Node.js during configure, build, or test. CMake Tools removes `ELECTRON_RUN_AS_NODE` from those process environments, including values set in `cmake.environment` or a preset. [#1545](https://github.com/microsoft/vscode-cmake-tools/issues/1545) [@13v13reddy](https://github.com/13v13reddy)
+- Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 
 ## 1.25.10
 
