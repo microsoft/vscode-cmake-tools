@@ -170,7 +170,7 @@ export function generatorMismatch(newGeneratorName: string | undefined, cachedGe
  */
 interface ReplyIndex {
     readonly succeeded: boolean;
-    /** The file name without its index- or error- prefix. The current index has the largest one. */
+    /** The file name without its index- or error- prefix. The current index has the greatest one. */
     readonly name: string;
 }
 
@@ -195,9 +195,14 @@ async function currentReplyIndex(binaryDir: string): Promise<ReplyIndex | null |
     }
     let current: ReplyIndex | null = null;
     for (const file of files) {
-        const match = /^(index|error)-(.+)\.json$/.exec(file);
-        if (match && (!current || match[2] > current.name)) {
-            current = { succeeded: match[1] === 'index', name: match[2] };
+        const match = /^(index|error)-(.+\.json)$/.exec(file);
+        if (!match) {
+            continue;
+        }
+        // The whole file name after the prefix is compared, and an error index wins a tie.
+        const succeeded = match[1] === 'index';
+        if (!current || match[2] > current.name || (match[2] === current.name && !succeeded)) {
+            current = { succeeded, name: match[2] };
         }
     }
     return current;
@@ -254,27 +259,32 @@ export abstract class CMakeDriver implements vscode.Disposable {
      */
     public async checkLastConfigureFailed(): Promise<boolean> {
         const key = util.platformNormalizePath(this.binaryDir);
-        const failure = this.failedConfigureBinaryDirs.get(key);
-        const current = await currentReplyIndex(this.binaryDir);
-        if (this.failedConfigureBinaryDirs.get(key) !== failure) {
-            // A configure finished while the reply directory was read, and its result decides.
-            return this.failedConfigureBinaryDirs.has(key);
-        }
-        if (current && !current.succeeded) {
+        for (let attempt = 1; ; attempt++) {
+            const failure = this.failedConfigureBinaryDirs.get(key);
+            const current = await currentReplyIndex(this.binaryDir);
+            if (this.failedConfigureBinaryDirs.get(key) !== failure) {
+                // A configure or another check changed the record while the reply directory was read, so read both again.
+                if (attempt < 5) {
+                    continue;
+                }
+                return this.failedConfigureBinaryDirs.has(key) || current?.succeeded === false;
+            }
+            if (current && !current.succeeded) {
+                if (!failure) {
+                    this.failedConfigureBinaryDirs.set(key, { replyIndex: current });
+                }
+                return true;
+            }
             if (!failure) {
-                this.failedConfigureBinaryDirs.set(key, { replyIndex: current });
+                return false;
+            }
+            // Only a successful generation newer than the failure clears it. A failure whose reply index is unknown is kept.
+            if (current && failure.replyIndex !== undefined && (failure.replyIndex === null || current.name > failure.replyIndex.name)) {
+                this.failedConfigureBinaryDirs.delete(key);
+                return false;
             }
             return true;
         }
-        if (!failure) {
-            return false;
-        }
-        // Only a successful generation newer than the failure clears it. A failure whose reply index is unknown is kept.
-        if (current && failure.replyIndex !== undefined && (failure.replyIndex === null || current.name > failure.replyIndex.name)) {
-            this.failedConfigureBinaryDirs.delete(key);
-            return false;
-        }
-        return true;
     }
 
     protected async doPreCleanConfigure(): Promise<void> {

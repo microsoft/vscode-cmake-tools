@@ -32,16 +32,20 @@ function replyDirectory(binaryDir: string): string {
     return path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
 }
 
+/** Writes a reply index file with this name, a copy of the newest index-*.json file. */
+function copyReplyIndex(binaryDir: string, fileName: string) {
+    const replyDir = replyDirectory(binaryDir);
+    const index = fs.readdirSync(replyDir).filter(file => file.startsWith('index-')).sort().pop()!;
+    fs.copyFileSync(path.join(replyDir, index), path.join(replyDir, fileName));
+}
+
 /**
  * Adds a File API reply index, index-*.json for a successful generation or error-*.json for a failed one, that is newer
- * than the others: the current index has the largest name after that prefix (cmake-file-api(7)).
+ * than the others: the current index has the greatest file name after that prefix (cmake-file-api(7)).
  */
 function addReplyIndex(binaryDir: string, prefix: 'index' | 'error') {
-    const replyDir = replyDirectory(binaryDir);
-    const files = fs.readdirSync(replyDir);
-    const newest = files.map(file => /^(?:index|error)-(.+)\.json$/.exec(file)?.[1]).filter((name): name is string => !!name).sort().pop();
-    const index = files.filter(file => file.startsWith('index-')).sort().pop()!;
-    fs.copyFileSync(path.join(replyDir, index), path.join(replyDir, `${prefix}-${newest}~.json`));
+    const newest = fs.readdirSync(replyDirectory(binaryDir)).map(file => /^(?:index|error)-(.+\.json)$/.exec(file)?.[1]).filter((name): name is string => !!name).sort().pop()!;
+    copyReplyIndex(binaryDir, `${prefix}-${newest.slice(0, -'.json'.length)}~.json`);
 }
 
 /** Makes `fs.readdir` of '@cmt/pr' call `listReplyDirectory` instead for the reply directory of `binaryDir`. */
@@ -392,6 +396,110 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             } finally {
                 release();
                 delayed.restore();
+            }
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+        }).timeout(300000);
+
+        test('The current reply index is the one with the greatest file name after its prefix', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+
+            // error-<name>~.json is newer than index-<name>~-.json because '-' sorts before '.'.
+            const binaryDir = driver.binaryDir;
+            const index = fs.readdirSync(replyDirectory(binaryDir)).find(file => file.startsWith('index-'))!;
+            const name = index.slice('index-'.length, -'.json'.length);
+            copyReplyIndex(binaryDir, `error-${name}~.json`);
+            copyReplyIndex(binaryDir, `index-${name}~-.json`);
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+        }).timeout(300000);
+
+        test('An error index and a success index with the same name keep the failed configure', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+            const binaryDir = driver.binaryDir;
+            const index = fs.readdirSync(replyDirectory(binaryDir)).find(file => file.startsWith('index-'))!;
+            const name = index.slice('index-'.length, -'.json'.length);
+            copyReplyIndex(binaryDir, `index-${name}~.json`);
+            copyReplyIndex(binaryDir, `error-${name}~.json`);
+            // The order of the listing must not decide, so it lists the success indexes first.
+            const successFirst = stubReplyDirectoryListing(binaryDir, async () =>
+                fs.readdirSync(replyDirectory(binaryDir)).sort((a, b) => Number(a.startsWith('error-')) - Number(b.startsWith('error-'))));
+            try {
+                expect(await driver.checkLastConfigureFailed()).to.be.true;
+            } finally {
+                successFirst.restore();
+            }
+        }).timeout(300000);
+
+        test('Two checks that overlap still see a newer failed generation', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+            // The first check reads an older listing with a newer successful generation and clears the failure. The second
+            // check read the record before that, and its listing has an even newer failed generation.
+            const binaryDir = driver.binaryDir;
+            addReplyIndex(binaryDir, 'index');
+            const olderListing = fs.readdirSync(replyDirectory(binaryDir));
+            addReplyIndex(binaryDir, 'error');
+            let releaseFirst = () => {};
+            let releaseSecond = () => {};
+            const firstHeld = new Promise<void>(resolve => releaseFirst = resolve);
+            const secondHeld = new Promise<void>(resolve => releaseSecond = resolve);
+            let readings = 0;
+            const held = stubReplyDirectoryListing(binaryDir, async () => {
+                const reading = ++readings;
+                if (reading === 1) {
+                    await firstHeld;
+                    return olderListing;
+                }
+                if (reading === 2) {
+                    await secondHeld;
+                }
+                return fs.readdirSync(replyDirectory(binaryDir));
+            });
+            try {
+                const firstCheck = driver.checkLastConfigureFailed();
+                const secondCheck = driver.checkLastConfigureFailed();
+                releaseFirst();
+                expect(await firstCheck).to.be.false;
+                releaseSecond();
+                expect(await secondCheck).to.be.true;
+            } finally {
+                releaseFirst();
+                releaseSecond();
+                held.restore();
             }
             expect(await driver.checkLastConfigureFailed()).to.be.true;
         }).timeout(300000);
