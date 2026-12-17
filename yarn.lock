@@ -7781,7 +7781,7 @@ vscode-nls@^5.0.0:
 
 vscode-oniguruma@^2.0.1:
   version "2.0.1"
-  resolved "https://pkgs.dev.azure.com/azure-public/VisualCpp/_packaging/cpp_PublicPackages/npm/registry/vscode-oniguruma/-/vscode-oniguruma-2.0.1.tgz#1196a343635ff8d42eb880e325b5f4e70731c02f"
+  resolved "https://registry.npmjs.org/vscode-oniguruma/-/vscode-oniguruma-2.0.1.tgz#1196a343635ff8d42eb880e325b5f4e70731c02f"
   integrity sha512-poJU8iHIWnC3vgphJnrLZyI3YdqRlR27xzqDmpPXYzA93R4Gk8z7T6oqDzDoHjoikA2aS82crdXFkjELCdJsjQ==
 
 vscode-tas-client@^0.1.45:
@@ -7793,7 +7793,7 @@ vscode-tas-client@^0.1.45:
 
 vscode-textmate@^9.4.1:
   version "9.4.1"
-  resolved "https://pkgs.dev.azure.com/azure-public/VisualCpp/_packaging/cpp_PublicPackages/npm/registry/vscode-textmate/-/vscode-textmate-9.4.1.tgz#ee3fa80d7ee8f5a64dfd00f56d4d4524590360b7"
+  resolved "https://registry.npmjs.org/vscode-textmate/-/vscode-textmate-9.4.1.tgz#ee3fa80d7ee8f5a64dfd00f56d4d4524590360b7"
   integrity sha512-E783VjU3LhOf9CPCZno+lL/zLtLJzFCBaCXobHiOW1Z6PdWeW0RQy3StXtuEUWyklSbXj2e623EOe7utDmQGOg==
 
 watchpack@^2.4.4:
