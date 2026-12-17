@@ -704,7 +704,7 @@ export class PresetsParser {
                 this.folderPath,
                 configurePreset.name,
                 true,
-                false,
+                true,
                 expansionErrors
             );
             if (inheritedPreset) {
@@ -716,10 +716,19 @@ export class PresetsParser {
                         this.workspaceFolder,
                         this._sourceDir,
                         true,
-                        false,
+                        true,
                         expansionErrors
                     )
                 );
+            }
+        }
+
+        // The presets below read their configure preset from the expanded cache.
+        const cachedConfigurePresets = presetsFile.__path === this.userPresetsPath ? preset.userConfigurePresets(this.folderPath) : preset.configurePresets(this.folderPath);
+        for (const expandedConfigurePreset of expandedConfigurePresets) {
+            const index = cachedConfigurePresets.findIndex(p => p.name === expandedConfigurePreset.name);
+            if (index !== -1) {
+                cachedConfigurePresets[index] = expandedConfigurePreset;
             }
         }
 
