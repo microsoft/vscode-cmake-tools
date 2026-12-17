@@ -88,7 +88,7 @@ const SKIP_RETURN_CODE_COMPLETION_STATUS_PREFIX = "SKIP_RETURN_CODE=";
  * not be treated as failures. See issue #4267.
  */
 function isDisabledTest(test: Test): boolean {
-    return test.measurements.get("Completion Status")?.value === DISABLED_COMPLETION_STATUS;
+    return test.status === 'notrun' && test.measurements.get("Completion Status")?.value === DISABLED_COMPLETION_STATUS;
 }
 
 export enum RunCTestHelperEntryPoint {
@@ -1152,10 +1152,13 @@ export class CTestDriver implements vscode.Disposable {
             const exitStatus = testResult.measurements.get("Exit Code")?.value;
             const completionStatus = testResult.measurements.get("Completion Status")?.value;
 
+            // A test can replace its "Completion Status" by printing <CTestDetails>...</CTestDetails>, so a
+            // skip reason only means CTest skipped the test when it also reports the test as "notrun".
             let skipped = false;
-            if (completionStatus === SKIP_REGEX_COMPLETION_STATUS
-                || completionStatus?.startsWith(SKIP_RETURN_CODE_COMPLETION_STATUS_PREFIX)
-                || completionStatus === DISABLED_COMPLETION_STATUS) {
+            if (testResult.status === 'notrun'
+                && (completionStatus === SKIP_REGEX_COMPLETION_STATUS
+                    || completionStatus?.startsWith(SKIP_RETURN_CODE_COMPLETION_STATUS_PREFIX)
+                    || completionStatus === DISABLED_COMPLETION_STATUS)) {
                 run.skipped(test);
                 skipped = true;
             } else if (exitCode !== undefined) {
