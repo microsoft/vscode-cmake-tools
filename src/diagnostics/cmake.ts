@@ -121,23 +121,18 @@ export class CMakeOutputConsumer extends CommandConsumer {
     }
 
     private _parseDiags(line: string) {
-        // This line of output terminates an `AUTHOR_WARNING`
-        const dev_warning_re = /^This warning is for project developers\./;
+        // Developer diagnostics end with a suppression note.
+        const dev_diagnostic_re = /^This (?:warning|error) is for project developers\./;
         // Switch on the state to implement our crude FSM
         switch (this._errorState.state) {
             case 'init': {
-                const re = /CMake (.*?)(?: \(dev\))? at (.*?):(\d+)(?: \((.*?)\))?:/;
+                const re = /CMake ((?:Deprecation )?(?:Warning|Error)|Internal Error)(?: \([^)]+\))? at (.*?):(\d+)(?: \((.*?)\))?:/;
                 const result = re.exec(line);
                 if (result) {
-                    // We have encountered an error
                     const [full, level, filename, linestr, command] = result;
                     const lineno = oneLess(linestr);
-                    const diagmap: { [k: string]: vscode.DiagnosticSeverity } = {
-                        'Deprecation Warning': vscode.DiagnosticSeverity.Warning,
-                        Warning: vscode.DiagnosticSeverity.Warning,
-                        Error: vscode.DiagnosticSeverity.Error
-                    };
-                    const vsdiag = new vscode.Diagnostic(new vscode.Range(lineno, 0, lineno, 9999), full, diagmap[level]);
+                    const severity = level.endsWith('Warning') ? vscode.DiagnosticSeverity.Warning : vscode.DiagnosticSeverity.Error;
+                    const vsdiag = new vscode.Diagnostic(new vscode.Range(lineno, 0, lineno, 9999), full, severity);
                     vsdiag.source = 'cmake';
                     vsdiag.code = command ? command : undefined;
                     vsdiag.relatedInformation = [];
@@ -170,7 +165,7 @@ export class CMakeOutputConsumer extends CommandConsumer {
                         // Second blank line. Now we commit the diagnostic.
                         this._commitDiag();
                     }
-                } else if (dev_warning_re.test(line)) {
+                } else if (dev_diagnostic_re.test(line)) {
                     this._commitDiag();
                 } else {
                     // Reset blank line count
@@ -190,7 +185,7 @@ export class CMakeOutputConsumer extends CommandConsumer {
                     } else {
                         this._errorState.blankLines++;
                     }
-                } else if (dev_warning_re.test(line)) {
+                } else if (dev_diagnostic_re.test(line)) {
                     this._commitDiag();
                 } else {
                     const stackElemRe = /^  (.*):(\d+) \((\w+)\)$/;
