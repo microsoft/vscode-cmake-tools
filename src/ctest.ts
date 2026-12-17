@@ -9,6 +9,7 @@ import { CMakeDriver, ExecutableTarget } from '@cmt/drivers/drivers';
 import { CodeModelContent } from '@cmt/drivers/codeModel';
 import * as logging from '@cmt/logging';
 import { fs } from '@cmt/pr';
+import { CTestDiscoveryFailure } from '@cmt/ctestDiscoveryResult';
 import * as util from '@cmt/util';
 import * as nls from 'vscode-nls';
 import { testArgs, TestPreset } from '@cmt/presets/preset';
@@ -1513,7 +1514,7 @@ export class CTestDriver implements vscode.Disposable {
         if (result.retc !== 0) {
             // There was an error running CTest. Odd...
             log.error(localize('ctest.error', 'There was an error running ctest to determine available test executables'));
-            return result.retc || -3;
+            return result.retc !== null && result.retc > 0 ? result.retc : CTestDiscoveryFailure.ExecutionFailed;
         }
 
         await updateTests(result);
@@ -1532,14 +1533,14 @@ export class CTestDriver implements vscode.Disposable {
         const ctestFile = path.join(driver.binaryDir, 'CTestTestfile.cmake');
         if (!(await fs.exists(ctestFile))) {
             this.testingEnabled = false;
-            return -1;
+            return CTestDiscoveryFailure.NoTestFile;
         }
         this.testingEnabled = true;
 
         const ctestpath = await this.ws.getCTestPath(driver.cmakePathFromPreset);
         if (ctestpath === null) {
             log.info(localize('ctest.path.not.set', 'CTest path is not set'));
-            return -2;
+            return CTestDiscoveryFailure.CTestNotFound;
         }
 
         const ctestArgs = await this.getCTestArgs(driver);
@@ -2571,26 +2572,6 @@ export class CTestDriver implements vscode.Disposable {
 
         const normalizedFolder = util.platformNormalizePath(folder);
         testExplorer.items.delete(normalizedFolder);
-    }
-
-    /**
-     * Marks all previously-recorded test results for the given project as outdated in the Test
-     * Explorer, so stale pass/fail icons are visually de-emphasized (VS Code renders them as
-     * "outdated"/muted, it does not clear them) after a rebuild or an explicit refresh. This is
-     * scoped to the project's root TestItem subtree so that results for other projects sharing the
-     * singleton controller are left untouched. No-op when the Test Explorer is not active (test
-     * explorer integration disabled, or test mode without the override).
-     */
-    markTestResultsOutdated(sourceDir: string): void {
-        const refreshTestExplorer = this.ws.config.testExplorerIntegrationEnabled && !(util.isTestMode() && !util.overrideTestModeForTestExplorer());
-        if (!refreshTestExplorer || !testExplorer) {
-            return;
-        }
-
-        const root = testExplorer.items.get(util.platformNormalizePath(sourceDir));
-        if (root) {
-            testExplorer.invalidateTestResults(root);
-        }
     }
 
     /**

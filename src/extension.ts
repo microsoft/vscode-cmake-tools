@@ -1746,10 +1746,7 @@ export class ExtensionManager implements vscode.Disposable {
         telemetry.logEvent("build", { all: "false"});
         return this.runCMakeCommand(async cmakeProject => {
             const targets = name ? [name] : undefined;
-            const resolvedIsBuildCommand = (isBuildCommand === undefined) ? true : isBuildCommand;
-            // Only a real build (not "show build command", not clean) should mark test results outdated.
-            const markOutdated = !showCommandOnly && resolvedIsBuildCommand;
-            return (await cmakeProject.build(targets, showCommandOnly, resolvedIsBuildCommand, undefined, undefined, markOutdated)).exitCode;
+            return (await cmakeProject.build(targets, showCommandOnly, (isBuildCommand === undefined) ? true : isBuildCommand)).exitCode;
         },
         folder,
         this.ensureActiveBuildPreset,
@@ -1761,11 +1758,11 @@ export class ExtensionManager implements vscode.Disposable {
         return this.build(folder, name, undefined, true, false);
     }
 
-    buildAll(name?: string | string[], markOutdated: boolean = true) {
+    buildAll(name?: string | string[]) {
         telemetry.logEvent("build", { all: "true"});
         return this.runCMakeCommandForAll(async cmakeProject => {
             const targets = util.isArrayOfString(name) ? name : util.isString(name) ? [name] : undefined;
-            return (await cmakeProject.build(targets, undefined, undefined, undefined, undefined, markOutdated)).exitCode;
+            return (await cmakeProject.build(targets)).exitCode;
         },
         this.ensureActiveBuildPreset,
         true);
@@ -1818,9 +1815,7 @@ export class ExtensionManager implements vscode.Disposable {
 
     cleanAll() {
         telemetry.logEvent("clean", { all: "true"});
-        // Clean does not produce new test binaries, so do not mark test results outdated (mirrors the
-        // single-project clean, which routes through build() with isBuildCommand=false).
-        return this.buildAll(['clean'], false);
+        return this.buildAll(['clean']);
     }
 
     cleanRebuild(folder?: vscode.WorkspaceFolder) {
