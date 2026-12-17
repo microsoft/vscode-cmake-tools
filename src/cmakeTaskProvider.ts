@@ -540,7 +540,14 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
 
             this.preset = await this.resolvePresetName(this.preset, project.useCMakePresets, CommandType.config);
             const configPreset: preset.ConfigurePreset | undefined = await project?.expandConfigPresetbyName(this.preset);
-            const result = await cmakeDriver.configure(ConfigureTrigger.taskProvider, [], this, undefined, undefined, false, false, configPreset, this.options);
+            const driverOperation = project.startDriverOperation(cmakeDriver);
+            if (!driverOperation) {
+                this.writeEmitter.fire(localize("configure.failed", "Configure failed.") + endOfLine);
+                this.closeEmitter.fire(-1);
+                return;
+            }
+            const result = await cmakeDriver.configure(ConfigureTrigger.taskProvider, [], this, undefined, undefined, false, false, configPreset, this.options)
+                .finally(() => driverOperation.dispose());
             if (result === undefined || result === null) {
                 this.writeEmitter.fire(localize('configure.terminated', 'Configure was terminated') + endOfLine);
                 this.closeEmitter.fire(-1);
