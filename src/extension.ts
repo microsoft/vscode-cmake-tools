@@ -2032,12 +2032,16 @@ export class ExtensionManager implements vscode.Disposable {
         }
     }
 
-    stop(folder?: vscode.WorkspaceFolder) {
-        return this.runCMakeCommand(cmakeProject => cmakeProject.stop(), folder);
+    async stop(folder?: vscode.WorkspaceFolder) {
+        // Stopping needs no kit or configure preset, and deleting the only presets file during a configure leaves
+        // none selected, so don't use runCMakeCommand(), which asks for one.
+        return (this.getProjectFromFolder(folder) ?? this.getActiveProject())?.stop() ?? false;
     }
 
-    stopAll() {
-        return this.runCMakeCommandForAll(cmakeProject => cmakeProject.stop());
+    async stopAll() {
+        // Leave the other projects alone: after a stop, a driver no longer refreshes the code model after a build.
+        const stopped = await Promise.all(this.projectController.getAllCMakeProjects().map(async project => await project.isConfigureOrBuildRunning() && project.stop()));
+        return stopped.includes(true);
     }
 
     async quickStart(folder?: vscode.WorkspaceFolder) {
