@@ -271,6 +271,48 @@ type EmittersOf<T> = {
     readonly [Key in keyof T]: vscode.EventEmitter<T[Key]>;
 };
 
+function isSettingsObject(value: unknown): value is { [key: string]: any } {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Merges like VS Code merges object settings across scopes, without changing either argument.
+function mergeSettingsObjects(base: { [key: string]: any }, overlay: { [key: string]: any }): { [key: string]: any } {
+    const result: { [key: string]: any } = { ...base };
+    for (const [key, value] of Object.entries(overlay)) {
+        result[key] = isSettingsObject(result[key]) && isSettingsObject(value) ? mergeSettingsObjects(result[key], value) : value;
+    }
+    return result;
+}
+
+/**
+ * Computes the effective value of `cmake.defaultVariants` from the value of each settings scope. VS Code merges
+ * object settings with their default value, which would always add the built-in choices to the ones a user lists.
+ * Instead, a variant setting that lists `choices` with a `default` naming one of them replaces the choices of that
+ * setting from the lower scopes. Anything else, such as a setting that only changes `default`, merges as before.
+ */
+export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown }): unknown {
+    let result: unknown;
+    for (const scopeValue of [scopes.defaultValue, scopes.globalValue, scopes.workspaceValue, scopes.workspaceFolderValue]) {
+        if (scopeValue === undefined) {
+            continue;
+        }
+        if (!isSettingsObject(result) || !isSettingsObject(scopeValue)) {
+            result = scopeValue;
+            continue;
+        }
+        const inherited = { ...result };
+        for (const [name, setting] of Object.entries(scopeValue)) {
+            if (isSettingsObject(inherited[name]) && isSettingsObject(setting) && isSettingsObject(setting.choices)
+                && typeof setting.default === 'string' && Object.prototype.hasOwnProperty.call(setting.choices, setting.default)) {
+                inherited[name] = { ...inherited[name] };
+                delete inherited[name].choices;
+            }
+        }
+        result = mergeSettingsObjects(inherited, scopeValue);
+    }
+    return result;
+}
+
 /**
  * This class exposes a number of readonly properties which can be used to
  * access configuration options. Each property corresponds to a value in
@@ -316,8 +358,8 @@ export class ConfigurationReader implements vscode.Disposable {
     }
 
     static loadConfig(folder?: vscode.WorkspaceFolder): ExtensionConfigurationSettings {
-        const configData = vscode.workspace.getConfiguration('cmake', folder?.uri) as any as
-            ExtensionConfigurationSettings;
+        const workspaceConfiguration = vscode.workspace.getConfiguration('cmake', folder?.uri);
+        const configData = workspaceConfiguration as any as ExtensionConfigurationSettings;
         const platformMap = {
             win32: 'windows',
             darwin: 'osx',
@@ -325,7 +367,12 @@ export class ConfigurationReader implements vscode.Disposable {
         } as { [k: string]: string };
         const platform = platformMap[process.platform];
         const forPlatform = (configData as any)[platform] as ExtensionConfigurationSettings | undefined;
-        return { ...configData, ...(forPlatform || {}) };
+        const defaultVariants = workspaceConfiguration.inspect<object>('defaultVariants');
+        return {
+            ...configData,
+            defaultVariants: defaultVariants ? resolveDefaultVariants(defaultVariants) as object : configData.defaultVariants,
+            ...(forPlatform || {})
+        };
     }
 
     update(newConfigData: ExtensionConfigurationSettings): string[] {

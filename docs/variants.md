@@ -46,6 +46,28 @@ In total, the number of possible variants is defined by the cartesian product of
 
 When a `cmake-variants.json` or `cmake-variants.yaml` file is present, the options they define replace the default set of variants. This allows a project owner to define their own set of common build configurations, which can be distributed to others.
 
+## Variants in settings
+
+When no variants file is present, CMake Tools uses the `cmake.defaultVariants` setting, which has the same [schema](#variant-schema) and contains the five default options. For each variant setting in it, such as `buildType`:
+
+- If it lists `choices` and a `default` that is one of them, those choices replace the built-in choices for that setting.
+- Otherwise, for example when it only changes `default`, it is merged with the built-in setting and the built-in choices stay available.
+
+Variant settings that aren't built in are added next to `buildType`. For example, this setting offers only **Debug** and **Release**:
+
+```json
+"cmake.defaultVariants": {
+    "buildType": {
+        "default": "debug",
+        "description": "The build type.",
+        "choices": {
+            "debug": { "short": "Debug", "long": "Emit debug information", "buildType": "Debug" },
+            "release": { "short": "Release", "long": "Optimize generated code", "buildType": "Release" }
+        }
+    }
+}
+```
+
 ## Variant schema
 
 The root of the variants must be an object, where each key represents a variant option. In the example above, a `buildType` option is defined for the kind of `CMAKE_BUILD_TYPE` we want. It also exposes `useOpenGL` which controls the `ENABLE_OPENGL` CMake option.
