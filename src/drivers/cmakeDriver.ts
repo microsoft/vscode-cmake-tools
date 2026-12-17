@@ -1778,8 +1778,9 @@ export abstract class CMakeDriver implements vscode.Disposable {
 
     /**
      * @param configuration Build this configuration instead of the current build type.
+     * @param cancellationToken When it is canceled before the build starts, the build doesn't start.
      */
-    async build(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string): Promise<number | null> {
+    async build(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string, cancellationToken?: vscode.CancellationToken): Promise<number | null> {
         log.debug(localize('start.build', 'Start build'), targets?.join(', ') || '');
         if (this.isConfigInProgress) {
             await this.preconditionHandler(CMakePreconditionProblems.ConfigureIsAlreadyRunning);
@@ -1797,7 +1798,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return -1;
         }
         const timeStart: number = new Date().getTime();
-        const child = await this._doCMakeBuild(targets, consumer, isBuildCommand, configuration);
+        const child = await this._doCMakeBuild(targets, consumer, isBuildCommand, configuration, cancellationToken);
+        if (!child && cancellationToken?.isCancellationRequested) {
+            // Like a build that was stopped.
+            this.cmakeBuildRunner.setBuildInProgress(false);
+            return null;
+        }
         const timeEnd: number = new Date().getTime();
         const duration: number = timeEnd - timeStart;
         log.info(localize('build.duration', 'Build completed: {0}', util.msToString(duration)));
@@ -2019,7 +2025,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         }
     }
 
-    private async _doCMakeBuild(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string): Promise<proc.Subprocess | null> {
+    private async _doCMakeBuild(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string, cancellationToken?: vscode.CancellationToken): Promise<proc.Subprocess | null> {
         const buildcmd = await this.getCMakeBuildCommand(targets, configuration);
         if (buildcmd) {
             let outputEnc = this.config.outputLogEncoding;
@@ -2037,11 +2043,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
                 const task: CMakeTask | undefined = await CMakeTaskProvider.findBuildTask(this.workspaceFolder, this._buildPreset?.name, targets, this.expansionOptions);
                 if (task) {
                     const resolved = await CMakeTaskProvider.resolveInternalTask(task);
-                    if (resolved) {
+                    // A build canceled while it was prepared doesn't start.
+                    if (resolved && !cancellationToken?.isCancellationRequested) {
                         await this.cmakeBuildRunner.setBuildProcessForTask(await vscode.tasks.executeTask(resolved.task), resolved.exitCodePromise);
                     }
                 }
-            } else {
+            } else if (!cancellationToken?.isCancellationRequested) {
                 const exeOpt: proc.ExecutionOptions = { environment: buildcmd.build_env, outputEncoding: outputEnc, useAutoEncoding: isAutoEncoding, cwd: this.sourceDir || undefined };
                 this.cmakeBuildRunner.setBuildProcess(this.executeCommand(buildcmd.command, buildcmd.args, consumer, exeOpt));
             }

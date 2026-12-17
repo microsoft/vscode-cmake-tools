@@ -2822,7 +2822,7 @@ export class CMakeProject {
             if (taskConsumer) {
                 buildLogger.info(localize('starting.build', 'Starting build'));
                 await setContextAndStore(isBuildingKey, true);
-                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration);
+                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration, cancellationToken);
                 if (rc !== 0) {
                     log.showChannel(true); // in case build has failed
                 }
@@ -2870,7 +2870,7 @@ export class CMakeProject {
                         combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
-                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration);
+                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration, cancellationToken);
                         await setContextAndStore(isBuildingKey, false);
                         if (rc !== 0) {
                             log.showChannel(true); // in case build has failed
@@ -3343,7 +3343,7 @@ export class CMakeProject {
         return this.cTestController.runCTest(driver, true, testPreset, consumer);
     }
 
-    private async preTest(fromWorkflow: boolean = false, buildTargets?: string[], isAutomatic: boolean = false): Promise<CMakeDriver> {
+    private async preTest(fromWorkflow: boolean = false, buildTargets?: string[], isAutomatic: boolean = false, cancellationToken?: vscode.CancellationToken): Promise<CMakeDriver> {
         if (extensionManager !== undefined && extensionManager !== null && !fromWorkflow) {
             extensionManager.cleanOutputChannel();
         }
@@ -3351,7 +3351,7 @@ export class CMakeProject {
         // ctest/cpack/refresh/workflow callers). A single-test run passes the specific test's target instead.
         // isAutomatic is threaded so a programmatic test run (e.g. Copilot via the API) doesn't reveal the
         // output channel for its implicit pre-build; build failures still surface via showChannel(true).
-        const buildResult = await this.build(buildTargets, false, false, undefined, isAutomatic);
+        const buildResult = await this.build(buildTargets, false, false, cancellationToken, isAutomatic);
         if (buildResult.exitCode !== 0) {
             throw new Error(localize('build.failed', 'Build failed.'));
         }
@@ -3370,8 +3370,8 @@ export class CMakeProject {
     }
 
     /**
-     * Canceled by `stop()` while `cpack()` runs, so that a cancel between two of its builds, or after the last one,
-     * doesn't start another build or CPack.
+     * Canceled by `stop()` while `cpack()` runs, so that a cancel while its builds or CPack are prepared, between two
+     * of its builds, or after the last one, doesn't start another build or CPack.
      */
     private cpackCancellation?: vscode.CancellationTokenSource;
 
@@ -3380,7 +3380,7 @@ export class CMakeProject {
         const cancellation = new vscode.CancellationTokenSource();
         this.cpackCancellation = cancellation;
         try {
-            const drv = await this.preTest(fromWorkflow);
+            const drv = await this.preTest(fromWorkflow, undefined, false, cancellation.token);
             // A workflow builds the configurations it packages in its own build steps.
             for (const configuration of fromWorkflow ? [] : this.packageConfigurationsToBuild(drv)) {
                 if (cancellation.token.isCancellationRequested) {
@@ -3396,7 +3396,7 @@ export class CMakeProject {
                 this.isBusy.set(false);
                 return -1;
             }
-            const retc = await this.cPackageController.runCPack(drv);
+            const retc = await this.cPackageController.runCPack(drv, undefined, undefined, cancellation.token);
             this.isBusy.set(false);
             return retc;
         } finally {

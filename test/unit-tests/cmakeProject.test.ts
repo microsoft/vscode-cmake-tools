@@ -1040,6 +1040,24 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         });
     }
 
+    for (const taskConsumer of [undefined, { output: () => {}, error: () => {} }]) {
+        test(`A build passes its cancellation token to the driver (${taskConsumer ? 'build task' : 'build command'})`, async () => {
+            const events: string[] = [];
+            const driver: any = runningDriver(events, true);
+            const tokens: (vscode.CancellationToken | undefined)[] = [];
+            driver.build = async (_targets?: string[], _consumer?: any, _isBuildCommand?: boolean, _configuration?: string, token?: vscode.CancellationToken) => {
+                tokens.push(token);
+                return 0;
+            };
+            const project = projectWithDriver(driver, 'never', events);
+            const cancellation = new vscode.CancellationTokenSource();
+
+            expect((await project.runBuild([], false, taskConsumer, false, cancellation.token)).exitCode).to.equal(0);
+            expect(tokens).to.have.lengthOf(1);
+            expect(tokens[0]).to.equal(cancellation.token);
+        });
+    }
+
     test('A switch that waited for the configure before a build comes before the build', async () => {
         const events: string[] = [];
         const driver = runningDriver(events, true);

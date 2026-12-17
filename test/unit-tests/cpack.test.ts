@@ -1,12 +1,19 @@
 import { expect } from 'chai';
 import * as os from 'os';
+import * as sinon from 'sinon';
+import * as vscode from 'vscode';
+import { CMakeBuildRunner } from '@cmt/cmakeBuildRunner';
 import { CMakeProject } from '@cmt/cmakeProject';
+import { CMakeTaskProvider } from '@cmt/cmakeTaskProvider';
 import { CPackDriver } from '@cmt/cpack';
+import { CMakeFileApiDriver } from '@cmt/drivers/drivers';
 
 suite('CMake: Run CPack with the configurations of a package preset', () => {
-    // A project with the members that cpack uses, which records the configuration of each build.
-    function packagingProject(driver: any, buildPresetConfiguration: string | undefined, builds: (string | undefined)[], runCPack = async () => 0,
-        afterBuild?: (project: CMakeProject, configuration?: string) => Promise<void>): CMakeProject {
+    teardown(() => sinon.restore());
+
+    // A project with the members that cpack uses, which records the configuration and cancellation token of each build.
+    function packagingProject(driver: any, buildPresetConfiguration: string | undefined, builds: (string | undefined)[], runCPack: (...args: any[]) => Promise<number> = async () => 0,
+        afterBuild?: (project: CMakeProject, configuration?: string) => Promise<void>, buildTokens: (vscode.CancellationToken | undefined)[] = []): CMakeProject {
         return Object.create(CMakeProject.prototype, {
             isBusy: { value: { set: () => {} } },
             buildPreset: { value: { name: 'build', configuration: buildPresetConfiguration } },
@@ -15,8 +22,9 @@ suite('CMake: Run CPack with the configurations of a package preset', () => {
             _cmakeDriver: { value: Promise.resolve(null) },
             driverOperations: { value: new Set() },
             build: {
-                value: async function (this: CMakeProject, _targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, _token?: any, _isAutomatic?: boolean, configuration?: string) {
+                value: async function (this: CMakeProject, _targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, token?: vscode.CancellationToken, _isAutomatic?: boolean, configuration?: string) {
                     builds.push(configuration);
+                    buildTokens.push(token);
                     await afterBuild?.(this, configuration);
                     return { exitCode: configuration === 'Fails' ? 1 : 0 };
                 }
@@ -93,6 +101,95 @@ suite('CMake: Run CPack with the configurations of a package preset', () => {
 
     test('A cancel after the last build stops CPack from starting', async () => {
         expect(await cancelAfterBuildOf('RelWithDebInfo')).to.deep.equal({ result: -1, builds: [undefined, 'Release', 'RelWithDebInfo'], packaged: false, stopFindsWork: true });
+    });
+
+    test('Passes one cancellation token to the build with the build preset, the other builds and CPack', async () => {
+        const builds: (string | undefined)[] = [];
+        const tokens: (vscode.CancellationToken | undefined)[] = [];
+        const project = packagingProject(multiConfigDriver(['Debug', 'Release']), 'Debug', builds, async (...args: any[]) => {
+            tokens.push(args[3]);
+            return 0;
+        }, undefined, tokens);
+
+        expect(await project.cpack()).to.equal(0);
+        expect(builds).to.deep.equal([undefined, 'Release']);
+        expect(tokens).to.have.lengthOf(3);
+        expect(tokens[0]).to.not.be.undefined;
+        expect(tokens.every(token => token === tokens[0])).to.be.true;
+    });
+
+    // A promise that the test resolves, to pause the preparation of a build or of CPack.
+    function pausedPreparation<T>() {
+        let resume!: (value: T) => void;
+        let started!: () => void;
+        const startedPromise = new Promise<void>(resolve => started = resolve);
+        const prepare = () => {
+            started();
+            return new Promise<T>(resolve => resume = resolve);
+        };
+        return { prepare, started: startedPromise, resume: (value: T) => resume(value) };
+    }
+
+    for (const buildTask of [false, true]) {
+        test(`A build canceled while its command is prepared does not start (${buildTask ? 'build task' : 'build process'})`, async () => {
+            const preparation = pausedPreparation<any>();
+            const started: string[] = [];
+            const buildRunner = new CMakeBuildRunner();
+            // Only the members that a build uses.
+            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype, {
+                isConfigInProgress: { value: false },
+                cmakeBuildRunner: { value: buildRunner },
+                m_stop_process: { value: false, writable: true },
+                useCMakePresets: { value: true },
+                sourceDir: { value: os.tmpdir() },
+                expansionOptions: { value: { vars: {} } },
+                config: { value: { outputLogEncoding: 'utf8', buildTask } },
+                getCMakeBuildCommand: { value: preparation.prepare },
+                executeCommand: {
+                    value: () => {
+                        started.push('process');
+                        return { child: undefined, result: Promise.resolve({ retc: 0, stdout: '', stderr: '' }) };
+                    }
+                },
+                doPostBuild: { value: async () => true },
+                _refreshExpansions: { value: async () => {} }
+            });
+            sinon.stub(CMakeTaskProvider, 'findBuildTask').resolves({} as any);
+            sinon.stub(CMakeTaskProvider, 'resolveInternalTask').resolves({ task: {} as any, exitCodePromise: Promise.resolve(0) });
+            sinon.stub(vscode.tasks, 'executeTask').callsFake(async () => {
+                started.push('task');
+                return {} as any;
+            });
+            const cancellation = new vscode.CancellationTokenSource();
+
+            // The build task only runs for the build command with the configuration of the build preset.
+            const building = buildTask ? driver.build(['all'], undefined, true, undefined, cancellation.token) : driver.build(['all'], undefined, false, 'Release', cancellation.token);
+            await preparation.started;
+            // Like `CMake: Cancel Build for All Projects` while the build command is prepared.
+            cancellation.cancel();
+            preparation.resume({ command: 'cmake', args: ['--build', os.tmpdir()], build_env: {} });
+
+            // Like a build that was stopped, and the next build can start.
+            expect(await building).to.equal(null);
+            expect(started).to.deep.equal([]);
+            expect(buildRunner.isBuildInProgress()).to.be.false;
+        });
+    }
+
+    test('CPack canceled while its command is prepared does not start', async () => {
+        const preparation = pausedPreparation<any>();
+        const commands: string[][] = [];
+        const driver = { ...cpackDriver({ name: 'package', configurations: ['Debug', 'Release'] }, commands), getCPackCommandEnvironment: preparation.prepare };
+        const cpack = new CPackDriver({ getCPackPath: async () => 'cpack', config: { cpackArgs: [] } } as any);
+        const cancellation = new vscode.CancellationTokenSource();
+
+        const packaging = cpack.runCPack(driver as any, undefined, undefined, cancellation.token);
+        await preparation.started;
+        cancellation.cancel();
+        preparation.resume({});
+
+        expect(await packaging).to.equal(-1);
+        expect(commands).to.deep.equal([]);
     });
 
     // A driver with the members that runCPack uses, which records the CPack arguments.
