@@ -72,6 +72,18 @@ suite('[resolveDefaultVariants]', () => {
         expect(result.buildType.choices).to.deep.equal({ debug: choice('Debug', 'Debug'), release: choice('Release', 'Release') });
     });
 
+    test('A later default-only edit keeps the choice an earlier default kept', () => {
+        const globalValue = { buildType: { default: 'debug', choices: { debug: choice('Debug', 'Debug') } } };
+        const result = resolveDefaultVariants({
+            defaultValue: builtInVariants(),
+            globalValue,
+            workspaceValue: { buildType: { default: 'release' } },
+            workspaceFolderValue: { buildType: { default: 'debug' } }
+        }) as any;
+        expect(result.buildType.default).to.equal('debug');
+        expect(result.buildType.choices).to.deep.equal({ debug: choice('Debug', 'Debug'), release: choice('Release', 'Release') });
+    });
+
     test('Variant settings that are not listed keep their built-in choices', () => {
         const linkage = { default: 'static', choices: { static: { short: 'Static', linkage: 'static' }, shared: { short: 'Shared', linkage: 'shared' } } };
         const result = resolveDefaultVariants({ defaultValue: builtInVariants(), workspaceFolderValue: { linkage } }) as any;

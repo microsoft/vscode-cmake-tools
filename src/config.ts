@@ -289,8 +289,8 @@ function mergeSettingsObjects(base: { [key: string]: any }, overlay: { [key: str
  * object settings with their default value, which would always add the built-in choices to the ones a user lists.
  * Here the values merge the same way, but a variant setting that lists `choices` with a `default` naming one of them
  * offers only those choices; the ones named like built-in choices keep the fields they don't set. Anything else, such
- * as a setting that only changes `default`, keeps the choices of the lower scopes, and a `default` from a higher scope
- * keeps the choice it names.
+ * as a setting that only changes `default`, keeps the choices offered by the lower scopes, and the known choice that
+ * a scope's `default` names stays offered for the scopes above it too.
  */
 export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown }): unknown {
     let merged: unknown;
@@ -309,13 +309,22 @@ export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalV
             continue;
         }
         for (const [name, setting] of Object.entries(scopeValue)) {
-            if (!isSettingsObject(setting) || !isSettingsObject(setting.choices)) {
+            if (!isSettingsObject(setting)) {
                 continue;
             }
-            const listed = Object.keys(setting.choices);
-            const replaces = typeof setting.default === 'string' && listed.includes(setting.default);
-            const previous = replaces ? [] : offered.get(name) ?? [];
-            offered.set(name, [...previous, ...listed.filter(choice => !previous.includes(choice))]);
+            let names = offered.get(name);
+            if (isSettingsObject(setting.choices)) {
+                const listed = Object.keys(setting.choices);
+                const replaces = typeof setting.default === 'string' && listed.includes(setting.default);
+                const previous = replaces ? [] : names ?? [];
+                names = [...previous, ...listed.filter(choice => !previous.includes(choice))];
+                offered.set(name, names);
+            }
+            const known = isSettingsObject(merged) && isSettingsObject(merged[name]) ? merged[name].choices : undefined;
+            if (names && typeof setting.default === 'string' && !names.includes(setting.default)
+                && isSettingsObject(known) && Object.prototype.hasOwnProperty.call(known, setting.default)) {
+                names.push(setting.default);
+            }
         }
     }
     if (!isSettingsObject(merged)) {
@@ -328,8 +337,7 @@ export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalV
             continue;
         }
         const choices: { [key: string]: any } = {};
-        const defaultChoice = typeof setting.default === 'string' && !names.includes(setting.default) ? [setting.default] : [];
-        for (const choice of [...names, ...defaultChoice]) {
+        for (const choice of names) {
             if (Object.prototype.hasOwnProperty.call(setting.choices, choice)) {
                 choices[choice] = setting.choices[choice];
             }
