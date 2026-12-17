@@ -2380,25 +2380,37 @@ export class CTestDriver implements vscode.Disposable {
         }
 
         const testsToRun: vscode.TestItem[] = [];
-        const failedByFolder = new Map<string, boolean>();
+        const errorByFolder = new Map<string, string | undefined>();
         for (const test of tests) {
             const folder = this.getTestRootFolder(test);
-            let failed = failedByFolder.get(folder);
-            if (failed === undefined) {
-                const project = await this.projectController?.getProjectForFolder(folder);
-                failed = (await project?.getCMakeDriverInstance())?.lastConfigureFailed ?? false;
-                failedByFolder.set(folder, failed);
-                if (failed) {
-                    log.error(localize('test.skip.run.configure.failure', 'Not running the tests of {0} because its last configure failed.', project?.sourceDir ?? folder));
-                }
+            if (!errorByFolder.has(folder)) {
+                errorByFolder.set(folder, await this.lastConfigureFailure(folder));
             }
-            if (failed) {
-                this.ctestErrored(test, run, { message: localize('test.configure.failed', 'The last configure failed. Fix the configure errors and configure the project again to run its tests.') });
+            const error = errorByFolder.get(folder);
+            if (error) {
+                this.ctestErrored(test, run, { message: error });
             } else {
                 testsToRun.push(test);
             }
         }
         return testsToRun;
+    }
+
+    /**
+     * The error for the tests of a folder that must not run without a build: its last configure failed, or looking
+     * up its project or driver failed. Returns undefined when the tests can run.
+     */
+    private async lastConfigureFailure(folder: string): Promise<string | undefined> {
+        try {
+            const project = await this.projectController?.getProjectForFolder(folder);
+            if (!project || !(await project.getCMakeDriverInstance())?.lastConfigureFailed) {
+                return undefined;
+            }
+            log.error(localize('test.skip.run.configure.failure', 'Not running the tests of {0} because its last configure failed.', project.sourceDir));
+            return localize('test.configure.failed', 'The last configure failed. Fix the configure errors and configure the project again to run its tests.');
+        } catch (e) {
+            return (e as Error)?.message ?? String(e);
+        }
     }
 
     /**

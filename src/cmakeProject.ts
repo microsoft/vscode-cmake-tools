@@ -253,6 +253,11 @@ export class CMakeProject {
     // because a configure/build is already in progress (see #4794).
     private static readonly automaticReconfigureDebounceMs = 500;
     private automaticReconfigureTimer?: NodeJS.Timeout;
+
+    // Build directories whose last configure failed. Every driver this project starts shares it, so the record
+    // survives a driver restart, for example after a generator change (#5204).
+    private readonly failedConfigureBinaryDirs = new Set<string>();
+
     get useCMakePresets(): boolean {
         return this._useCMakePresets;
     }
@@ -1290,7 +1295,8 @@ export class CMakeProject {
                         this.workflowPreset,
                         workspace,
                         preConditionHandler,
-                        preferredGenerators);
+                        preferredGenerators,
+                        this.failedConfigureBinaryDirs);
                     break;
                 case serverApi:
                     drv = await CMakeServerDriver.create(cmake,
@@ -1306,7 +1312,8 @@ export class CMakeProject {
                         this.workflowPreset,
                         workspace,
                         preConditionHandler,
-                        preferredGenerators);
+                        preferredGenerators,
+                        this.failedConfigureBinaryDirs);
                     break;
                 default:
                     drv = await CMakeLegacyDriver.create(cmake,
@@ -1322,7 +1329,8 @@ export class CMakeProject {
                         this.workflowPreset,
                         workspace,
                         preConditionHandler,
-                        preferredGenerators);
+                        preferredGenerators,
+                        this.failedConfigureBinaryDirs);
             }
         } finally {
             this.statusMessage.set(localize('ready.status', 'Ready'));

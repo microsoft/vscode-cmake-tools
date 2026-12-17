@@ -460,7 +460,8 @@ export class CMakeServerDriver extends CMakeDriver {
         workflowPreset: WorkflowPreset | null,
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
-        preferredGenerators: CMakeGenerator[]): Promise<CMakeServerDriver> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Set<string>): Promise<CMakeServerDriver> {
         return this.createDerived(new CMakeServerDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,
             kit,
@@ -469,7 +470,8 @@ export class CMakeServerDriver extends CMakeDriver {
             testPreset,
             packagePreset,
             workflowPreset,
-            preferredGenerators);
+            preferredGenerators,
+            failedConfigureBinaryDirs);
     }
 
 }

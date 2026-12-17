@@ -295,8 +295,8 @@ suite('CTest test', () => {
         const ids = (tests: readonly TestItem[]) => tests.map(t => t.id);
 
         // Two projects share the Test Explorer: the last configure of '/failed' failed and '/healthy' is fine.
-        const setupTestExplorer = (buildBeforeRun: boolean) => {
-            const projects = new Map([['/failed', makeProject('/failed', true)], ['/healthy', makeProject('/healthy', false)]]);
+        const setupTestExplorer = (buildBeforeRun: boolean, failedProject: object = makeProject('/failed', true)) => {
+            const projects = new Map<string, object>([['/failed', failedProject], ['/healthy', makeProject('/healthy', false)]]);
             const projectController = { getProjectForFolder: async (folder: string) => projects.get(folder), getAllCMakeProjects: () => [] };
             ctestDriver = new CTestDriver({ config: { buildBeforeRun } } as any, projectController as any);
             const controller: TestController = (ctestDriver as any).ensureTestExplorerInitialized();
@@ -334,6 +334,24 @@ suite('CTest test', () => {
                 expect(errored.getCalls().map(call => (call.args[0] as TestItem).id)).to.deep.equal(['failed_test']);
             });
         }
+
+        test('A project whose driver lookup fails gets that error and the other project\'s tests still run', async () => {
+            const lookupFails = {
+                sourceDir: '/failed',
+                getCMakeDriverInstance: async () => {
+                    throw new Error('driver lookup failed');
+                }
+            };
+            setupTestExplorer(false, lookupFails);
+            const runTests = sandbox.stub(ctestDriver as any, 'runCTestHelper').resolves(0);
+            const errored = sandbox.spy(ctestDriver as any, 'ctestErrored');
+
+            await (ctestDriver as any).runTestHandler(new TestRunRequest([failedTest, healthyTest]), new CancellationTokenSource().token);
+
+            expect(runTests.callCount).to.equal(1);
+            expect(ids(runTests.firstCall.args[0] as TestItem[])).to.deep.equal(['healthy_test']);
+            expect(errored.getCalls().map(call => [(call.args[0] as TestItem).id, (call.args[2] as TestMessage).message])).to.deep.equal([['failed_test', 'driver lookup failed']]);
+        });
 
         test('With cmake.buildBeforeRun on, the build decides and no test is skipped', async () => {
             setupTestExplorer(true);

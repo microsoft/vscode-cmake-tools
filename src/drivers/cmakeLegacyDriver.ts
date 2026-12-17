@@ -119,14 +119,16 @@ export class CMakeLegacyDriver extends CMakeDriver {
             return 0;
         } else {
             log.debug(localize('invoking.cmake.with.arguments', 'Invoking CMake {0} with arguments {1}', cmake, JSON.stringify(args)));
+            // Without -B, CMake configures the build tree in its working directory.
+            const buildTree = options?.cwd ?? binaryDir;
             const child = this.executeCommand(cmake, args, outputConsumer, {
                 environment: await this.getConfigureEnvironment(configurePreset, options?.environment),
-                cwd: options?.cwd ?? binaryDir
+                cwd: buildTree
             });
             this.configureProcess = child;
             const result = await child.result;
             this.configureProcess = null;
-            this.recordConfigureResult(binaryDir, result.retc === 0);
+            this.recordConfigureResult(buildTree, result.retc === 0);
             if (result.retc === 0 && (!configurePreset || (configurePreset && defaultConfigurePresetName && configurePreset.name === defaultConfigurePresetName))) {
                 this._needsReconfigure = false;
             }
@@ -169,7 +171,8 @@ export class CMakeLegacyDriver extends CMakeDriver {
         workflowPreset: WorkflowPreset | null,
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
-        preferredGenerators: CMakeGenerator[]): Promise<CMakeLegacyDriver> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Set<string>): Promise<CMakeLegacyDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "LegacyCMakeDriver"));
         return this.createDerived(new CMakeLegacyDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,
@@ -179,7 +182,8 @@ export class CMakeLegacyDriver extends CMakeDriver {
             testPreset,
             packagePreset,
             workflowPreset,
-            preferredGenerators);
+            preferredGenerators,
+            failedConfigureBinaryDirs);
     }
 
     get targets() {

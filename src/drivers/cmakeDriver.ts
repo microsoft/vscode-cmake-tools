@@ -186,7 +186,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return this._needsReconfigure;
     }
 
-    private readonly failedConfigureBinaryDirs = new Set<string>();
+    /**
+     * Build directories whose last configure failed. The CMake project gives every driver it starts the same set,
+     * so a driver started later, for example after a generator change, still knows about earlier failures.
+     */
+    private failedConfigureBinaryDirs = new Set<string>();
+
     /**
      * Remember whether the last configure of a build directory failed. A failed configure leaves the files of the
      * last successful one in the build directory, such as its CTest test list.
@@ -2145,7 +2150,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
         testPreset: preset.TestPreset | null,
         packagePreset: preset.PackagePreset | null,
         workflowPreset: preset.WorkflowPreset | null,
-        preferredGenerators: CMakeGenerator[]): Promise<T> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Set<string>): Promise<T> {
+        if (failedConfigureBinaryDirs) {
+            // Before initialization, which can already configure.
+            inst.failedConfigureBinaryDirs = failedConfigureBinaryDirs;
+        }
         await inst._baseInit(useCMakePresets, kit, configurePreset, buildPreset, testPreset, packagePreset, workflowPreset, preferredGenerators);
         return inst;
     }

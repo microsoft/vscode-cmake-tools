@@ -69,7 +69,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
         workflowPreset: WorkflowPreset | null,
         workspaceRootPath: string,
         preconditionHandler: CMakePreconditionProblemSolver,
-        preferredGenerators: CMakeGenerator[]): Promise<CMakeFileApiDriver> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Set<string>): Promise<CMakeFileApiDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "CMakeFileApiDriver"));
         return this.createDerived(new CMakeFileApiDriver(cmake, config, sourceDir, isMultiProject, workspaceRootPath, preconditionHandler),
             useCMakePresets,
@@ -79,7 +80,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
             testPreset,
             packagePreset,
             workflowPreset,
-            preferredGenerators);
+            preferredGenerators,
+            failedConfigureBinaryDirs);
     }
 
     /**
