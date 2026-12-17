@@ -3020,6 +3020,10 @@ export class CMakeProject {
         return 0;
     }
 
+    get activeCacheEditor(): ConfigurationWebview | undefined {
+        return this.cacheEditorWebview?.panel.active ? this.cacheEditorWebview : undefined;
+    }
+
     async buildWithTarget(specified_target?: string): Promise<number> {
         const target_selector = async (spec_target: string | undefined) => {
             if (!spec_target) {

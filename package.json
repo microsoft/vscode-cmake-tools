@@ -679,6 +679,11 @@
         "category": "CMake"
       },
       {
+        "command": "cmake.saveCacheUI",
+        "title": "%cmake-tools.command.cmake.saveCacheUI.title%",
+        "category": "CMake"
+      },
+      {
         "command": "cmake.outline.editCacheUI",
         "when": "cmake:enableFullFeatureSet",
         "title": "%cmake-tools.command.cmake.editCacheUI.title%"
@@ -1470,6 +1475,10 @@
         {
           "command": "cmake.editCacheUI",
           "when": "cmake:enableFullFeatureSet"
+        },
+        {
+          "command": "cmake.saveCacheUI",
+          "when": "never"
         },
         {
           "command": "cmake.ctest",
@@ -4391,6 +4400,12 @@
       }
     },
     "keybindings": [
+      {
+        "key": "ctrl+s",
+        "mac": "cmd+s",
+        "command": "cmake.saveCacheUI",
+        "when": "activeWebviewPanelId == 'cmakeConfiguration'"
+      },
       {
         "key": "f7",
         "when": "!cmake:hideBuildCommand && cmake:enableFullFeatureSet",
