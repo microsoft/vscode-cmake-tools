@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix the `toolset` and `architecture` of a configure preset without a `generator` being ignored when the folder was opened with an existing CMake cache, even after `CMake: Delete Cache and Reconfigure`, or after switching from a preset with a `generator`. CMake Tools passed the generator, toolset and platform read from the cache, or kept from the previous preset, instead. Like `cmake --preset`, configuring with a preset now only passes `-G`, `-T` and `-A` for the fields the preset sets. [#4156](https://github.com/microsoft/vscode-cmake-tools/issues/4156) [@krishmittal1301](https://github.com/krishmittal1301)
 
 ## 1.25.10
 
