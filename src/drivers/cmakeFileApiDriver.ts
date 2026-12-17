@@ -347,29 +347,33 @@ export class CMakeFileApiDriver extends CMakeDriver {
     }
 
     private toolchainWarningProvided: boolean = false;
+    // Reads of the File API reply can overlap, for example the read after a configure and the one that a change of
+    // CMakeCache.txt starts. A read that started before the newest published one is dropped, so that an older reply
+    // doesn't replace a newer one.
+    private codeModelReads: number = 0;
+    private publishedCodeModelRead: number = 0;
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
+        const read = ++this.codeModelReads;
         // The active build directory can change while the reply is read, so take it now and publish it with the code model.
         const replyBinaryDir = binaryDir ?? this.binaryDir;
         const initialReplyPath = this.getCMakeReplyPath(replyBinaryDir);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
         const indexFile = await loadIndexFile(reply_path);
         if (indexFile) {
-            this._generatorInformation = indexFile.cmake.generator;
-
             // load cache
             const cache_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'cache');
             if (!cache_obj) {
                 throw Error('No cache object found');
             }
 
-            this._cache = await loadCacheContent(path.join(reply_path, cache_obj.jsonFile));
+            const cache = await loadCacheContent(path.join(reply_path, cache_obj.jsonFile));
 
             // load targets
             const codemodel_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'codemodel');
             if (!codemodel_obj) {
                 throw Error('No code model object found');
             }
-            this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
+            const targetMap = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
             const codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
 
             // load toolchains
@@ -392,12 +396,16 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
             // load cmake files if available
             const cmakefiles_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'cmakeFiles');
-            if (cmakefiles_obj) {
-                this._cmakeFiles = await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile));
-            } else {
-                this._cmakeFiles = [];
-            }
+            const cmakeFiles = cmakefiles_obj ? await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile)) : [];
 
+            if (read < this.publishedCodeModelRead) {
+                return true;
+            }
+            this.publishedCodeModelRead = read;
+            this._generatorInformation = indexFile.cmake.generator;
+            this._cache = cache;
+            this._target_map = targetMap;
+            this._cmakeFiles = cmakeFiles;
             this._codeModelContent = codeModelContent;
             this._codeModelBinaryDir = replyBinaryDir;
             this._codeModelChanged.fire(codeModelContent);
