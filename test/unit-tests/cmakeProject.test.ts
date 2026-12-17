@@ -641,3 +641,58 @@ suite('PresetsController add the first configure preset in a folder that uses ki
         expect(exception.calledOnceWith(sinon.match.string, sinon.match.has('message', 'switch failed'))).to.be.true;
     });
 });
+
+suite('Building before a launch', () => {
+    const targetsInPreset = '[Targets In Preset]';
+
+    // A presets mode project with the real build() and runBuild(); only the driver is fake and records the targets
+    // of each build, so a plain build picks its targets the same way CMake: Build does.
+    function presetsProject(buildPreset: { name: string; targets?: string | string[] }, defaultBuildTarget: string | null, launchTarget: { name: string }, builds: (string[] | undefined)[]): CMakeProject {
+        const driver = {
+            config: { parseBuildDiagnostics: false, logBuildOutputBySeverity: false, testExplorerIntegrationEnabled: false },
+            expansionOptions: {},
+            build: async (targets?: string[]) => {
+                builds.push(targets && [...targets]);
+                return 0;
+            }
+        };
+        return Object.create(CMakeProject.prototype, {
+            workspaceContext: { value: { config: { buildBeforeRun: true } } },
+            useCMakePresets: { value: true },
+            buildPreset: { value: buildPreset },
+            defaultBuildTarget: { value: defaultBuildTarget },
+            targetsInPresetName: { value: targetsInPreset },
+            allTargetName: { get: async () => 'all' },
+            binaryDir: { get: async () => 'build' },
+            maybeAutoSaveAll: { value: async () => true },
+            needsReconfigure: { value: async () => false },
+            ensureConfigured: { value: async () => ({ exitCode: 0 }) },
+            getCMakeDriverInstance: { value: async () => driver },
+            getOrSelectLaunchTarget: { value: async () => ({ name: launchTarget.name, path: launchTarget.name }) },
+            refreshCompileDatabase: { value: async () => {} },
+            statusMessage: { value: { set: () => {} } },
+            isBusy: { value: { set: () => {} } }
+        });
+    }
+
+    for (const defaultBuildTarget of [null, targetsInPreset]) {
+        for (const presetTargets of [['libA'], []]) {
+            test(`A launch builds its target without adding it to later builds (build target ${defaultBuildTarget ?? 'not set'}, preset targets ${JSON.stringify(presetTargets)})`, async () => {
+                const buildPreset = { name: 'preset', targets: [...presetTargets] };
+                const launchTarget = { name: 'app1' };
+                const builds: (string[] | undefined)[] = [];
+                const project = presetsProject(buildPreset, defaultBuildTarget, launchTarget, builds);
+
+                expect(await project.prepareLaunchTargetExecutable()).to.include({ name: 'app1' });
+                await project.build();
+                launchTarget.name = 'app2';
+                expect(await project.prepareLaunchTargetExecutable()).to.include({ name: 'app2' });
+                await project.build();
+
+                // With "targets": [] the plain build gets the empty list, which the build command still turns into a bare --target (#5196).
+                expect(builds).to.deep.equal([[...presetTargets, 'app1'], presetTargets, [...presetTargets, 'app2'], presetTargets]);
+                expect(buildPreset.targets).to.deep.equal(presetTargets);
+            });
+        }
+    }
+});
