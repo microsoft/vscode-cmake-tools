@@ -140,6 +140,8 @@ The task uses the project's active presets or kit and variant. Omit `preset` fro
 
 The task exits with `0` when discovery succeeds, including when there are no tests or no `CTestTestfile.cmake`. Discovery still runs when Test Explorer integration is disabled. A discovery failure returns CTest's positive exit code. A CMake Tools failure, such as a failed or canceled build, unavailable or terminated CTest, or a task `preset`, returns `-1`.
 
+Terminating the task stops waiting for the refresh, but a build it already started keeps running.
+
 # Install/Clean/Clean-rebuild with CMake Tools tasks
 Similarly, you can create a Install/Clean/Clean-rebuild task from the VS Code command pallette by running the **Tasks: Configure task** command.
 
