@@ -5,14 +5,19 @@ import { CPackDriver } from '@cmt/cpack';
 
 suite('CMake: Run CPack with the configurations of a package preset', () => {
     // A project with the members that cpack uses, which records the configuration of each build.
-    function packagingProject(driver: any, buildPresetConfiguration: string | undefined, builds: (string | undefined)[], runCPack = async () => 0): CMakeProject {
+    function packagingProject(driver: any, buildPresetConfiguration: string | undefined, builds: (string | undefined)[], runCPack = async () => 0,
+        afterBuild?: (project: CMakeProject, configuration?: string) => Promise<void>): CMakeProject {
         return Object.create(CMakeProject.prototype, {
             isBusy: { value: { set: () => {} } },
             buildPreset: { value: { name: 'build', configuration: buildPresetConfiguration } },
             getCMakeDriverInstance: { value: async () => driver },
+            // No driver process to stop or wait for.
+            _cmakeDriver: { value: Promise.resolve(null) },
+            driverOperations: { value: new Set() },
             build: {
-                value: async (_targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, _token?: any, _isAutomatic?: boolean, configuration?: string) => {
+                value: async function (this: CMakeProject, _targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, _token?: any, _isAutomatic?: boolean, configuration?: string) {
                     builds.push(configuration);
+                    await afterBuild?.(this, configuration);
                     return { exitCode: configuration === 'Fails' ? 1 : 0 };
                 }
             },
@@ -62,6 +67,32 @@ suite('CMake: Run CPack with the configurations of a package preset', () => {
         expect(error?.message).to.equal('Build failed.');
         expect(builds).to.deep.equal([undefined, 'Fails']);
         expect(packaged).to.be.false;
+    });
+
+    // Cancels like `CMake: Cancel Build` once the build of the given configuration ended (undefined: the build preset's).
+    async function cancelAfterBuildOf(canceledConfiguration: string | undefined) {
+        const builds: (string | undefined)[] = [];
+        let packaged = false;
+        let stopFindsWork: boolean | undefined;
+        const project = packagingProject(multiConfigDriver(['Debug', 'Release', 'RelWithDebInfo']), 'Debug', builds, async () => {
+            packaged = true;
+            return 0;
+        }, async (p, configuration) => {
+            if (configuration === canceledConfiguration) {
+                // `CMake: Cancel Build for All Projects` only stops the projects that have something to stop.
+                stopFindsWork = await p.isConfigureOrBuildRunning();
+                await p.stop();
+            }
+        });
+        return { result: await project.cpack(), builds, packaged, stopFindsWork };
+    }
+
+    test('A cancel after a build stops the next build from starting', async () => {
+        expect(await cancelAfterBuildOf(undefined)).to.deep.equal({ result: -1, builds: [undefined], packaged: false, stopFindsWork: true });
+    });
+
+    test('A cancel after the last build stops CPack from starting', async () => {
+        expect(await cancelAfterBuildOf('RelWithDebInfo')).to.deep.equal({ result: -1, builds: [undefined, 'Release', 'RelWithDebInfo'], packaged: false, stopFindsWork: true });
     });
 
     // A driver with the members that runCPack uses, which records the CPack arguments.
