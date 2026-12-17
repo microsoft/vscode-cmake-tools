@@ -6,6 +6,7 @@ import { CMakeBuildRunner } from '@cmt/cmakeBuildRunner';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { CMakeTaskProvider } from '@cmt/cmakeTaskProvider';
 import { CPackDriver } from '@cmt/cpack';
+import { CMakePreconditionProblems } from '@cmt/drivers/cmakeDriver';
 import { CMakeFileApiDriver } from '@cmt/drivers/drivers';
 
 suite('CMake: Run CPack with the configurations of a package preset', () => {
@@ -101,6 +102,69 @@ suite('CMake: Run CPack with the configurations of a package preset', () => {
 
     test('A cancel after the last build stops CPack from starting', async () => {
         expect(await cancelAfterBuildOf('RelWithDebInfo')).to.deep.equal({ result: -1, builds: [undefined, 'Release', 'RelWithDebInfo'], packaged: false, stopFindsWork: true });
+    });
+
+    test('A second Run CPack while the first one prepares its build is rejected, and a cancel still stops the first one', async () => {
+        const events: string[] = [];
+        const problems: CMakePreconditionProblems[] = [];
+        let building = false;
+        let resumeFirstBuild: (() => void) | undefined;
+        let firstBuildPaused!: () => void;
+        const firstBuildStarted = new Promise<void>(resolve => firstBuildPaused = resolve);
+        const project: CMakeProject = Object.create(CMakeProject.prototype, {
+            isBusy: { value: { set: () => {} } },
+            buildPreset: { value: { name: 'build', configuration: 'Debug' } },
+            getCMakeDriverInstance: { value: async () => multiConfigDriver(['Debug', 'Release']) },
+            _cmakeDriver: { value: Promise.resolve(null) },
+            driverOperations: { value: new Set() },
+            cmakePreConditionProblemHandler: {
+                value: async (problem: CMakePreconditionProblems) => {
+                    problems.push(problem);
+                    return false;
+                }
+            },
+            build: {
+                value: async (_targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, _token?: vscode.CancellationToken, _isAutomatic?: boolean, configuration?: string) => {
+                    const name = configuration ?? 'Debug';
+                    if (building) {
+                        // Like the driver when another build runs.
+                        events.push(`${name} rejected`);
+                        return { exitCode: -1 };
+                    }
+                    building = true;
+                    events.push(name);
+                    if (!resumeFirstBuild) {
+                        // The first invocation waits here, after it took its cancellation and before its build ends.
+                        await new Promise<void>(resolve => {
+                            resumeFirstBuild = resolve;
+                            firstBuildPaused();
+                        });
+                    }
+                    building = false;
+                    return { exitCode: 0 };
+                }
+            },
+            cPackageController: {
+                value: {
+                    runCPack: async () => {
+                        events.push('cpack');
+                        return 0;
+                    }
+                }
+            }
+        });
+
+        const first = project.cpack();
+        await firstBuildStarted;
+        const second = await project.cpack().catch((e: Error) => e.message);
+        // `CMake: Cancel Build for All Projects` only stops the projects that have something to stop.
+        const stopFindsWork = await project.isConfigureOrBuildRunning();
+        await project.stop();
+        resumeFirstBuild!();
+
+        expect({ second, problems, stopFindsWork, first: await first, events }).to.deep.equal({
+            second: -1, problems: [CMakePreconditionProblems.BuildIsAlreadyRunning], stopFindsWork: true, first: -1, events: ['Debug']
+        });
     });
 
     test('Passes one cancellation token to the build with the build preset, the other builds and CPack', async () => {

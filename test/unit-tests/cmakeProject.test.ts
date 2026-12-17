@@ -1058,6 +1058,29 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         });
     }
 
+    test('One cancel during Run CPack stops the running build once', async () => {
+        const events: string[] = [];
+        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
+            cPackageController: {
+                value: {
+                    runCPack: async () => {
+                        events.push('cpack');
+                        return 0;
+                    }
+                }
+            }
+        });
+
+        const packaging = project.cpack();
+        await nextTasks();
+        expect(events).to.deep.equal(['build started']);
+        // The cancel reaches the running build, which stops the project as for the build progress Cancel.
+        expect(await project.stop()).to.be.true;
+
+        expect(await packaging).to.equal(-1);
+        expect(events).to.deep.equal(['build started', 'stopped', 'build finished']);
+    });
+
     test('A switch that waited for the configure before a build comes before the build', async () => {
         const events: string[] = [];
         const driver = runningDriver(events, true);

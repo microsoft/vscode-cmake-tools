@@ -3370,12 +3370,18 @@ export class CMakeProject {
     }
 
     /**
-     * Canceled by `stop()` while `cpack()` runs, so that a cancel while its builds or CPack are prepared, between two
-     * of its builds, or after the last one, doesn't start another build or CPack.
+     * Set while `cpack()` runs, which rejects another `cpack()` meanwhile. Canceled by `stop()`, so that a cancel while
+     * its builds or CPack are prepared, between two of its builds, or after the last one, doesn't start another build
+     * or CPack.
      */
     private cpackCancellation?: vscode.CancellationTokenSource;
 
     async cpack(fromWorkflow: boolean = false): Promise<number> {
+        if (this.cpackCancellation) {
+            // Like a build while another one runs. The running CPack keeps its cancellation.
+            await this.cmakePreConditionProblemHandler(CMakePreconditionProblems.BuildIsAlreadyRunning, false);
+            return -1;
+        }
         this.isBusy.set(true);
         const cancellation = new vscode.CancellationTokenSource();
         this.cpackCancellation = cancellation;
@@ -3400,9 +3406,7 @@ export class CMakeProject {
             this.isBusy.set(false);
             return retc;
         } finally {
-            if (this.cpackCancellation === cancellation) {
-                this.cpackCancellation = undefined;
-            }
+            this.cpackCancellation = undefined;
             cancellation.dispose();
         }
     }
@@ -3567,11 +3571,23 @@ export class CMakeProject {
         return this.build(['install'], false, false, cancellationToken);
     }
 
+    private stopping?: Promise<boolean>;
+
     /**
-     * Implementation of `cmake.stop`
+     * Implementation of `cmake.stop`. A stop while another one runs gets the result of that one instead of stopping
+     * again, like the stop that the running build starts when the cancellation of `cpack()` reaches it.
      */
     async stop(): Promise<boolean> {
-        this.cpackCancellation?.cancel();
+        if (!this.stopping) {
+            this.stopping = this.stopDriverAndBuild().finally(() => {
+                this.stopping = undefined;
+            });
+            this.cpackCancellation?.cancel();
+        }
+        return this.stopping;
+    }
+
+    private async stopDriverAndBuild(): Promise<boolean> {
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;
