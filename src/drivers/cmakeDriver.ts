@@ -241,6 +241,9 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * last successful one in the build directory, such as its CTest test list.
      */
     protected async recordConfigureResult(binaryDir: string, succeeded: boolean): Promise<void> {
+        if (!binaryDir) {
+            return;
+        }
         const key = util.platformNormalizePath(binaryDir);
         if (succeeded) {
             this.failedConfigureBinaryDirs.delete(key);
@@ -255,19 +258,21 @@ export abstract class CMakeDriver implements vscode.Disposable {
     /**
      * True when the last generation of the current build directory failed: its last configure failed and CMake has not
      * generated it successfully since, or its current File API reply index is an error index. A build can generate the
-     * directory again, for example when Ninja reruns CMake after a CMakeLists.txt edit.
+     * directory again, for example when Ninja reruns CMake after a CMakeLists.txt edit. Throws an error that asks to try
+     * again when the build directory or its record keeps changing while it is checked.
      */
     public async checkLastConfigureFailed(): Promise<boolean> {
-        const key = util.platformNormalizePath(this.binaryDir);
-        for (let attempt = 1; ; attempt++) {
+        for (let attempt = 1; attempt <= 5; attempt++) {
+            const binaryDir = this.binaryDir;
+            if (!binaryDir) {
+                return false;
+            }
+            const key = util.platformNormalizePath(binaryDir);
             const failure = this.failedConfigureBinaryDirs.get(key);
-            const current = await currentReplyIndex(this.binaryDir);
-            if (this.failedConfigureBinaryDirs.get(key) !== failure) {
-                // A configure or another check changed the record while the reply directory was read, so read both again.
-                if (attempt < 5) {
-                    continue;
-                }
-                return this.failedConfigureBinaryDirs.has(key) || current?.succeeded === false;
+            const current = await currentReplyIndex(binaryDir);
+            if (this.binaryDir !== binaryDir || this.failedConfigureBinaryDirs.get(key) !== failure) {
+                // The build directory or its record changed while the reply directory was read, so read them again.
+                continue;
             }
             if (current && !current.succeeded) {
                 if (!failure) {
@@ -285,6 +290,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
             }
             return true;
         }
+        throw new Error(localize('configure.check.changing', 'Could not check the last configure of {0} because it kept changing while the tests started. Run the tests again.', this.binaryDir));
     }
 
     protected async doPreCleanConfigure(): Promise<void> {

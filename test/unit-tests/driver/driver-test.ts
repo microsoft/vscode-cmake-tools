@@ -504,6 +504,106 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             expect(await driver.checkLastConfigureFailed()).to.be.true;
         }).timeout(300000);
 
+        test('A check held while the driver switches to another build directory keeps the failure of the first one', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            const buildDirectoryA = config.buildDirectory(false);
+            const binaryDirB = path.join(defaultWorkspaceFolder, 'build-b');
+            cleanupBuildDir(binaryDirB);
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            const switchTo = async (buildDirectory: string) => {
+                config.updatePartial({ buildDirectory }, false);
+                await driver!.refreshSettings();
+            };
+            try {
+                expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+                const binaryDirA = driver.binaryDir;
+                // B is generated after A, so its reply index is newer than those of A.
+                await switchTo(binaryDirB);
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+                await switchTo(buildDirectoryA);
+                const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+                expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+                // A check of A is held while A fails again and the driver switches to B.
+                let release = () => {};
+                const held = new Promise<void>(resolve => release = resolve);
+                let readings = 0;
+                const holdA = stubReplyDirectoryListing(binaryDirA, async () => {
+                    const listing = fs.readdirSync(replyDirectory(binaryDirA));
+                    if (++readings === 1) {
+                        await held;
+                    }
+                    return listing;
+                });
+                try {
+                    const check = driver.checkLastConfigureFailed();
+                    expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+                    await switchTo(binaryDirB);
+                    release();
+                    expect(await check).to.be.false;
+                } finally {
+                    release();
+                    holdA.restore();
+                }
+
+                await switchTo(buildDirectoryA);
+                expect(await driver.checkLastConfigureFailed()).to.be.true;
+            } finally {
+                cleanupBuildDir(binaryDirB);
+            }
+        }).timeout(300000);
+
+        test('A check that keeps seeing its build directory change asks to run the tests again', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            const buildDirectoryA = config.buildDirectory(false);
+            const binaryDirB = path.join(defaultWorkspaceFolder, 'build-b');
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+
+            // Every reading of a reply folder switches the driver to the other build directory.
+            const replyDirs = [driver.binaryDir, binaryDirB].map(dir => util.platformNormalizePath(replyDirectory(dir)));
+            const readdir = pr.fs.readdir as (dir: fs.PathLike, ...args: any[]) => Promise<any>;
+            let switching = false;
+            let toB = true;
+            const switchingListing = sinon.stub(pr.fs as any, 'readdir').callsFake(async (dir: fs.PathLike, ...args: any[]) => {
+                if (switching || !replyDirs.includes(util.platformNormalizePath(String(dir)))) {
+                    return readdir(dir, ...args);
+                }
+                switching = true;
+                try {
+                    config.updatePartial({ buildDirectory: toB ? binaryDirB : buildDirectoryA }, false);
+                    toB = !toB;
+                    await driver!.refreshSettings();
+                } finally {
+                    switching = false;
+                }
+                return [];
+            });
+            try {
+                const error = await driver.checkLastConfigureFailed().then(() => undefined, (e: Error) => e);
+                expect(error).to.be.an.instanceOf(Error);
+                expect(error!.message).to.include('Run the tests again');
+            } finally {
+                switchingListing.restore();
+            }
+        }).timeout(300000);
+
         test('Build', async function () {
             const config = ConfigurationReader.create();
             const executable = await getCMakeExecutableInformation(cmakePath);
