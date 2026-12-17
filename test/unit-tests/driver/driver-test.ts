@@ -504,6 +504,49 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             expect(await driver.checkLastConfigureFailed()).to.be.true;
         }).timeout(300000);
 
+        test('Two checks that overlap in the other order still see a newer failed generation', async function () {
+            const config = ConfigurationReader.create();
+            const executable = await getCMakeExecutableInformation(cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+
+            driver = await driver_generator(executable, config, ninjaKitDefault, defaultWorkspaceFolder, async () => true, []);
+            if (!(driver instanceof CMakeFileApiDriver)) {
+                this.skip();
+            }
+            expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.be.eq(0);
+            const missingCacheFile = path.join(defaultWorkspaceFolder, 'missing-initial-cache.cmake');
+            expect((await driver.configure(ConfigureTrigger.runTests, ['-C', missingCacheFile])).exitCode).to.not.eq(0);
+
+            // The first check reads an older listing with a newer successful generation and finishes after the second
+            // check, whose listing has an even newer failed generation.
+            const binaryDir = driver.binaryDir;
+            addReplyIndex(binaryDir, 'index');
+            const olderListing = fs.readdirSync(replyDirectory(binaryDir));
+            addReplyIndex(binaryDir, 'error');
+            let releaseFirst = () => {};
+            const firstHeld = new Promise<void>(resolve => releaseFirst = resolve);
+            let readings = 0;
+            const held = stubReplyDirectoryListing(binaryDir, async () => {
+                if (++readings === 1) {
+                    await firstHeld;
+                    return olderListing;
+                }
+                return fs.readdirSync(replyDirectory(binaryDir));
+            });
+            try {
+                const firstCheck = driver.checkLastConfigureFailed();
+                expect(await driver.checkLastConfigureFailed()).to.be.true;
+                releaseFirst();
+                expect(await firstCheck).to.be.true;
+            } finally {
+                releaseFirst();
+                held.restore();
+            }
+            expect(await driver.checkLastConfigureFailed()).to.be.true;
+        }).timeout(300000);
+
         test('A check held while the driver switches to another build directory keeps the failure of the first one', async function () {
             const config = ConfigurationReader.create();
             const executable = await getCMakeExecutableInformation(cmakePath);

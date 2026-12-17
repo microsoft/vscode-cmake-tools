@@ -275,7 +275,8 @@ export abstract class CMakeDriver implements vscode.Disposable {
                 continue;
             }
             if (current && !current.succeeded) {
-                if (!failure) {
+                // A newer failed generation replaces the record, so a check that read the older record reads again.
+                if (!failure?.replyIndex || failure.replyIndex.succeeded || failure.replyIndex.name !== current.name) {
                     this.failedConfigureBinaryDirs.set(key, { replyIndex: current });
                 }
                 return true;
