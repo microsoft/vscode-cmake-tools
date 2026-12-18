@@ -199,7 +199,7 @@ export class PresetsController implements vscode.Disposable {
     // Concurrent calls are serialized to avoid conflicts with the _isChangingPresets guard
     // in setConfigurePreset and to ensure consistent preset state.
     async reapplyPresets() {
-        const doReapply = async () => {
+        const doReapply = async (overlappingRefusal?: ConfigureResult) => {
             const referencedFiles: Map<string, preset.PresetsFile | undefined> =
                 new Map();
 
@@ -226,10 +226,16 @@ export class PresetsController implements vscode.Disposable {
             // Clear after completing so that late watcher events from a
             // prior saveAll() remain suppressed for the entire reapply.
             this._suppressWatcherReapply = false;
-            return refusal;
+            return refusal ?? overlappingRefusal;
         };
-        this._reapplyInProgress = this._reapplyInProgress.then(doReapply, doReapply);
-        return this._reapplyInProgress;
+        const pending = this._reapplyInProgress.then(doReapply, () => doReapply());
+        this._reapplyInProgress = pending;
+        const refusal = await pending;
+        if (this._reapplyInProgress === pending) {
+            // Only callers that queued behind this reload should inherit its refusal.
+            this._reapplyInProgress = Promise.resolve(undefined);
+        }
+        return refusal;
     }
 
     /**

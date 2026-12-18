@@ -826,11 +826,14 @@ suite('Build directory cleanup', () => {
         });
     }
 
-    for (const saveDuring of ['configure', 'ordinary configure', 'build', 'test', 'package'] as const) {
-        const beforeConfigure = saveDuring === 'configure' || saveDuring === 'ordinary configure';
+    for (const saveDuring of ['configure', 'ordinary configure', 'overlapping watcher reload', 'build', 'test', 'package'] as const) {
+        const overlap = saveDuring === 'overlapping watcher reload';
+        const beforeConfigure = overlap || saveDuring === 'configure' || saveDuring === 'ordinary configure';
         const generatorChanged = saveDuring !== 'ordinary configure';
-        test(generatorChanged ? `workflow stops after refused autosave cleanup during ${saveDuring}`
-            : 'workflow configures with an ordinary preset edit saved before configure', async () => {
+        const title = overlap ? 'workflow stops when autosave overlaps a watcher reload that refuses cleanup'
+            : generatorChanged ? `workflow stops after refused autosave cleanup during ${saveDuring}`
+                : 'workflow configures with an ordinary preset edit saved before configure';
+        test(title, async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
                 const original = { name: 'original', generator: 'Ninja', binaryDir: lightNormalizePath(build) };
                 const edited = { ...original, generator: generatorChanged ? 'Ninja Multi-Config' : original.generator, description: 'Saved edit' };
@@ -919,8 +922,12 @@ suite('Build directory cleanup', () => {
                 Object.defineProperty(driver, 'expansionOptions', { value: {} });
                 const token = new vscode.CancellationTokenSource();
                 sandbox.stub(vscode.window, 'withProgress').callsFake((_options, task) => task({ report() {} }, token.token));
+                let onPresetFileChange: ((uri: vscode.Uri) => unknown) | undefined;
                 sandbox.stub(vscode.workspace, 'createFileSystemWatcher').returns({
-                    onDidChange: () => ({ dispose() {} }),
+                    onDidChange: (listener: (uri: vscode.Uri) => unknown) => {
+                        onPresetFileChange = listener;
+                        return { dispose() {} };
+                    },
                     onDidCreate: () => ({ dispose() {} }),
                     onDidDelete: () => ({ dispose() {} }),
                     dispose() {}
@@ -945,13 +952,51 @@ suite('Build directory cleanup', () => {
                 });
                 let controller: PresetsController | undefined;
                 try {
-                    controller = await PresetsController.init(project, {} as KitsController, false);
+                    const presetsController = controller = await PresetsController.init(project, {} as KitsController, false);
                     await project.setConfigurePreset(original.name);
                     await driver.setConfigurePreset(project.configurePreset);
                     Object.assign(project, { presetsController: controller, cmakeDriver: Promise.resolve(driver) });
                     rememberPreset.resetHistory();
 
-                    const exitCode = await project.workflow();
+                    let exitCode: number;
+                    let watcherRefusal: ConfigureResult | undefined;
+                    if (overlap) {
+                        let enteredWatcher!: () => void;
+                        let resumeWatcher!: () => void;
+                        let queuedAutosave!: () => void;
+                        const watcherEntered = new Promise<void>(resolve => enteredWatcher = resolve);
+                        const watcherCanResume = new Promise<void>(resolve => resumeWatcher = resolve);
+                        const autosaveQueued = new Promise<void>(resolve => queuedAutosave = resolve);
+                        const setConfigurePreset = presetsController.setConfigurePreset.bind(presetsController);
+                        sandbox.stub(presetsController, 'setConfigurePreset').callThrough().onFirstCall().callsFake(async name => {
+                            enteredWatcher();
+                            await watcherCanResume;
+                            return setConfigurePreset(name);
+                        });
+                        const reapplyPresets = presetsController.reapplyPresets.bind(presetsController);
+                        const reapplies = sandbox.stub(presetsController, 'reapplyPresets').callsFake(() => {
+                            const reload = reapplyPresets();
+                            if (reapplies.calledTwice) {
+                                queuedAutosave();
+                            }
+                            return reload;
+                        });
+
+                        writePresets(edited);
+                        onPresetFileChange!(document.uri);
+                        await watcherEntered;
+                        const workflowRun = project.workflow();
+                        try {
+                            await Promise.race([autosaveQueued, workflowRun]);
+                        } finally {
+                            resumeWatcher();
+                        }
+                        exitCode = await workflowRun;
+                        expect(reapplies.calledTwice, 'autosave must queue while the watcher reload is blocked').to.equal(true);
+                        watcherRefusal = await reapplies.firstCall.returnValue;
+                    } else {
+                        exitCode = await project.workflow();
+                    }
                     const result: Partial<ConfigureResult> = beforeConfigure ? resultEvent.firstCall.args[0] : await runBuild.firstCall.returnValue;
                     expect({ resultType: result.resultType, builds: buildProcess.callCount, removals: remove.callCount, unlinks: unlink.callCount })
                         .to.deep.equal({ resultType: generatorChanged ? ConfigureResultType.BuildDirectoryDeletionRefused : ConfigureResultType.NormalOperation,
@@ -975,6 +1020,12 @@ suite('Build directory cleanup', () => {
                         expect(messages.called).to.equal(false);
                     }
                     expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
+                    if (overlap) {
+                        expect(watcherRefusal?.resultType).to.equal(ConfigureResultType.BuildDirectoryDeletionRefused);
+                        expect(result.stderr).to.equal(watcherRefusal?.stderr);
+                        await project.setConfigurePreset(null);
+                        expect(await presetsController.reapplyPresets(), 'an unrelated reload must not inherit the settled refusal').to.equal(undefined);
+                    }
                 } finally {
                     controller?.dispose();
                     token.dispose();
