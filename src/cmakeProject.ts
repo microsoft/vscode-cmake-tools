@@ -2215,7 +2215,7 @@ export class CMakeProject {
                 const cancelInformation: ConfigureCancelInformation = {
                     canceled: false
                 };
-                const combinedCancelToken = util.createCombinedCancellationToken(cancel, cancellationToken);
+                const combinedCancelToken = util.createCombinedCancellationToken(cancel, this.cancellationThatStops(cancellationToken));
                 combinedCancelToken.onCancellationRequested(() => {
                     // We need to update the canceled information by reference before starting the cancel to ensure it's updated before the process is cancelled.
                     cancelInformation.canceled = true;
@@ -2866,8 +2866,8 @@ export class CMakeProject {
                                 oldProgress += increment;
                             }
                         });
-                        const combinedToken = util.createCombinedCancellationToken(cancel, cancellationToken);
-                        combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stopOnCancellation()));
+                        const combinedToken = util.createCombinedCancellationToken(cancel, this.cancellationThatStops(cancellationToken));
+                        combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
                         const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration, cancellationToken);
@@ -3376,6 +3376,14 @@ export class CMakeProject {
      */
     private cpackCancellation?: vscode.CancellationTokenSource;
 
+    /**
+     * The cancellation token whose cancellation stops this project. Only `stop()` cancels the cancellation of
+     * `cpack()`, and it already stops the project, so that cancellation doesn't stop it again.
+     */
+    private cancellationThatStops(cancellationToken?: vscode.CancellationToken): vscode.CancellationToken | undefined {
+        return cancellationToken === this.cpackCancellation?.token ? undefined : cancellationToken;
+    }
+
     async cpack(fromWorkflow: boolean = false): Promise<number> {
         if (this.cpackCancellation) {
             // Like a build while another one runs. The running CPack keeps its cancellation.
@@ -3571,34 +3579,11 @@ export class CMakeProject {
         return this.build(['install'], false, false, cancellationToken);
     }
 
-    private stopping?: Promise<boolean>;
-
     /**
      * Implementation of `cmake.stop`
      */
     async stop(): Promise<boolean> {
-        const stopping = this.stopDriverAndBuild();
-        this.stopping = stopping;
-        // The running build waits for this stop when this cancellation reaches it, instead of stopping again.
         this.cpackCancellation?.cancel();
-        try {
-            return await stopping;
-        } finally {
-            if (this.stopping === stopping) {
-                this.stopping = undefined;
-            }
-        }
-    }
-
-    /**
-     * The stop that a running build requests when its cancellation token is canceled. If stop() canceled the token, as
-     * for `cpack()`, the build gets the result of that stop instead of stopping again.
-     */
-    private stopOnCancellation(): Promise<boolean> {
-        return this.stopping ?? this.stop();
-    }
-
-    private async stopDriverAndBuild(): Promise<boolean> {
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;

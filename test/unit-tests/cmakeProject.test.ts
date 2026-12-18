@@ -1082,6 +1082,32 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         expect(events).to.deep.equal(['build started', 'stopped', 'build finished']);
     });
 
+    test('One cancel during the configure before Run CPack stops the configure once', async () => {
+        const events: string[] = [];
+        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
+            ensureConfigured: { value: CMakeProject.prototype.ensureConfigured },
+            maybeAutoSaveAll: { value: async () => true },
+            needsReconfigure: { value: async () => true },
+            cPackageController: {
+                value: {
+                    runCPack: async () => {
+                        events.push('cpack');
+                        return 0;
+                    }
+                }
+            }
+        });
+
+        const packaging = project.cpack();
+        await nextTasks();
+        expect(events).to.deep.equal(['configure started']);
+        expect(await project.stop()).to.be.true;
+
+        // The stopped configure fails, so nothing is built or packaged.
+        expect(await packaging.then(() => undefined, (error: Error) => error.message)).to.equal('Build failed.');
+        expect(events).to.deep.equal(['configure started', 'stopped', 'configure finished']);
+    });
+
     // A project whose builds run as build tasks, with the real stop of the project, the driver and the build runner.
     function projectWithBuildTasks(terminated: string[]) {
         const buildRunner = new CMakeBuildRunner();
@@ -1139,6 +1165,49 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         expect(await secondCancel).to.be.true;
         expect(terminatedBeforeEnd).to.deep.equal(['first build', 'second build']);
     });
+
+    for (const source of ['its caller', 'its progress notification']) {
+        test(`A build canceled by ${source} stops while a Cancel waits for another build`, async () => {
+            const events: string[] = [];
+            const driver: any = runningDriver(events, true);
+            const builds: { name: string; end(): void }[] = [];
+            driver.build = async () => {
+                const name = builds.length === 0 ? 'first build' : 'second build';
+                events.push(`${name} started`);
+                await new Promise<void>(resolve => builds.push({ name, end: resolve }));
+                return 0;
+            };
+            // The first build is a task that keeps running after it is terminated, so the Cancel keeps waiting for it.
+            driver.stopCurrentProcess = async () => {
+                const current = builds[builds.length - 1];
+                events.push(`${current.name} stopped`);
+                if (current.name !== 'first build') {
+                    current.end();
+                }
+            };
+            const cancellation = new vscode.CancellationTokenSource();
+            if (source === 'its progress notification') {
+                // The Cancel of the progress notification of the second build.
+                const progressCancellations = [new vscode.CancellationTokenSource().token, cancellation.token];
+                sinon.stub(vscode.window, 'withProgress').callsFake((_options: any, task: any) => task({ report: () => {} }, progressCancellations.shift()));
+            }
+            const project = projectWithDriver(driver, 'never', events);
+            const firstBuild = project.build([], false, false);
+            await nextTasks();
+            const cancel = project.stop();
+            await nextTasks();
+
+            const secondBuild = project.build([], false, false, source === 'its caller' ? cancellation.token : undefined);
+            await nextTasks();
+            cancellation.cancel();
+            await nextTasks();
+            const eventsBeforeEnd = [...events];
+            builds.forEach(build => build.end());
+            await Promise.all([firstBuild, secondBuild, cancel]);
+
+            expect(eventsBeforeEnd).to.deep.equal(['first build started', 'first build stopped', 'second build started', 'second build stopped']);
+        });
+    }
 
     test('A switch that waited for the configure before a build comes before the build', async () => {
         const events: string[] = [];
