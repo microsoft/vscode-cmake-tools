@@ -28,7 +28,9 @@ Bug Fixes:
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
+- Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
+- Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
 - Fix unrelated property comments appearing in Cache Editor tooltips and search results for internal variables. [#5217](https://github.com/microsoft/vscode-cmake-tools/issues/5217)
 
 ## 1.25.10
