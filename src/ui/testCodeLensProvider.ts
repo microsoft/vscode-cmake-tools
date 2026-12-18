@@ -1,9 +1,10 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import * as nls from 'vscode-nls';
 import type { CMakeProject } from '@cmt/cmakeProject';
 import * as logging from '@cmt/logging';
 import { ProjectController } from '@cmt/projectController';
-import { isFileInsideFolder, platformNormalizePath } from '@cmt/util';
+import { normalizePath, platformNormalizePath } from '@cmt/util';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -102,7 +103,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
      * from the current document when source mapping is unavailable.
      */
     private getTestLocationsForDocument(document: vscode.TextDocument): TestLocation[] {
-        const filePath = platformNormalizePath(document.uri.fsPath);
+        const filePath = this.normalizeSourcePath(document.uri.fsPath);
         const now = Date.now();
 
         const cached = this.testLocationCache.get(filePath);
@@ -112,24 +113,32 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 
         const mappedLocations: TestLocation[] = [];
         const parsedProjects: ParsedCodeLensProject[] = [];
-        const projects = this.projectController.getAllCMakeProjects();
+        const projects = this.projectController.getAllCMakeProjects().map(project => ({ project, owner: getTestCodeLensOwner(project) }));
         const workspaceNameCounts = new Map<string, number>();
-        for (const project of projects) {
+        const workspaceProjectCounts = new Map<string, number>();
+        for (const { project, owner } of projects) {
             const name = project.workspaceFolder.name;
             workspaceNameCounts.set(name, (workspaceNameCounts.get(name) ?? 0) + 1);
+            workspaceProjectCounts.set(owner.workspaceFolderUri, (workspaceProjectCounts.get(owner.workspaceFolderUri) ?? 0) + 1);
         }
-        for (const project of projects) {
-            const owner = getTestCodeLensOwner(project);
-            const name = project.workspaceFolder.name;
+        for (const { project, owner } of projects) {
+            const { name, uri } = project.workspaceFolder;
+            const projectsInFolder = workspaceProjectCounts.get(owner.workspaceFolderUri) ?? 0;
+            const folderLabel = (workspaceNameCounts.get(name) ?? 0) > projectsInFolder
+                ? localize('test.codelens.workspace.label', '{0} ({1})', name, uri.fsPath)
+                : name;
             const lensProject = {
                 owner,
                 key: JSON.stringify([owner.workspaceFolderUri, owner.sourceDir]),
-                label: workspaceNameCounts.get(name) === 1 ? name
-                    : localize('test.codelens.project.label', '{0}: {1}', owner.workspaceFolderUri, owner.sourceDir)
+                label: projectsInFolder > 1
+                    ? localize('test.codelens.project.label', '{0}: {1}', folderLabel, path.relative(uri.fsPath, project.sourceDir) || '.')
+                    : folderLabel
             };
             const testsForOutline = project.cTestController.getTestsForOutline(project.codeModelContent);
             const testNames = project.cTestController.getTestNames() ?? [];
-            if (testNames.length && isFileInsideFolder(document.uri, owner.sourceDir)) {
+            const sourceDir = this.normalizeSourcePath(project.sourceDir);
+            const sourcePrefix = sourceDir.endsWith(path.posix.sep) ? sourceDir : `${sourceDir}${path.posix.sep}`;
+            if (testNames.length && filePath.startsWith(sourcePrefix)) {
                 const exactNames = new Set(testNames);
                 const normalizedNames = new Map<string, string | null>();
                 for (const testName of exactNames) {
@@ -141,7 +150,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 
             for (const testInfo of testsForOutline) {
                 const normalizedSourcePath = testInfo.sourceFilePath
-                    ? platformNormalizePath(testInfo.sourceFilePath)
+                    ? this.normalizeSourcePath(testInfo.sourceFilePath)
                     : undefined;
 
                 if (normalizedSourcePath === filePath && testInfo.sourceFileLine !== undefined) {
@@ -227,6 +236,11 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
         }
 
         return Array.from(deduped.values()).sort((a, b) => a.line - b.line);
+    }
+
+    private normalizeSourcePath(filePath: string): string {
+        const normalized = normalizePath(filePath, { normUnicode: 'platform' });
+        return process.platform === 'win32' || process.platform === 'darwin' ? normalized.toLowerCase() : normalized;
     }
 
     private normalizeTestName(testName: string): string {

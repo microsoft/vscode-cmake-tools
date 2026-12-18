@@ -27,9 +27,9 @@ Bug Fixes:
 - Fix CMake syntax highlighting coloring ordinary arguments such as `include`, `string` or `name` as keywords. Argument keywords, operators and property names now only match their exact case, like CMake (except `ExternalProject_Get_Property()` keys, which CMake accepts in any case), and control-flow commands such as `else` or `return` are only highlighted when followed by `(`. [#4436](https://github.com/microsoft/vscode-cmake-tools/issues/4436) [@krishmittal1301](https://github.com/krishmittal1301)
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
-- Fix CTest Run and Debug CodeLens actions targeting the wrong project when several projects define a test with the same name. [#4451](https://github.com/microsoft/vscode-cmake-tools/issues/4451)
 - Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
+- Fix CTest Run and Debug CodeLens actions targeting the wrong project when several projects define a test with the same name. [#4451](https://github.com/microsoft/vscode-cmake-tools/issues/4451)
 
 ## 1.25.10
 

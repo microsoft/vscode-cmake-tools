@@ -155,4 +155,44 @@ suite('CTest CodeLens routing', () => {
             }
         }
     });
+
+    for (const [platform, expectedLenses] of [['darwin', 2], ['win32', 2], ['linux', 0]] as const) {
+        test(`discovered and parsed locations match differently cased editor paths on ${platform} as expected`, () => {
+            const rootPath = vscode.Uri.file(root).fsPath;
+            const source = path.join(rootPath, 'folder-a', 'Source');
+            const exact = path.join(source, 'test.cpp');
+            const differentCase = path.join(rootPath, 'folder-a', 'source', 'Test.cpp');
+            const discovered = makeHarness([makeProject('folder-a', source, true, [testName], exact)]);
+            const parsed = makeHarness([makeProject('folder-a', source, true, [testName])]);
+            const platformStub = sinon.stub(process, 'platform').value(platform);
+            try {
+                expect(discovered.getLenses(differentCase), 'discovered source').to.have.lengthOf(expectedLenses);
+                expect(parsed.getLenses(differentCase, `TEST_CASE("${testName}") {}`), 'parsed source').to.have.lengthOf(expectedLenses);
+                expect(discovered.getLenses(exact)).to.have.lengthOf(2);
+            } finally {
+                platformStub.restore();
+                discovered.dispose();
+                parsed.dispose();
+            }
+        });
+    }
+
+    test('labels two projects in one folder with readable folder-relative source directories', () => {
+        const folder = 'Example Workspace';
+        const first = 'App One';
+        const second = path.join('examples', 'App Two');
+        const sharedFile = path.join(root, 'test.cpp');
+        const harness = makeHarness([
+            makeProject(folder, path.join(root, folder, first), true, [testName], sharedFile),
+            makeProject(folder, path.join(root, folder, second), true, [testName], sharedFile)
+        ]);
+        try {
+            expect(harness.getLenses(sharedFile).map(lens => lens.command!.title)).to.deep.equal([
+                `$(run) Run (${folder}: ${first})`, `$(debug) Debug (${folder}: ${first})`,
+                `$(run) Run (${folder}: ${second})`, `$(debug) Debug (${folder}: ${second})`
+            ]);
+        } finally {
+            harness.dispose();
+        }
+    });
 });
