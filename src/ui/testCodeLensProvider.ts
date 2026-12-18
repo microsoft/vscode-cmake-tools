@@ -158,7 +158,8 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             const excludedTests = new Set(project.cTestController.getReportedTestSourceFiles()
                 .filter(test => this.normalizeSourcePath(test.file) !== filePath)
                 .map(test => test.name));
-            const targetHasDocument = new Map<string, boolean>();
+            const targetDocumentRelations = new Map<string, TestDocumentRelation>();
+            const testDocumentRelations = new Map<string, TestDocumentRelation>();
             for (const testInfo of testsForOutline) {
                 if (testInfo.sourceFileIsDeclaration && testInfo.sourceFilePath && this.normalizeSourcePath(testInfo.sourceFilePath) !== filePath) {
                     excludedTests.add(testInfo.name);
@@ -166,15 +167,15 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                 }
                 const executableSources = testInfo.executableSources;
                 if (executableSources) {
-                    let hasDocument = targetHasDocument.get(testInfo.executablePath);
-                    if (hasDocument === undefined) {
-                        hasDocument = executableSources.sources.some(source =>
-                            this.normalizeOwnershipPath(path.resolve(executableSources.sourceDir, source)) === ownershipPath);
-                        targetHasDocument.set(testInfo.executablePath, hasDocument);
+                    let relation = targetDocumentRelations.get(testInfo.executablePath);
+                    if (relation === undefined) {
+                        const isDocument = (source: string) =>
+                            this.normalizeOwnershipPath(path.resolve(executableSources.sourceDir, source)) === ownershipPath;
+                        relation = executableSources.compilableSources.some(isDocument) ? 'compiled'
+                            : executableSources.sources.some(isDocument) ? 'listed' : 'unlisted';
+                        targetDocumentRelations.set(testInfo.executablePath, relation);
                     }
-                    if (!hasDocument) {
-                        excludedTests.add(testInfo.name);
-                    }
+                    testDocumentRelations.set(testInfo.name, relation);
                 }
             }
             const testNames = project.cTestController.getTestNames()?.filter(testName => !excludedTests.has(testName)) ?? [];
@@ -185,7 +186,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                     const normalized = this.normalizeTestName(testName);
                     normalizedNames.set(normalized, normalizedNames.has(normalized) ? null : testName);
                 }
-                parsedProjects.push({ ...lensProject, sourceDirLength: sourceDir.length, exactNames, normalizedNames });
+                parsedProjects.push({ ...lensProject, sourceDirLength: sourceDir.length, exactNames, normalizedNames, testDocumentRelations });
             }
         }
 
@@ -228,21 +229,26 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             }
 
             const normalized = this.normalizeTestName(testName);
+            const candidates = projects.flatMap(project => {
+                const name = project.exactNames.has(testName) ? testName : project.normalizedNames.get(normalized);
+                return name === undefined ? [] : [{ project, name, relation: name === null ? undefined : project.testDocumentRelations.get(name) }];
+            });
+            const compilingOwners = new Set(candidates.filter(candidate => candidate.relation === 'compiled').map(candidate => candidate.project.key));
             let best: TestLocation | undefined;
             let bestLength = -1;
-            for (const project of projects) {
+            for (const { project, name, relation } of candidates) {
                 const length = project.sourceDirLength;
-                if (length < bestLength) {
+                // A declaration can reach an executable through a header or linked library, so a missing
+                // direct source only rules out this candidate when a competing project compiles it.
+                const anotherOwnerCompiles = compilingOwners.size > (compilingOwners.has(project.key) ? 1 : 0);
+                if (length < bestLength || (relation === 'unlisted' && anotherOwnerCompiles)) {
                     continue;
                 }
-                const name = project.exactNames.has(testName) ? testName : project.normalizedNames.get(normalized);
-                if (name !== undefined) {
-                    // Do not guess among equally specific projects or names that normalize alike.
-                    best = length > bestLength && name !== null
-                        ? { testName: name, line: document.positionAt(match.index).line, project }
-                        : undefined;
-                    bestLength = length;
-                }
+                // Do not guess among equally specific projects or names that normalize alike.
+                best = length > bestLength && name !== null
+                    ? { testName: name, line: document.positionAt(match.index).line, project }
+                    : undefined;
+                bestLength = length;
             }
             if (best) {
                 locations.push(best);
@@ -305,7 +311,10 @@ interface ParsedCodeLensProject extends CodeLensProject {
     sourceDirLength: number;
     exactNames: ReadonlySet<string>;
     normalizedNames: ReadonlyMap<string, string | null>;
+    testDocumentRelations: ReadonlyMap<string, TestDocumentRelation>;
 }
+
+type TestDocumentRelation = 'compiled' | 'listed' | 'unlisted';
 
 interface CachedLocations {
     documentVersion: number;

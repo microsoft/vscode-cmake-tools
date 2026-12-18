@@ -1,5 +1,5 @@
 import { CTestDriver } from '@cmt/ctest';
-import type { CodeModelContent } from '@cmt/drivers/codeModel';
+import type { CodeModelContent, CodeModelTarget } from '@cmt/drivers/codeModel';
 import { ExtensionManager } from '@cmt/extension';
 import { ProjectController } from '@cmt/projectController';
 import { TestCodeLensProvider } from '@cmt/ui/testCodeLensProvider';
@@ -239,24 +239,26 @@ suite('CTest CodeLens routing', () => {
 
         teardown(() => fs.rmSync(parentSource, { recursive: true, force: true }));
 
-        function projectWithSources(folder: string, sourceDir: string, sources: string[], headerOnlySources: string[] = []) {
+        function projectWithSources(folder: string, sourceDir: string, sources: string[], headerOnlySources: string[] = [], library?: CodeModelTarget) {
             const project = makeDiscoveredProject(folder, sourceDir, path.join(sourceDir, 'CMakeLists.txt'), false);
+            const executable: CodeModelTarget = {
+                name: 'test-program',
+                type: 'EXECUTABLE',
+                sourceDirectory: sourceDir,
+                artifacts: [path.join(sourceDir, 'test-program')],
+                fileGroups: [
+                    { language: 'CXX', isGenerated: false, sources },
+                    { isGenerated: false, sources: headerOnlySources }
+                ],
+                dependencies: library ? [{ id: library.name, backtrace: 0 }] : undefined
+            };
             const codeModelContent: CodeModelContent = {
                 configurations: [{
                     name: 'Debug',
                     projects: [{
                         name: folder,
                         sourceDirectory: sourceDir,
-                        targets: [{
-                            name: 'test-program',
-                            type: 'EXECUTABLE',
-                            sourceDirectory: sourceDir,
-                            artifacts: [path.join(sourceDir, 'test-program')],
-                            fileGroups: [
-                                { language: 'CXX', isGenerated: false, sources },
-                                { isGenerated: false, sources: headerOnlySources }
-                            ]
-                        }]
+                        targets: library ? [executable, library] : [executable]
                     }]
                 }]
             };
@@ -310,6 +312,35 @@ suite('CTest CodeLens routing', () => {
                 project.cTestController.dispose();
             }
         });
+
+        for (const [layout, source] of [['an unlisted header', 'tests.h'], ['a linked library source', 'tests.cpp']] as const) {
+            test(`parsed doctest links remain available in ${layout}`, async () => {
+                const testFile = path.join(childSource, source);
+                fs.writeFileSync(testFile, declaration);
+                const library: CodeModelTarget | undefined = source.endsWith('.cpp') ? {
+                    name: 'test-library',
+                    type: 'STATIC_LIBRARY',
+                    sourceDirectory: childSource,
+                    artifacts: [path.join(childSource, 'test-library')],
+                    fileGroups: [{ language: 'CXX', isGenerated: false, sources: [source] }]
+                } : undefined;
+                fs.writeFileSync(path.join(childSource, 'runner.cpp'), library ? '// Test entry point.\n' : `#include "${source}"\n`);
+                const project = projectWithSources('child', childSource, ['runner.cpp'], [], library);
+                const harness = makeHarness([project]);
+                try {
+                    const lenses = harness.getLenses(testFile, declaration);
+                    expect(lenses).to.have.lengthOf(2);
+                    for (const lens of lenses) {
+                        await harness.invoke(lens);
+                    }
+                    expect(project.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                    expect(project.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+                } finally {
+                    harness.dispose();
+                    project.cTestController.dispose();
+                }
+            });
+        }
     });
 
     test('Linux parsed doctests route to the exact case of each source directory without sharing cached owners', async () => {
