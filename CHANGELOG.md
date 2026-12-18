@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix high CPU usage and freezes when reapplying a configure preset from a deep `include` hierarchy. [#4828](https://github.com/microsoft/vscode-cmake-tools/issues/4828)
 
 ## 1.25.10
 

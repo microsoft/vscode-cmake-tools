@@ -164,6 +164,11 @@ export function generatorMismatch(newGeneratorName: string | undefined, cachedGe
     return cachedGeneratorValue !== newGeneratorName;
 }
 
+function configurePresetSettingsEqual(a: preset.ConfigurePreset, b: preset.ConfigurePreset): boolean {
+    // __file points back to the merged include graph, whose effects are already reflected in the expanded preset.
+    return a === b || lodash.isEqual(lodash.omit(a, '__file'), lodash.omit(b, '__file'));
+}
+
 export abstract class CMakeDriver implements vscode.Disposable {
     /**
      * Do the configuration process for the current project.
@@ -708,14 +713,30 @@ export abstract class CMakeDriver implements vscode.Disposable {
             // and the CMake cache still exists on disk.
             // This avoids unnecessary reconfigures when reapplyPresets() is called
             // but preset files on disk are identical (see #4502).
-            if (this._configurePreset && lodash.isEqual(configurePreset, this._configurePreset) && await fs.exists(this.cachePath)) {
-                return;
+            const previousPreset = this._configurePreset;
+            let presetToApply = configurePreset;
+            if (previousPreset && configurePresetSettingsEqual(configurePreset, previousPreset)) {
+                const hasCache = await fs.exists(this.cachePath);
+                const currentPreset = this._configurePreset;
+                if (hasCache) {
+                    if (currentPreset === previousPreset) {
+                        this._configurePreset = configurePreset;
+                    }
+                    return;
+                }
+                if (currentPreset !== previousPreset) {
+                    // A concurrent cache hit can refresh the reference without changing the settings.
+                    if (!currentPreset || !configurePresetSettingsEqual(configurePreset, currentPreset)) {
+                        return;
+                    }
+                    presetToApply = currentPreset;
+                }
             }
 
-            const newBinaryDir = configurePreset.binaryDir;
-            const needs_clean = this.binaryDir === newBinaryDir && preset.configurePresetChangeNeedsClean(configurePreset, this._configurePreset);
+            const newBinaryDir = presetToApply.binaryDir;
+            const needs_clean = this.binaryDir === newBinaryDir && preset.configurePresetChangeNeedsClean(presetToApply, this._configurePreset);
             await this.doSetConfigurePreset(needs_clean, async () => {
-                await this._setConfigurePreset(configurePreset);
+                await this._setConfigurePreset(presetToApply);
             });
         } else {
             log.info(localize('unsetting.config.preset', 'Unsetting configure preset'));
