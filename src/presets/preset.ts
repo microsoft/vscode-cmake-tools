@@ -2339,7 +2339,7 @@ export function buildArgs(preset: BuildPreset, tempOverrideArgs?: string[], temp
     } else if (util.isArrayOfString(preset.__targets)) {
         const targets = preset.__targets.filter(target => target.length > 0);
         if (targets.length > 0) {
-            result.push('--target', ...preset.__targets);
+            result.push('--target', ...targets);
         }
     }
 
