@@ -53,6 +53,8 @@ When no variants file is present, CMake Tools uses the `cmake.defaultVariants` s
 - If a scope lists `choices` and a `default` that is one of them, only those choices are offered, instead of the built-in ones or the ones that a lower scope listed. A listed choice with the name of a built-in one, such as `debug`, keeps the built-in fields it doesn't set.
 - Otherwise, for example when it only changes `default`, it is merged with the choices that the lower scopes still offer, which are the built-in ones unless a lower scope listed its own. If that `default` names a choice that a lower scope left out, such as a built-in one, that choice stays available too.
 
+Changing `cmake.defaultVariants` or the variants file while a project is open changes the choices that **CMake: Select Variant** offers, but not the variant in use. For example, with **Debug** selected, a `buildType` setting that lists only a `release` choice, with `"default": "release"`, makes the picker offer only **Release**, but the current build keeps using Debug until you select a variant again and the project is configured with it.
+
 Variant settings that aren't built in are added next to `buildType`. For example, this setting offers only **Debug** and **Release**:
 
 ```json
@@ -198,4 +200,4 @@ CMake Tools will present the cartesian product of all options. For the example a
 
 ![Example of many variants](images/many_variants_example.png)
 
-This example creates many possible variants, but may not be unreasonable if you are building complex software. CMake Tools shows all of the possible combinations, and persists your selection between sessions. If the variants file or `cmake.defaultVariants` changes and no longer offers the selected variant, CMake Tools uses the `default` choices instead, and `${variant:...}` substitutions use those choices too.
+This example creates many possible variants, but may not be unreasonable if you are building complex software. CMake Tools shows all of the possible combinations, and persists your selection between sessions. If the variants file or `cmake.defaultVariants` no longer offers the saved variant when CMake Tools loads the project, it uses the `default` choices instead, and `${variant:...}` substitutions use those choices too.
