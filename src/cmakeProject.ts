@@ -3618,10 +3618,16 @@ export class CMakeProject {
             return;
         }
         const binaryDir = drv.binaryDir;
+        // The project's driver when the code model was published. It must still be the one when the target is cleared.
+        const driver = this.cmakeDriver;
         const replyIsCurrent = drv.isCodeModelReplyCurrent();
         rollbar.invokeAsync(localize('resetting.default.build.target', 'Resetting the default build target'), async () => {
-            // The selection, the active build directory and the project's driver can change while the reply is checked.
-            if (!await replyIsCurrent || !await this.isCurrentDriver(drv) || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
+            if (!await replyIsCurrent || !await this.isCurrentDriver(drv)) {
+                return;
+            }
+            // Right before clearing, without another await: the project can have replaced its driver or started to,
+            // or changed the selection or the active build directory, while the reply and the driver were checked.
+            if (this.cmakeDriver !== driver || this.retiredDrivers.has(drv) || this.isDriverReplaced(drv) || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
                 return;
             }
             log.info(localize('default.build.target.removed', 'The default build target {0} no longer exists and has been cleared.', removedTarget));

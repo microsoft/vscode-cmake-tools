@@ -285,6 +285,39 @@ suite('Clearing a default build target that a configure removed', () => {
             })).to.equal('extra');
         });
     }
+
+    // Changes that come right after the check confirmed that the driver is the project's, before the target is cleared.
+    for (const [change, act] of [
+        // Like a change of `cmake.generator`. The reload holds the old driver until it has found CMake again.
+        ['starts to reload its driver', (project: any, findingCMake: ReturnType<typeof pause>) => {
+            project.getCMakeExecutable = async () => {
+                await findingCMake.wait();
+                return { isPresent: false };
+            };
+            return project.reloadCMakeDriver();
+        }],
+        // Like a preset change that fails.
+        ['drops its driver', (project: any) => {
+            project._cmakeDriver = Promise.resolve(null);
+        }]
+    ] as const) {
+        test(`A project that ${change} right after the check confirmed the driver keeps the target`, async () => {
+            const findingCMake = pause();
+            let acting: Promise<unknown> | undefined;
+            expect(await selectionAfterCheckDuring(async project => {
+                const isDriverReplaced = project.isDriverReplaced;
+                // The last part of the check of the driver.
+                project.isDriverReplaced = function (this: any, drv: any) {
+                    if (!acting) {
+                        acting = Promise.resolve(act(this, findingCMake));
+                    }
+                    return isDriverReplaced.call(this, drv);
+                };
+            })).to.equal('extra');
+            findingCMake.open();
+            await acting;
+        });
+    }
 });
 
 suite('CMake FileAPI build cancellation', () => {
