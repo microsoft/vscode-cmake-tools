@@ -11,6 +11,7 @@ Improvements:
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 
 Bug Fixes:
+- Fix builds and workflows failing with an empty build preset target list. [#5196](https://github.com/microsoft/vscode-cmake-tools/issues/5196) [@ChaseKnowlden](https://github.com/ChaseKnowlden)
 - Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
 - Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
 - Remove latency in remote/tunnel setups when using the Test Explorer to run all tests in a test suite. If build before run is set, the extension would sit for a delay proportional to the number of tests after completing a successful build before calling ctest to start executing the tests. [#5180](https://github.com/microsoft/vscode-cmake-tools/issues/5180) [@mzhu48](https://github.com/mzhu48)
@@ -28,7 +29,9 @@ Bug Fixes:
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
+- Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
+- Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
 - Fix the status bar and `CMake: Build` still using a default build target after a configure removed it from the project, for example because it was renamed or deleted in `CMakeLists.txt`, so `CMake: Build` failed. The selection is now cleared, and `CMake: Build` builds the default target or the targets of the build preset. [#2365](https://github.com/microsoft/vscode-cmake-tools/issues/2365)
 
 ## 1.25.10
