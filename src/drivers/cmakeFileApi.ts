@@ -313,17 +313,23 @@ export async function loadIndexFile(replyPath: string): Promise<{ name: string; 
 }
 
 /**
- * Whether the given index file is still the current one of the reply folder, or the folder has no index file now. A
- * build directory that was replaced can have a new index file with any name, even the old one.
+ * Whether an index file is still the current one of its reply folder, another index file is current now, or the folder
+ * has no index file now.
  */
-export async function isCurrentIndexFile(replyPath: string, indexFile: { name: string; text: string }): Promise<boolean> {
+export type IndexFileState = 'current' | 'replaced' | 'missing';
+
+/**
+ * Checks whether the given index file is still the current one of the reply folder. A build directory that was
+ * replaced can have a new index file with any name, even the old one.
+ */
+export async function getIndexFileState(replyPath: string, indexFile: { name: string; text: string }): Promise<IndexFileState> {
     const files = await fs.exists(replyPath) ? await fs.readdir(replyPath) : [];
     const indexFiles = files.filter(filename => filename.startsWith('index-')).sort();
     if (indexFiles.length === 0) {
-        return true;
+        return 'missing';
     }
     const name = indexFiles[indexFiles.length - 1];
-    return name === indexFile.name && (await tryReadFile(path.join(replyPath, name)))?.toString() === indexFile.text;
+    return name === indexFile.name && (await tryReadFile(path.join(replyPath, name)))?.toString() === indexFile.text ? 'current' : 'replaced';
 }
 
 export async function loadCacheContent(filename: string): Promise<Map<string, cache.CacheEntry>> {

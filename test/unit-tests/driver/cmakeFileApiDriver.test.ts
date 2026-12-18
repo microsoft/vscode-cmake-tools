@@ -3,6 +3,7 @@ import { ConfigurationReader } from '@cmt/config';
 import * as fileApi from '@cmt/drivers/cmakeFileApi';
 import { CMakeFileApiDriver, CMakePreconditionProblemSolver } from '@cmt/drivers/drivers';
 import { CMakeGenerator, Kit } from '@cmt/kits/kit';
+import * as pr from '@cmt/pr';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -50,6 +51,7 @@ suite('CMake FileAPI driver code model updates', () => {
         const replyDir = path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
         fs.mkdirSync(replyDir, { recursive: true });
         const removeReplies = () => fs.readdirSync(replyDir).forEach(file => fs.rmSync(path.join(replyDir, file)));
+        const removeReplyDirectory = () => fs.rmSync(replyDir, { recursive: true, force: true });
         const writeReply = (reply: string, indexName: string = reply) => {
             removeReplies();
             fs.writeFileSync(path.join(replyDir, `index-${indexName}.json`), JSON.stringify({
@@ -57,7 +59,7 @@ suite('CMake FileAPI driver code model updates', () => {
                 objects: ['cache', 'codemodel', 'cmakeFiles'].map(kind => ({ kind, jsonFile: `${kind}-${reply}.json` }))
             }));
         };
-        return { binaryDir, writeReply, removeReplies };
+        return { binaryDir, writeReply, removeReplies, removeReplyDirectory };
     }
 
     function stubReplyObjects() {
@@ -228,11 +230,11 @@ suite('CMake FileAPI driver code model updates', () => {
     test('A read checks its reply again if another read published while it checked', async () => {
         stubReplyObjects();
         const checked = pause();
-        const checks = sinon.stub(fileApi, 'isCurrentIndexFile').callThrough();
+        const checks = sinon.stub(fileApi, 'getIndexFileState').callThrough();
         checks.onFirstCall().callsFake(async (replyPath: string, indexFile: any) => {
-            const current = await checks.wrappedMethod(replyPath, indexFile);
+            const state = await checks.wrappedMethod(replyPath, indexFile);
             await checked.wait();
-            return current;
+            return state;
         });
         const tree = buildTree('build');
         const { published, read } = driverFor(tree.binaryDir);
@@ -248,6 +250,76 @@ suite('CMake FileAPI driver code model updates', () => {
 
         expect(published).to.deep.equal(['fresh']);
     });
+
+    test('An older read does not replace the code model of a newer reply after the reply directory was deleted', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const older = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await older.wait();
+            return [replyOf(file)];
+        });
+        const tree = buildTree('build');
+        const { driver, published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply(olderReply);
+        const olderRead = read();
+        await older.reached;
+        tree.writeReply(newerReply);
+        await read();
+        // Like a clean configure, which deletes the reply directory before CMake writes the next reply.
+        tree.removeReplyDirectory();
+        older.open();
+        await olderRead;
+
+        expect(published).to.deep.equal([newerReply]);
+        expect(driver.cmakeFiles).to.deep.equal([newerReply]);
+    });
+
+    test('A read whose reply directory was deleted is still published if only another build directory published meanwhile', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const active = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await active.wait();
+            return [replyOf(file)];
+        });
+        const activeTree = buildTree('build-a');
+        const otherTree = buildTree('build-b');
+        const { published, read } = driverFor(activeTree.binaryDir);
+        activeTree.writeReply(olderReply);
+        otherTree.writeReply(newerReply);
+
+        const activeRead = read();
+        await active.reached;
+        await read(otherTree.binaryDir);
+        activeTree.removeReplyDirectory();
+        active.open();
+        await activeRead;
+
+        expect(published).to.deep.equal([newerReply, olderReply]);
+    });
+
+    for (const [listing, when] of [[1, 'to pick its index file'], [2, 'to check its index file again']] as const) {
+        test(`A read publishes nothing and does not fail if the reply directory is deleted right after the read lists it ${when}`, async () => {
+            stubReplyObjects();
+            const tree = buildTree('build');
+            const { driver, published, read } = driverFor(tree.binaryDir);
+            tree.writeReply(olderReply);
+            await read();
+            tree.writeReply(newerReply);
+            let listings = 0;
+            const readdir = sinon.stub(pr.fs, 'readdir').callsFake((async (replyPath: string) => {
+                const files = await (readdir as any).wrappedMethod(replyPath);
+                if (++listings === listing) {
+                    tree.removeReplyDirectory();
+                }
+                return files;
+            }) as any);
+
+            expect(await read()).to.equal(false);
+            expect(published).to.deep.equal([olderReply]);
+            expect(driver.cmakeFiles).to.deep.equal([olderReply]);
+        });
+    }
 
     test('A code model is published with the build directory it was read from, even if the active one changed meanwhile', async () => {
         const { codeModel } = stubReplyObjects();

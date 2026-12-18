@@ -3,7 +3,7 @@ import { CMakeExecutable } from '@cmt/cmakeExecutable';
 import { ConfigurationReader } from '@cmt/config';
 import {
     createQueryFileForApi,
-    isCurrentIndexFile,
+    getIndexFileState,
     loadCacheContent,
     loadCMakeFiles,
     loadConfigurationTargetMap,
@@ -15,6 +15,7 @@ import {
     CMakePreconditionProblemSolver,
     ExecutableTarget,
     Index,
+    IndexFileState,
     RichTarget,
     Target,
     NoGeneratorError
@@ -348,11 +349,29 @@ export class CMakeFileApiDriver extends CMakeDriver {
     }
 
     private toolchainWarningProvided: boolean = false;
-    // The number of code models published, so that a read checks its reply again if another read published meanwhile.
-    private codeModelPublishes: number = 0;
+    // The number of code models published for each build directory. A read checks its reply again if its build directory
+    // published another code model meanwhile, and doesn't replace one that was published while it read a removed reply.
+    private readonly codeModelPublishes = new Map<string, number>();
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
         // The active build directory can change while the reply is read, so take it now and publish it with the code model.
         const replyBinaryDir = binaryDir ?? this.binaryDir;
+        try {
+            return await this.loadCodeModel(replyBinaryDir);
+        } catch (e: any) {
+            // A clean configure or a deleted build directory can remove the reply while it is read. Then nothing is
+            // published, and the code model stays as it is.
+            if (e?.code === 'ENOENT') {
+                log.debug(localize('reply.removed.while.read', 'The CMake File API reply of {0} was removed while it was read.', replyBinaryDir));
+                return false;
+            }
+            throw e;
+        }
+    }
+
+    private async loadCodeModel(replyBinaryDir: string): Promise<boolean> {
+        const buildDirectory = util.platformNormalizePath(replyBinaryDir);
+        const publishes = () => this.codeModelPublishes.get(buildDirectory) ?? 0;
+        const publishesAtStart = publishes();
         const initialReplyPath = this.getCMakeReplyPath(replyBinaryDir);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
         const reply = await loadIndexFile(reply_path);
@@ -397,17 +416,18 @@ export class CMakeFileApiDriver extends CMakeDriver {
             const cmakeFiles = cmakefiles_obj ? await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile)) : [];
 
             // Reads of the File API reply can overlap, for example the read after a configure and the one that a change
-            // of CMakeCache.txt starts. Drop this read if its build directory has another reply by now.
-            let publishes: number;
-            let current: boolean;
+            // of CMakeCache.txt starts. Drop this read if its build directory has another reply by now, or has no reply
+            // now and published another code model since this read started.
+            let checkedPublishes: number;
+            let state: IndexFileState;
             do {
-                publishes = this.codeModelPublishes;
-                current = await isCurrentIndexFile(reply_path, reply);
-            } while (publishes !== this.codeModelPublishes);
-            if (!current) {
+                checkedPublishes = publishes();
+                state = await getIndexFileState(reply_path, reply);
+            } while (checkedPublishes !== publishes());
+            if (state === 'replaced' || (state === 'missing' && checkedPublishes !== publishesAtStart)) {
                 return true;
             }
-            this.codeModelPublishes++;
+            this.codeModelPublishes.set(buildDirectory, checkedPublishes + 1);
             this._generatorInformation = indexFile.cmake.generator;
             this._cache = cache;
             this._target_map = targetMap;
