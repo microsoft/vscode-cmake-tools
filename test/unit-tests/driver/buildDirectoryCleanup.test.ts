@@ -258,6 +258,31 @@ suite('Build directory cleanup', () => {
     });
 
     suite('Server cleanup recovery', () => {
+        test('a failed configure permits a new recovery but keeps old prompts stale', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+                const previousSource = path.join(path.dirname(source), 'previous');
+                fs.writeFileSync(path.join(build, 'CMakeCache.txt'), `CMAKE_HOME_DIRECTORY:INTERNAL=${previousSource}\n`);
+                const project = createRecoveryProject(folder, source, previousSource, build);
+                const prompt = openRecoveryPrompt(sandbox, 3);
+                const failure = new Error('configure failed');
+                const configure = sandbox.stub(project, 'configureInternal').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                configure.onFirstCall().rejects(failure);
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(prompt.messages.callCount).to.equal(2);
+
+                expect(await prompt.accept().then(() => undefined, error => error)).to.equal(failure);
+                await prompt.accept(1);
+                expect(remove.calledOnce).to.equal(true);
+                expect(configure.calledOnce).to.equal(true);
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(prompt.messages.callCount, 'recovery must be available after configure rejects').to.equal(3);
+                await prompt.accept(2);
+                expect(remove.calledTwice).to.equal(true);
+                expect(configure.calledTwice).to.equal(true);
+            });
+        });
+
         test('a driver request during cleanup validation cannot queue another recovery', async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
                 const previousSource = path.join(path.dirname(source), 'previous');
@@ -638,11 +663,11 @@ suite('Build directory cleanup', () => {
         });
     });
 
-    for (const failure of ['ordinary configure', 'configure cleanup', 'preset switch cleanup']) {
-        const refused = failure !== 'ordinary configure';
+    for (const failure of ['ordinary configure', 'ordinary build', 'configure cleanup', 'preset switch cleanup']) {
+        const refused = failure.endsWith('cleanup');
         const switchRefused = failure === 'preset switch cleanup';
         test(refused ? `stops a workflow and restores its preset after refused ${failure}`
-            : 'continues a workflow and restores its preset after an ordinary configure failure', async () => {
+            : `continues a workflow and restores its preset after an ${failure} failure`, async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
                 const original = { name: 'original' };
                 const workflowConfig = { name: 'workflow-config' };
@@ -656,7 +681,7 @@ suite('Build directory cleanup', () => {
                 sandbox.stub(driver, 'useCMakePresets').get(() => true);
                 sandbox.stub(driver, 'workflowPreset').get(() => workflowPreset);
                 const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
-                const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+                const runBuild = sandbox.stub().resolves({ exitCode: failure === 'ordinary build' ? 17 : 0 });
                 const runTest = sandbox.stub().resolves({ exitCode: 0 });
                 const runPackage = sandbox.stub().resolves(0);
                 const setBuild = sandbox.stub().resolves();
@@ -664,7 +689,7 @@ suite('Build directory cleanup', () => {
                 const setPackage = sandbox.stub().resolves();
                 const configureInternal = refused
                     ? sandbox.stub().callsFake(() => driver.cleanConfigure(ConfigureTrigger.workflow, []))
-                    : sandbox.stub().resolves({ exitCode: 1, resultType: ConfigureResultType.NormalOperation });
+                    : sandbox.stub().resolves({ exitCode: failure === 'ordinary configure' ? 1 : 0, resultType: ConfigureResultType.NormalOperation });
                 let selectedPreset = original;
                 const select = sandbox.stub().callsFake(async (name: string) => {
                     if (switchRefused && name === workflowConfig.name) {
@@ -894,6 +919,12 @@ suite('Build directory cleanup', () => {
                 Object.defineProperty(driver, 'expansionOptions', { value: {} });
                 const token = new vscode.CancellationTokenSource();
                 sandbox.stub(vscode.window, 'withProgress').callsFake((_options, task) => task({ report() {} }, token.token));
+                sandbox.stub(vscode.workspace, 'createFileSystemWatcher').returns({
+                    onDidChange: () => ({ dispose() {} }),
+                    onDidCreate: () => ({ dispose() {} }),
+                    onDidDelete: () => ({ dispose() {} }),
+                    dispose() {}
+                } as unknown as vscode.FileSystemWatcher);
                 const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
                 const getConfiguration = vscode.workspace.getConfiguration;
                 sandbox.stub(vscode.workspace, 'getConfiguration').callsFake((section, scope) => {
