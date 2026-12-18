@@ -281,10 +281,7 @@ export async function createQueryFileForApi(apiPath: string): Promise<string> {
     return queryFilePath;
 }
 
-/**
- * Loads the current reply index of the reply folder, the index file with the largest name.
- */
-export async function loadIndexFile(replyPath: string): Promise<{ name: string; text: string; index: Index.IndexFile } | null> {
+export async function loadIndexFile(replyPath: string): Promise<Index.IndexFile | null> {
     log.debug(`Read reply folder: ${replyPath}`);
     if (!await fs.exists(replyPath)) {
         return null;
@@ -303,33 +300,12 @@ export async function loadIndexFile(replyPath: string): Promise<{ name: string; 
         }
         return null;
     }
-    const name = indexFiles[indexFiles.length - 1];
-    const fileContent = await tryReadFile(path.join(replyPath, name));
+    const indexFilePath = path.join(replyPath, indexFiles[indexFiles.length - 1]);
+    const fileContent = await tryReadFile(indexFilePath);
     if (!fileContent) {
         return null;
     }
-    const text = fileContent.toString();
-    return { name, text, index: JSON.parse(text) as Index.IndexFile };
-}
-
-/**
- * Whether an index file is still the current one of its reply folder, another index file is current now, or the folder
- * has no index file now.
- */
-export type IndexFileState = 'current' | 'replaced' | 'missing';
-
-/**
- * Checks whether the given index file is still the current one of the reply folder. A build directory that was
- * replaced can have a new index file with any name, even the old one.
- */
-export async function getIndexFileState(replyPath: string, indexFile: { name: string; text: string }): Promise<IndexFileState> {
-    const files = await fs.exists(replyPath) ? await fs.readdir(replyPath) : [];
-    const indexFiles = files.filter(filename => filename.startsWith('index-')).sort();
-    if (indexFiles.length === 0) {
-        return 'missing';
-    }
-    const name = indexFiles[indexFiles.length - 1];
-    return name === indexFile.name && (await tryReadFile(path.join(replyPath, name)))?.toString() === indexFile.text ? 'current' : 'replaced';
+    return JSON.parse(fileContent.toString()) as Index.IndexFile;
 }
 
 export async function loadCacheContent(filename: string): Promise<Map<string, cache.CacheEntry>> {

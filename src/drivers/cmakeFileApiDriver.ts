@@ -3,7 +3,6 @@ import { CMakeExecutable } from '@cmt/cmakeExecutable';
 import { ConfigurationReader } from '@cmt/config';
 import {
     createQueryFileForApi,
-    getIndexFileState,
     loadCacheContent,
     loadCMakeFiles,
     loadConfigurationTargetMap,
@@ -15,7 +14,6 @@ import {
     CMakePreconditionProblemSolver,
     ExecutableTarget,
     Index,
-    IndexFileState,
     RichTarget,
     Target,
     NoGeneratorError
@@ -349,49 +347,31 @@ export class CMakeFileApiDriver extends CMakeDriver {
     }
 
     private toolchainWarningProvided: boolean = false;
-    // The number of code models published for each build directory. A read checks its reply again if its build directory
-    // published another code model meanwhile, and doesn't replace one that was published while it read a removed reply.
-    private readonly codeModelPublishes = new Map<string, number>();
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
-        // The active build directory can change while the reply is read, so take it now and publish it with the code model.
+        // The active build directory can change while the reply is read, so take it now and set it with the code model.
         const replyBinaryDir = binaryDir ?? this.binaryDir;
-        try {
-            return await this.loadCodeModel(replyBinaryDir);
-        } catch (e: any) {
-            // A clean configure or a deleted build directory can remove the reply while it is read. Then nothing is
-            // published, and the code model stays as it is.
-            if (e?.code === 'ENOENT') {
-                log.debug(localize('reply.removed.while.read', 'The CMake File API reply of {0} was removed while it was read.', replyBinaryDir));
-                return false;
-            }
-            throw e;
-        }
-    }
-
-    private async loadCodeModel(replyBinaryDir: string): Promise<boolean> {
-        const buildDirectory = util.platformNormalizePath(replyBinaryDir);
-        const publishes = () => this.codeModelPublishes.get(buildDirectory) ?? 0;
-        const publishesAtStart = publishes();
         const initialReplyPath = this.getCMakeReplyPath(replyBinaryDir);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
-        const reply = await loadIndexFile(reply_path);
-        if (reply) {
-            const indexFile = reply.index;
+        const indexFile = await loadIndexFile(reply_path);
+        if (indexFile) {
+            this._generatorInformation = indexFile.cmake.generator;
+
             // load cache
             const cache_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'cache');
             if (!cache_obj) {
                 throw Error('No cache object found');
             }
 
-            const cache = await loadCacheContent(path.join(reply_path, cache_obj.jsonFile));
+            this._cache = await loadCacheContent(path.join(reply_path, cache_obj.jsonFile));
 
             // load targets
             const codemodel_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'codemodel');
             if (!codemodel_obj) {
                 throw Error('No code model object found');
             }
-            const targetMap = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
-            const codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
+            this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
+            this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
+            this._codeModelBinaryDir = replyBinaryDir;
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -406,37 +386,22 @@ export class CMakeFileApiDriver extends CMakeDriver {
                         'This version of CMake does not support the "toolchains" object kind. Compiler paths will be determined by reading CMakeCache.txt.'));
                 }
             } else {
-                if (codeModelContent) {
-                    codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
+                if (this._codeModelContent) {
+                    this._codeModelContent.toolchains = await loadToolchains(path.join(reply_path, toolchains_obj.jsonFile));
                 }
             }
 
             // load cmake files if available
             const cmakefiles_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'cmakeFiles');
-            const cmakeFiles = cmakefiles_obj ? await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile)) : [];
-
-            // Reads of the File API reply can overlap, for example the read after a configure and the one that a change
-            // of CMakeCache.txt starts. Drop this read if its build directory has another reply by now, or has no reply
-            // now and published another code model since this read started.
-            let checkedPublishes: number;
-            let state: IndexFileState;
-            do {
-                checkedPublishes = publishes();
-                state = await getIndexFileState(reply_path, reply);
-            } while (checkedPublishes !== publishes());
-            if (state === 'replaced' || (state === 'missing' && checkedPublishes !== publishesAtStart)) {
-                return true;
+            if (cmakefiles_obj) {
+                this._cmakeFiles = await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile));
+            } else {
+                this._cmakeFiles = [];
             }
-            this.codeModelPublishes.set(buildDirectory, checkedPublishes + 1);
-            this._generatorInformation = indexFile.cmake.generator;
-            this._cache = cache;
-            this._target_map = targetMap;
-            this._cmakeFiles = cmakeFiles;
-            this._codeModelContent = codeModelContent;
-            this._codeModelBinaryDir = replyBinaryDir;
-            this._codeModelChanged.fire(codeModelContent);
+
+            this._codeModelChanged.fire(this._codeModelContent);
         }
-        return reply !== null;
+        return indexFile !== null;
     }
 
     private _codeModelContent: codeModel.CodeModelContent | null = null;
