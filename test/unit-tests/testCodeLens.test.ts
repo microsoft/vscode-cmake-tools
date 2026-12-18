@@ -156,7 +156,7 @@ suite('CTest CodeLens routing', () => {
         }
     });
 
-    for (const [platform, expectedLenses] of [['darwin', 2], ['win32', 2], ['linux', 0]] as const) {
+    for (const [platform, expectedLenses] of [['darwin', 2], ['win32', 2], ['linux', 2]] as const) {
         test(`discovered and parsed locations match differently cased editor paths on ${platform} as expected`, () => {
             const rootPath = vscode.Uri.file(root).fsPath;
             const source = path.join(rootPath, 'folder-a', 'Source');

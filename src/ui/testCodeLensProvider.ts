@@ -240,7 +240,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 
     private normalizeSourcePath(filePath: string): string {
         const normalized = normalizePath(filePath, { normUnicode: 'platform' });
-        return process.platform === 'win32' || process.platform === 'darwin' ? normalized.toLowerCase() : normalized;
+        return normalized.toLowerCase();
     }
 
     private normalizeTestName(testName: string): string {
