@@ -54,7 +54,7 @@ import { shouldUsePinnedVsInstanceCMake, vsBundledCMakePath } from '@cmt/vsInsta
 import { ProjectController } from '@cmt/projectController';
 import { MessageItem } from 'vscode';
 import { DebugTrackerFactory, DebuggerInformation, getDebuggerPipeName } from '@cmt/debug/cmakeDebugger/debuggerConfigureDriver';
-import { BuildDirectoryDeletionError, NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
+import { BuildDirectoryDeletionError, isBuildDirectoryDeletionRefusal, NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
 
 import { CommandResult, ConfigurationType } from 'vscode-cmake-tools';
 
@@ -974,7 +974,8 @@ export class CMakeProject {
         this.recheckDriverOperations?.();
     }
     private _cmakeDriver: Promise<CMakeDriver | null> = Promise.resolve(null);
-    private cacheRecoveryGeneration = {};
+    // An active recovery has no generation a new prompt can claim.
+    private cacheRecoveryGeneration: object | undefined = {};
 
     /**
      * This object manages the CMake Cache Editor GUI
@@ -1903,6 +1904,9 @@ export class CMakeProject {
                     this.cmakeDriver = Promise.resolve(null);
                     if (e instanceof BadHomeDirectoryError) {
                         const recoveryGeneration = this.cacheRecoveryGeneration;
+                        if (!recoveryGeneration) {
+                            return null;
+                        }
                         void vscode.window
                             .showErrorMessage(
                                 localize('source.directory.does.not.match', 'The source directory {0} does not match the source directory in the CMake cache: {1}.  You will need to run a clean-configure to configure this project.', `"${e.expecting}"`, e.cached),
@@ -1917,54 +1921,11 @@ export class CMakeProject {
                                         if (this.isDisposed || recoveryGeneration !== this.cacheRecoveryGeneration) {
                                             return;
                                         }
-                                        this.cacheRecoveryGeneration = {};
-                                        const buildDirectory = path.dirname(e.badCachePath);
-                                        if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
-                                            const currentSourceDirectory = this.sourceDir;
-                                            if (util.platformNormalizePath(currentSourceDirectory) !== util.platformNormalizePath(e.expecting)) {
-                                                new BuildDirectoryDeletionError(localize(
-                                                    'build.directory.deletion.source.changed', 'Cannot delete build directory "{0}" because the source directory changed. Run configure again for the current project.', buildDirectory
-                                                )).report();
-                                                return;
-                                            }
-                                            const protectedSources = this.getLoadedSourceDirectories();
-                                            if (isAbsoluteHostPath(e.cached)) {
-                                                protectedSources.push(e.cached);
-                                            }
-                                            try {
-                                                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath, {
-                                                    additionalProtectedDirectories: protectedSources,
-                                                    isCancelled: () => this.isDisposed
-                                                });
-                                            } catch (error) {
-                                                if (error instanceof BuildDirectoryDeletionError) {
-                                                    if (!this.isDisposed) {
-                                                        error.report();
-                                                    }
-                                                    return;
-                                                }
-                                                throw error;
-                                            }
-                                            if (!this.isDisposed) {
-                                                await this.configureInternal(ConfigureTrigger.badHomeDir);
-                                            }
-                                            return;
-                                        }
+                                        this.cacheRecoveryGeneration = undefined;
                                         try {
-                                            await fs.unlink(e.badCachePath);
-                                        } catch (e2: any) {
-                                            log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, e2));
-                                        }
-                                        if (this.isDisposed) {
-                                            return;
-                                        }
-                                        try {
-                                            await fs.rmdir(path.join(buildDirectory, 'CMakeFiles'));
-                                        } catch (e2: any) {
-                                            log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, e2));
-                                        }
-                                        if (!this.isDisposed) {
-                                            await this.cleanConfigure(ConfigureTrigger.badHomeDir);
+                                            await this.recoverFromBadHomeDirectory(e);
+                                        } finally {
+                                            this.cacheRecoveryGeneration = {};
                                         }
                                     });
                                 }
@@ -1983,6 +1944,57 @@ export class CMakeProject {
 
             return this.cmakeDriver;
         });
+    }
+
+    private async recoverFromBadHomeDirectory(e: BadHomeDirectoryError) {
+        const buildDirectory = path.dirname(e.badCachePath);
+        if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
+            const currentSourceDirectory = this.sourceDir;
+            if (util.platformNormalizePath(currentSourceDirectory) !== util.platformNormalizePath(e.expecting)) {
+                new BuildDirectoryDeletionError(localize(
+                    'build.directory.deletion.source.changed', 'Cannot delete build directory "{0}" because the source directory changed. Run configure again for the current project.', buildDirectory
+                )).report();
+                return;
+            }
+            const protectedSources = this.getLoadedSourceDirectories();
+            if (isAbsoluteHostPath(e.cached)) {
+                protectedSources.push(e.cached);
+            }
+            try {
+                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath, {
+                    additionalProtectedDirectories: protectedSources,
+                    isCancelled: () => this.isDisposed
+                });
+            } catch (error) {
+                if (error instanceof BuildDirectoryDeletionError) {
+                    if (!this.isDisposed) {
+                        error.report();
+                    }
+                    return;
+                }
+                throw error;
+            }
+            if (!this.isDisposed) {
+                await this.configureInternal(ConfigureTrigger.badHomeDir);
+            }
+            return;
+        }
+        try {
+            await fs.unlink(e.badCachePath);
+        } catch (error) {
+            log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, String(error)));
+        }
+        if (this.isDisposed) {
+            return;
+        }
+        try {
+            await fs.rmdir(path.join(buildDirectory, 'CMakeFiles'));
+        } catch (error) {
+            log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, String(error)));
+        }
+        if (!this.isDisposed) {
+            await this.cleanConfigure(ConfigureTrigger.badHomeDir);
+        }
     }
 
     /**
@@ -2834,6 +2846,9 @@ export class CMakeProject {
         if (configResult === null) {
             throw new Error(localize('unable.to.configure', 'Build failed: Unable to configure the project'));
         } else if (configResult.exitCode !== 0) {
+            if (isBuildDirectoryDeletionRefusal(configResult)) {
+                return configResult;
+            }
             return {
                 exitCode: configResult.exitCode,
                 stdout: configResult.stdout,
@@ -3419,7 +3434,11 @@ export class CMakeProject {
         // output channel for its implicit pre-build; build failures still surface via showChannel(true).
         const buildResult = await this.build(buildTargets, false, false, undefined, isAutomatic);
         if (buildResult.exitCode !== 0) {
-            throw new Error(localize('build.failed', 'Build failed.'));
+            const message = localize('build.failed', 'Build failed.');
+            if (fromWorkflow && isBuildDirectoryDeletionRefusal(buildResult)) {
+                throw new BuildDirectoryDeletionError(buildResult.stderr || message, buildResult.resultType);
+            }
+            throw new Error(message);
         }
 
         const drv = await this.getCMakeDriverInstance();
@@ -3437,10 +3456,12 @@ export class CMakeProject {
 
     async cpack(fromWorkflow: boolean = false): Promise<number> {
         this.isBusy.set(true);
-        const drv = await this.preTest(fromWorkflow);
-        const retc = await this.cPackageController.runCPack(drv);
-        this.isBusy.set(false);
-        return retc;
+        try {
+            const drv = await this.preTest(fromWorkflow);
+            return await this.cPackageController.runCPack(drv);
+        } finally {
+            this.isBusy.set(false);
+        }
     }
 
     async workflow(): Promise<number> {

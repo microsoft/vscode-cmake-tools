@@ -121,6 +121,7 @@ function createRecoveryProject(folder: vscode.WorkspaceFolder, source: string, c
         sourceDir: { value: source },
         getCMakeExecutable: { value: async () => ({ isPresent: true }) },
         cmakeDriver: { value: Promise.resolve(null), writable: true },
+        cacheRecoveryGeneration: { value: {}, writable: true },
         startNewCMakeDriver: {
             value: async () => {
                 throw new BadHomeDirectoryError(cachedSource, source, path.join(build, 'CMakeCache.txt'));
@@ -157,6 +158,7 @@ suite('Build directory cleanup', () => {
             sourceDir: { get: () => currentSource },
             getCMakeExecutable: { value: async () => ({ isPresent: true }) },
             cmakeDriver: { value: Promise.resolve(null), writable: true },
+            cacheRecoveryGeneration: { value: {}, writable: true },
             startNewCMakeDriver: {
                 value: async () => {
                     throw new BadHomeDirectoryError('cached-source', source, path.join(build, 'CMakeCache.txt'));
@@ -256,6 +258,60 @@ suite('Build directory cleanup', () => {
     });
 
     suite('Server cleanup recovery', () => {
+        test('a driver request during cleanup validation cannot queue another recovery', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+                const previousSource = path.join(path.dirname(source), 'previous');
+                fs.mkdirSync(previousSource);
+                const cache = `CMAKE_HOME_DIRECTORY:INTERNAL=${previousSource}\n`;
+                const cachePath = path.join(build, 'CMakeCache.txt');
+                fs.writeFileSync(cachePath, cache);
+                const project = createRecoveryProject(folder, source, previousSource, build);
+                const prompt = openRecoveryPrompt(sandbox, 2);
+                let startValidation!: () => void;
+                let finishValidation!: () => void;
+                const validationStarted = new Promise<void>(resolve => startValidation = resolve);
+                const validationCanFinish = new Promise<void>(resolve => finishValidation = resolve);
+                const readCache = sandbox.stub(cmakeFs, 'readFile').withArgs(cachePath).callsFake(() => fs.promises.readFile(cachePath, 'utf8'));
+                readCache.onFirstCall().callsFake(async () => {
+                    startValidation();
+                    await validationCanFinish;
+                    return cache;
+                });
+                let startConfigure!: () => void;
+                let finishConfigure!: () => void;
+                const configureStarted = new Promise<void>(resolve => startConfigure = resolve);
+                const configureCanFinish = new Promise<void>(resolve => finishConfigure = resolve);
+                const configure = sandbox.stub(project, 'configureInternal').resolves();
+                configure.onFirstCall().callsFake(async () => {
+                    fs.writeFileSync(cachePath, `CMAKE_HOME_DIRECTORY:INTERNAL=${source}\n`);
+                    startConfigure();
+                    await configureCanFinish;
+                    return { exitCode: 0, resultType: ConfigureResultType.NormalOperation };
+                });
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+
+                const first = prompt.accept();
+                try {
+                    await validationStarted;
+                    expect(await project.getCMakeDriverInstance()).to.equal(null);
+                    finishValidation();
+                    await configureStarted;
+                    if (prompt.messages.callCount === 2) {
+                        await prompt.accept(1);
+                    }
+                    expect(remove.callCount, 'a prompt requested during validation must not remove the live build').to.equal(1);
+                    expect(configure.calledOnce).to.equal(true);
+                    expect(prompt.messages.calledOnce).to.equal(true);
+                } finally {
+                    finishValidation();
+                    finishConfigure();
+                    await first;
+                }
+                expect(await project.getCMakeDriverInstance()).to.equal(null);
+                expect(prompt.messages.callCount, 'recovery is available again once the first configure settles').to.equal(2);
+            });
+        });
+
         test('a second cache recovery prompt cannot clean while the first is configuring', async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
                 const previousSource = path.join(path.dirname(source), 'previous');
@@ -745,20 +801,27 @@ suite('Build directory cleanup', () => {
         });
     }
 
-    for (const generatorChanged of [true, false]) {
-        test(generatorChanged ? 'workflow stops when saving a preset edit triggers refused cleanup'
+    for (const saveDuring of ['configure', 'ordinary configure', 'build', 'test', 'package'] as const) {
+        const beforeConfigure = saveDuring === 'configure' || saveDuring === 'ordinary configure';
+        const generatorChanged = saveDuring !== 'ordinary configure';
+        test(generatorChanged ? `workflow stops after refused autosave cleanup during ${saveDuring}`
             : 'workflow configures with an ordinary preset edit saved before configure', async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
                 const original = { name: 'original', generator: 'Ninja', binaryDir: lightNormalizePath(build) };
                 const edited = { ...original, generator: generatorChanged ? 'Ninja Multi-Config' : original.generator, description: 'Saved edit' };
                 const workflow: preset.WorkflowPreset = {
-                    name: 'workflow', steps: [{ type: 'configure', name: original.name }, { type: 'build', name: 'build' }]
+                    name: 'workflow',
+                    steps: beforeConfigure ? [{ type: 'configure', name: original.name }, { type: 'build', name: 'build' }] : [
+                        { type: 'configure', name: original.name }, { type: saveDuring, name: 'step' }, { type: 'build', name: 'later' }
+                    ]
                 };
                 const presetsFile = path.join(build, 'CMakePresets.json');
                 const writePresets = (configurePreset: preset.ConfigurePreset) => fs.writeFileSync(presetsFile, JSON.stringify({
                     version: 6,
                     configurePresets: [configurePreset],
-                    buildPresets: [{ name: 'build', configurePreset: original.name }],
+                    buildPresets: ['build', 'step', 'later'].map(name => ({ name, configurePreset: original.name })),
+                    testPresets: [{ name: 'step', configurePreset: original.name }],
+                    packagePresets: [{ name: 'step', configurePreset: original.name }],
                     workflowPresets: [workflow]
                 }));
                 writePresets(original);
@@ -767,15 +830,28 @@ suite('Build directory cleanup', () => {
                 const unlink = sandbox.stub(cmakeFs, 'unlink').withArgs(cachePath).resolves();
 
                 const driver = createFileApiCleanupDriver(build, original.binaryDir, folder);
-                const config = { deleteBuildDirOnCleanConfigure: true, saveBeforeBuild: true, configureOnEdit: false, onChange: () => ({ dispose() {} }) };
+                const config = { deleteBuildDirOnCleanConfigure: true, saveBeforeBuild: true, configureOnEdit: !beforeConfigure, onChange: () => ({ dispose() {} }) };
                 Object.assign(driver, { config, _workflowPreset: workflow });
                 sandbox.stub(driver, 'useCMakePresets').get(() => true);
                 sandbox.stub(driver, 'shouldUseCachedConfiguration').returns(false);
                 sandbox.stub(driver, 'asyncDispose').resolves();
-                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
-                const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+                const document = { uri: vscode.Uri.file(presetsFile), isDirty: beforeConfigure };
+                const configure = sandbox.stub(driver, 'configure').callsFake(async () => {
+                    if (!beforeConfigure) {
+                        document.isDirty = true;
+                    }
+                    return { exitCode: 0, resultType: ConfigureResultType.NormalOperation };
+                });
+                const buildProcess = sandbox.stub(driver, 'build').resolves(0);
+                const testProcess = sandbox.stub().resolves({ exitCode: 0 });
+                const packageProcess = sandbox.stub().resolves(0);
                 const resultEvent = sandbox.stub();
                 const rememberPreset = sandbox.stub().resolves();
+                const activeBuildPreset = new Property<preset.BuildPreset | null>(null);
+                const selectBuild = sandbox.stub().callsFake(async (name: string | null) => {
+                    activeBuildPreset.set(name === null ? null : { name, configurePreset: original.name });
+                });
+                const busy = new Property(false);
                 const dispose = () => {};
                 const project: CMakeProject = Object.create(CMakeProject.prototype, {
                     cmakeDriver: { value: Promise.resolve(null), writable: true },
@@ -785,13 +861,17 @@ suite('Build directory cleanup', () => {
                     sourceDir: { value: build },
                     useCMakePresets: { value: true },
                     _configurePreset: { value: new Property<preset.ConfigurePreset | null>(null) },
-                    _buildPreset: { value: new Property(null) },
+                    _buildPreset: { value: activeBuildPreset },
                     _testPreset: { value: new Property(null) },
                     _packagePreset: { value: new Property(null) },
                     _workflowPreset: { value: new Property(workflow) },
                     statusMessage: { value: new Property('') },
+                    isBusy: { value: busy },
                     getCMakePathofProject: { value: async () => '' },
                     getCMakeDriverInstance: { value: async () => driver },
+                    binaryDir: { value: Promise.resolve(build) },
+                    needsReconfigure: { value: async () => false },
+                    getDefaultBuildTargets: { value: async () => [] },
                     workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
                         getProjectForFolder: async () => project
                     } as unknown as ProjectController) },
@@ -802,12 +882,14 @@ suite('Build directory cleanup', () => {
                     refreshTestsAfterConfigure: { value: async () => {} },
                     onReconfiguredEmitter: { value: { fire() {} } },
                     _onConfigureResultEmitter: { value: { fire: resultEvent } },
-                    setBuildPreset: { value: async () => {} },
+                    setBuildPreset: { value: selectBuild },
                     setTestPreset: { value: async () => {} },
                     setPackagePreset: { value: async () => {} },
                     setWorkflowPreset: { value: async () => {} },
-                    runBuild: { value: runBuild }
+                    cTestController: { value: { runCTest: testProcess } },
+                    cPackageController: { value: { runCPack: packageProcess } }
                 });
+                const runBuild = sandbox.spy(project, 'runBuild');
                 Object.defineProperty(driver, 'onProgress', { value: () => ({ dispose }) });
                 Object.defineProperty(driver, 'expansionOptions', { value: {} });
                 const token = new vscode.CancellationTokenSource();
@@ -821,11 +903,13 @@ suite('Build directory cleanup', () => {
                         get: (key: string) => key === 'useVsDeveloperEnvironment' ? 'never' : settings.get(key)
                     } : settings;
                 });
-                const document = { uri: vscode.Uri.file(presetsFile), isDirty: true } as vscode.TextDocument;
-                sandbox.stub(vscode.workspace, 'textDocuments').get(() => [document]);
-                const save = sandbox.stub(vscode.workspace, 'saveAll').callsFake(async () => {
-                    writePresets(edited);
-                    Object.assign(document, { isDirty: false });
+                sandbox.stub(vscode.workspace, 'textDocuments').get(() => [document as vscode.TextDocument]);
+                const saveEdit = sandbox.spy(writePresets);
+                sandbox.stub(vscode.workspace, 'saveAll').callsFake(async () => {
+                    if (document.isDirty) {
+                        saveEdit(edited);
+                        document.isDirty = false;
+                    }
                     return true;
                 });
                 let controller: PresetsController | undefined;
@@ -837,14 +921,17 @@ suite('Build directory cleanup', () => {
                     rememberPreset.resetHistory();
 
                     const exitCode = await project.workflow();
-                    const result: ConfigureResult = resultEvent.firstCall.args[0];
-                    expect({ resultType: result.resultType, builds: runBuild.callCount, removals: remove.callCount, unlinks: unlink.callCount })
+                    const result: Partial<ConfigureResult> = beforeConfigure ? resultEvent.firstCall.args[0] : await runBuild.firstCall.returnValue;
+                    expect({ resultType: result.resultType, builds: buildProcess.callCount, removals: remove.callCount, unlinks: unlink.callCount })
                         .to.deep.equal({ resultType: generatorChanged ? ConfigureResultType.BuildDirectoryDeletionRefused : ConfigureResultType.NormalOperation,
                             builds: generatorChanged ? 0 : 1, removals: 0, unlinks: 0 });
                     expect(resultEvent.calledOnce).to.equal(true);
-                    expect(save.calledOnce).to.equal(true);
+                    expect(saveEdit.calledOnce).to.equal(true);
                     expect(project.configurePreset?.name, 'restore the original selection after reset').to.equal(original.name);
-                    expect(configure.callCount).to.equal(generatorChanged ? 0 : 1);
+                    expect(configure.callCount).to.equal(generatorChanged && beforeConfigure ? 0 : 1);
+                    expect(selectBuild.calledWith('later')).to.equal(false);
+                    expect(testProcess.called || packageProcess.called).to.equal(false);
+                    expect(busy.value).to.equal(false);
                     if (generatorChanged) {
                         expect(result.exitCode).not.to.equal(0);
                         expect(result.stderr).to.contain(build).and.contain(remedy);

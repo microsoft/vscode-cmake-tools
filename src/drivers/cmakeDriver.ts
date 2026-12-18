@@ -102,6 +102,10 @@ export interface ConfigureResult extends CommandResult {
     resultType: ConfigureResultType;
 }
 
+export function isBuildDirectoryDeletionRefusal(result: CommandResult & Partial<ConfigureResult>): result is ConfigureResult {
+    return result.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
+}
+
 export type CMakePreconditionProblemSolver = (e: CMakePreconditionProblems, config?: ConfigurationReader) => Promise<boolean>;
 
 function nullableValueToString(arg: any | null | undefined): string {

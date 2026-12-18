@@ -1,6 +1,6 @@
 import { DirectoryContext } from '@cmt/workspace';
 import * as vscode from 'vscode';
-import { CMakeDriver, ConfigureResultType } from '@cmt/drivers/drivers';
+import { BuildDirectoryDeletionError, CMakeDriver, ConfigureResultType, isBuildDirectoryDeletionRefusal } from '@cmt/drivers/drivers';
 import * as nls from 'vscode-nls';
 import { ConfigureType } from '@cmt/cmakeProject';
 import { WorkflowPreset, ConfigurePreset, BuildPreset, TestPreset, PackagePreset, getPresetByName, allConfigurePresets, allBuildPresets, allTestPresets, allPackagePresets } from '@cmt/presets/preset';
@@ -13,6 +13,18 @@ const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 import * as logging from '@cmt/logging';
 import { ConfigureTrigger } from '@cmt/cmakeProject';
 const log = logging.createLogger('workflow');
+
+async function didImplicitBuildRefuseCleanup(run: () => Promise<unknown>): Promise<boolean> {
+    try {
+        await run();
+        return false;
+    } catch (error) {
+        if (error instanceof BuildDirectoryDeletionError && error.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
+            return true;
+        }
+        throw error;
+    }
+}
 
 /**
  * The WorkflowDriver class is responsible for managing and executing workflows
@@ -149,7 +161,7 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.runBuild();
+                    cleanupRefused = isBuildDirectoryDeletionRefusal(await prj.runBuild());
 
                     break;
 
@@ -169,7 +181,7 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.ctest(/*fromWorkflow = */ true);
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(() => prj.ctest(true /*fromWorkflow*/));
 
                     break;
 
@@ -189,7 +201,7 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    await prj.cpack(true /*fromWorkflow*/);
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(() => prj.cpack(true /*fromWorkflow*/));
 
                     break;
             }
