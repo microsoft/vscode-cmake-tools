@@ -114,6 +114,31 @@ suite('[buildDirectoryGuard]', () => {
         expect((await checkBuildDirectoryDeletion('\\\\?\\UNC\\server\\share', [source], { realpath: value => value }, path.win32)).kind).to.equal('root');
     });
 
+    test('refuses cross-root Windows comparisons involving a network path', async () => {
+        const build = 'C:\\workspace\\build';
+        const fileSystem = { realpath: (value: string) => value };
+        for (const network of [
+            '\\\\localhost\\C$\\workspace\\build',
+            '\\\\?\\UNC\\localhost\\C$\\workspace\\build',
+            '//localhost/C$/workspace/build',
+            '\\\\wsl$\\Ubuntu\\mnt\\c\\workspace\\build',
+            '\\\\wsl.localhost\\Ubuntu\\mnt\\c\\workspace\\build'
+        ]) {
+            expect(await checkBuildDirectoryDeletion(build, [network], fileSystem, path.win32))
+                .to.deep.equal({ kind: 'unresolved', path: network });
+            expect(await checkBuildDirectoryDeletion(network, [build], fileSystem, path.win32))
+                .to.deep.equal({ kind: 'unresolved', path: build });
+        }
+    });
+
+    test('allows Windows cleanup on a separate local directory or drive', async () => {
+        const build = 'C:\\workspace\\build';
+        const fileSystem = { realpath: (value: string) => value };
+        for (const source of ['C:\\workspace\\source', 'D:\\workspace\\build']) {
+            expect((await checkBuildDirectoryDeletion(build, [source], fileSystem, path.win32)).kind).to.equal('allowed');
+        }
+    });
+
     suite('Windows WSL UNC paths', () => {
         const current = '\\\\wsl.localhost\\Ubuntu\\project';
         const legacy = '\\\\wsl$\\Ubuntu\\project';
@@ -127,8 +152,11 @@ suite('[buildDirectoryGuard]', () => {
         test('protects descendants across the WSL authorities without conflating distros or prefixes', async () => {
             expect((await checkBuildDirectoryDeletion(legacy, [path.win32.join(current, 'source')], fileSystem, path.win32)).kind).to.equal('protected');
             expect((await checkBuildDirectoryDeletion(current, [path.win32.join(current, 'source')], fileSystem, path.win32)).kind).to.equal('protected');
-            for (const unrelated of ['\\\\wsl.localhost\\Debian\\project\\source', '\\\\wsl.localhost\\Ubuntu\\project-extra', '\\\\server\\Ubuntu\\project']) {
-                expect((await checkBuildDirectoryDeletion(legacy, [unrelated], fileSystem, path.win32)).kind).to.equal('allowed');
+            const unrelated = '\\\\wsl.localhost\\Ubuntu\\project-extra';
+            expect((await checkBuildDirectoryDeletion(legacy, [unrelated], fileSystem, path.win32)).kind).to.equal('allowed');
+            for (const distinctRoot of ['\\\\wsl.localhost\\Debian\\project\\source', '\\\\server\\Ubuntu\\project']) {
+                expect(await checkBuildDirectoryDeletion(legacy, [distinctRoot], fileSystem, path.win32))
+                    .to.deep.equal({ kind: 'unresolved', path: distinctRoot });
             }
         });
     });

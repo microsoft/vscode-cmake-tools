@@ -90,12 +90,13 @@ function windowsComparisonRoot(root: string): string {
     return root.toLowerCase().replace(/^\\\\wsl\$\\/, '\\\\wsl.localhost\\');
 }
 
-async function windowsContains(build: string, target: string, fileSystem: GuardFileSystem): Promise<boolean> {
+async function windowsContains(build: string, target: string, fileSystem: GuardFileSystem): Promise<boolean | undefined> {
     const pathApi = path.win32;
     const buildRoot = pathApi.parse(build).root;
     const targetRoot = pathApi.parse(target).root;
     if (windowsComparisonRoot(buildRoot) !== windowsComparisonRoot(targetRoot)) {
-        return false;
+        // A share can expose the same files as a drive or a different share.
+        return buildRoot.startsWith('\\\\') || targetRoot.startsWith('\\\\') ? undefined : false;
     }
     const buildParts = build.slice(buildRoot.length).split('\\').filter(Boolean);
     const targetParts = target.slice(targetRoot.length).split('\\').filter(Boolean);
@@ -207,6 +208,9 @@ export async function checkBuildDirectoryDeletion(
                 && absoluteDirectory(await fileSystem.realpath(protectedDirectory), pathApi);
             if (canonical) {
                 const contains = windows ? await windowsContains(build, canonical, fileSystem) : isAncestorOrSame(build, canonical, pathApi);
+                if (contains === undefined) {
+                    return { kind: 'unresolved', path: protectedDirectory };
+                }
                 if (contains || (identity && buildIdentity !== undefined && await matchesProtectedAncestor(identity, buildIdentity, canonical, pathApi))) {
                     return { kind: 'protected', path: canonical };
                 }

@@ -445,6 +445,43 @@ suite('Build directory cleanup', () => {
         });
     }
 
+    for (const fromCache of [false, true]) {
+        test(`full clean refuses raw UNC from ${fromCache ? 'the cached source' : 'a workspace folder'}`, async function () {
+            if (process.platform !== 'win32') {
+                this.skip();
+            }
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
+                if (!/^[a-z]:\\/i.test(build)) {
+                    this.skip();
+                }
+                const unc = path.win32.join('\\\\localhost', `${build[0]}$`, build.slice(3));
+                const cachePath = path.join(build, 'CMakeCache.txt');
+                const cache = `CMAKE_HOME_DIRECTORY:INTERNAL=${fromCache ? unc : source}\n`;
+                fs.writeFileSync(cachePath, cache);
+                if (!fromCache) {
+                    const networkFolder = { uri: vscode.Uri.file(unc), name: 'network workspace', index: 1 };
+                    sandbox.stub(vscode.workspace, 'workspaceFolders').get(() => [folder, networkFolder]);
+                }
+
+                const check = buildDirectoryGuard.checkBuildDirectoryDeletion;
+                // Preserve both provider spellings without performing network I/O; the cache reader still reads the local fixture.
+                sandbox.stub(buildDirectoryGuard, 'checkBuildDirectoryDeletion').callsFake((directory, protectedPaths, _fs, _path, readSource) =>
+                    check(directory, protectedPaths, { realpath: value => value }, path.win32, readSource)
+                );
+                const driver = createFileApiCleanupDriver(source, build, folder);
+                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+
+                const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+                expect(remove.called, 'cleanup must not remove the unverified workspace or cached source').to.equal(false);
+                expect(result.resultType).to.equal(ConfigureResultType.BuildDirectoryDeletionRefused);
+                expect(result.stderr).to.contain('could not verify its relationship').and.contain(unc).and.contain(remedy);
+                expect(configure.called).to.equal(false);
+                expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
+            });
+        });
+    }
+
     test('full clean refuses an unreadable cache in an otherwise separate build directory', async () => {
         await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
             const cachePath = path.join(build, 'CMakeCache.txt');
@@ -625,6 +662,81 @@ suite('Build directory cleanup', () => {
                     }
                     expect(remove.called).to.equal(false);
                     expect(configure.called).to.equal(false);
+                } finally {
+                    preset.setExpandedPresets(folder.uri.fsPath, undefined);
+                }
+            });
+        });
+    }
+
+    for (const server of [true, false]) {
+        test(`a ${server ? 'CMake Server' : 'File API'} workflow restores its preset after a refused switch`, async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                const original = { name: 'original', generator: 'Ninja', binaryDir: build };
+                const next = { ...original, name: 'workflow-config', generator: 'Ninja Multi-Config' };
+                const workflow: preset.WorkflowPreset = {
+                    name: 'workflow', steps: [{ type: 'configure', name: next.name }, { type: 'build', name: 'build' }]
+                };
+                const property = <T>(value: T) => ({
+                    value,
+                    set(nextValue: T) {
+                        this.value = nextValue;
+                    }
+                });
+                const disposable = { dispose() {} };
+                const restart = sandbox.stub().rejects(new Error('A refused switch must not restart the server'));
+                const driver: CMakeDriver = Object.create(server ? CMakeServerDriver.prototype : CMakeFileApiDriver.prototype, {
+                    sourceDir: { value: build },
+                    binaryDir: { value: build },
+                    workspaceFolder: { value: folder.uri.fsPath },
+                    config: { value: { deleteBuildDirOnCleanConfigure: true } },
+                    useCMakePresets: { value: true },
+                    _configurePreset: { value: original, writable: true },
+                    _workflowPreset: { value: workflow, writable: true },
+                    _generator: { value: { name: original.generator }, writable: true },
+                    _cmsClient: { value: Promise.resolve({ ended: false, shutdownAsync: sandbox.stub().resolves() }) },
+                    _codeModelChanged: { value: disposable },
+                    _progressEmitter: { value: disposable },
+                    _cacheWatcher: { value: disposable },
+                    _startNewClient: { value: restart }
+                });
+                const switchPreset = sandbox.spy(driver, 'setConfigurePreset');
+                const rememberPreset = sandbox.stub().resolves();
+                const configure = sandbox.stub().resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+                const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                    cmakeDriver: { value: Promise.resolve(driver), writable: true },
+                    workspaceContext: { value: { folder, state: { setConfigurePresetName: rememberPreset } } },
+                    _configurePreset: { value: property<preset.ConfigurePreset | null>(original) },
+                    _buildPreset: { value: property(null) },
+                    _testPreset: { value: property(null) },
+                    _packagePreset: { value: property(null) },
+                    _workflowPreset: { value: property(workflow) },
+                    statusMessage: { value: property('') },
+                    expandConfigPresetbyName: { value: async (name: string) => name === original.name ? original : next },
+                    getCMakePathofProject: { value: async () => '' },
+                    getCMakeDriverInstance: { value: async () => driver },
+                    workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
+                        getProjectForFolder: async () => project
+                    } as unknown as ProjectController) },
+                    configureInternal: { value: configure },
+                    runBuild: { value: runBuild }
+                });
+                preset.setExpandedPresets(folder.uri.fsPath, { version: 6, configurePresets: [original, next] });
+                try {
+                    const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                    expect(await project.workflow()).to.equal(WorkflowDriver.cleanupRefused);
+                    expect(project.configurePreset).to.equal(original);
+                    expect(rememberPreset.args.map(args => args[1])).to.deep.equal([null, original.name]);
+                    expect(messages.calledOnce).to.equal(true);
+                    expect(messages.firstCall?.args[0]).to.contain(build).and.contain(remedy);
+                    expect(restart.called).to.equal(false);
+                    expect(configure.called).to.equal(false);
+                    expect(runBuild.called).to.equal(false);
+                    expect(remove.called).to.equal(false);
+                    if (server) {
+                        expect(switchPreset.calledOnceWithExactly(next)).to.equal(true);
+                    }
                 } finally {
                     preset.setExpandedPresets(folder.uri.fsPath, undefined);
                 }

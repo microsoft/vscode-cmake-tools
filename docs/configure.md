@@ -65,7 +65,7 @@ A full clean configure deletes the entire build directory before reconfiguring. 
 
 CMake Tools resolves the build directory before removing it. It stops before deleting files or reconfiguring if the directory resolves to a filesystem root, is or contains a loaded project's source directory or a workspace folder on the extension host's filesystem, or cannot be verified. The check also protects the source recorded in `CMakeCache.txt` when its path is absolute on the current host. Cleanup stops if the cache file cannot be read.
 
-Choose a separate, absolute build directory for full clean configure. An unverifiable network path used by a workspace folder or project can block full clean even when the build directory is local. Close the network folder or use a local path and try again. To clean only CMake's cache and internal files, turn off `cmake.deleteBuildDirOnCleanConfigure` and run **CMake: Delete Cache and Reconfigure**.
+Choose a separate, absolute build directory for full clean configure. An unverifiable network path can block full clean even when the build directory is local. On Windows, this includes comparisons between resolved paths on different roots when one is a network share, since both paths could lead to the same files. Close the network folder or use a local path and try again. To clean only CMake's cache and internal files, turn off `cmake.deleteBuildDirOnCleanConfigure` and run **CMake: Delete Cache and Reconfigure**.
 
 ## Configure with CMake Debugger
 
