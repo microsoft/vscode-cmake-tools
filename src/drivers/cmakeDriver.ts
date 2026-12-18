@@ -1269,6 +1269,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
+        this.refreshExplicitKitsGenerator();
         await this._cleanBuildDirectory();
         this.isConfigInProgress = false;
 
