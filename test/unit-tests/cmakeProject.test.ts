@@ -1246,6 +1246,7 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
                 const driver: any = Object.create(CMakeFileApiDriver.prototype, {
                     binaryDir: { value: directory },
                     sourceDir: { value: directory },
+                    failedConfigureBinaryDirs: { value: new Map() },
                     generator: { value: { name: 'Unknown' } },
                     cmake: { value: { path: 'cmake' } },
                     isMultiConfig: { value: false },

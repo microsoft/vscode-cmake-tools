@@ -373,6 +373,10 @@ export class CMakeServerClient {
         return this._ended;
     }
     private readonly params: ClientInitPrivate;
+    /** The build directory of this cmake-server, the one in its handshake. */
+    get binaryDir(): string {
+        return this.params.binaryDir;
+    }
     // TODO: Refactor init so these init-assertions are not necessary
     private endPromise!: Promise<void>;
     private pipe!: net.Socket;
