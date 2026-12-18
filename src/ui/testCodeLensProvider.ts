@@ -156,7 +156,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                     locations.push({
                         testName: testInfo.name,
                         line: Math.max(0, testInfo.sourceFileLine - 1),
-                        project: owned ? lensProject : undefined
+                        project: nameCounts.get(testInfo.name) === 1 ? lensProject : undefined
                     });
                 }
             }

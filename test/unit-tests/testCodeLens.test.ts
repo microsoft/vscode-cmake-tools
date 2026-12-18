@@ -436,6 +436,35 @@ suite('CTest CodeLens routing', () => {
             }
         });
 
+        for (const [kind, source, registered] of [
+            ['discovery TEST_PREFIX and TEST_SUFFIX', 'TEST_CASE("alpha") {}', 'unit.alpha.smoke'],
+            ['doctest SCENARIO', 'SCENARIO("beta") {}', 'Scenario: beta']
+        ] as const) {
+            test(`Run and Debug keep the project for ${kind}`, async () => {
+                const text = `\n${source}\n`;
+                fs.writeFileSync(file, text);
+                const project = projectWithSources('child', childSource, ['test.cpp'], [], undefined, [registered]);
+                const harness = makeHarness([project]);
+                const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
+                try {
+                    const lenses = harness.getLenses(file, text);
+                    expect(lenses.map(lens => lens.range.start.line)).to.deep.equal([1, 1]);
+                    for (const lens of lenses) {
+                        await harness.invoke(lens);
+                    }
+                    expect({
+                        run: project.runTest.args,
+                        debug: project.debugCTest.args,
+                        errors: message.callCount
+                    }).to.deep.equal({ run: [[registered]], debug: [[registered]], errors: 0 });
+                } finally {
+                    message.restore();
+                    harness.dispose();
+                    project.cTestController.dispose();
+                }
+            });
+        }
+
         test('an outline location guessed from the first source does not suppress parsed doctest links', async () => {
             fs.writeFileSync(file, ''); // The declaration has been typed but not yet saved.
             fs.writeFileSync(path.join(childSource, 'other.cpp'), '// Test entry point.\n');
