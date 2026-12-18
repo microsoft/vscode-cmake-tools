@@ -137,17 +137,21 @@ export class CMakeServerDriver extends CMakeDriver {
         }
     }
 
+    private trackClient(pending: Promise<CMakeServerClient | null>): void {
+        this._cmsClient = pending;
+        pending.catch(() => {
+            // Leave the failure on the original promise for its caller, but allow the next configure to retry.
+            if (this._cmsClient === pending) {
+                this._cmsClient = Promise.resolve(null);
+            }
+        });
+    }
+
     private async getClient(): Promise<CMakeServerClient> {
         const client = await this._cmsClient;
         // Nobody would shut down a new cmake-server of a disposed driver.
         if ((!client || client.ended) && !this._disposed) {
-            const started = this._cmsClient = this._startNewClient();
-            started.catch(() => {
-                // Try again next time, and let a kit change or the disposal of the driver go on without cmake-server.
-                if (this._cmsClient === started) {
-                    this._cmsClient = Promise.resolve(null);
-                }
-            });
+            this.trackClient(this._startNewClient());
         }
 
         const client_started = await this._cmsClient;
@@ -159,24 +163,21 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     protected async doPreCleanConfigure(): Promise<void> {
-        const old_cl = await this._cmsClient;
-        this._cmsClient = (async () => {
-            // Stop the server before we try to rip out any old files
-            if (old_cl) {
-                await old_cl.shutdownAsync();
-            }
-            await this._cleanPriorConfiguration();
-            return this._startNewClient();
-        })();
+        await this.cleanForConfigure(() => this._cleanPriorConfiguration());
     }
 
     protected async doPreFullCleanConfigure(): Promise<void> {
+        await this.cleanForConfigure(() => super.doPreFullCleanConfigure());
+    }
+
+    private async cleanForConfigure(clean: () => Promise<void>): Promise<void> {
         const shutdown = this.shutdownClient();
-        const cleanup = this._cmsClient = (async () => {
+        const cleanup = (async () => {
             await shutdown;
-            await super.doPreFullCleanConfigure();
+            await clean();
             return null; // getClient() will handshake with the refreshed generator.
         })();
+        this.trackClient(cleanup);
         await cleanup;
     }
 
@@ -416,7 +417,7 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     private async _restartClient(): Promise<void> {
-        this._cmsClient = this._doRestartClient();
+        this.trackClient(this._doRestartClient());
         const client = await this.getClient();
         this._globalSettings = await client.getGlobalSettings();
     }

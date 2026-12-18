@@ -1252,9 +1252,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        this.refreshExplicitKitsGenerator();
-        await this.doPreCleanConfigure();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation, debuggerInformation);
     }
@@ -1273,9 +1276,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        this.refreshExplicitKitsGenerator();
-        await this.doPreFullCleanConfigure();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreFullCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation);
     }

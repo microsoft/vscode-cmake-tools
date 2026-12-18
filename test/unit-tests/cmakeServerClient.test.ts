@@ -64,19 +64,28 @@ suite('CMakeServerClient', () => {
         expect(await client.configure({ cacheArguments: [] }).catch((e: Error) => e)).to.be.instanceOf(ServerError);
     });
 
+    const sourceDir = getTestResourceFilePath(path.join('driver', 'workspace', 'test_project'));
+
+    async function createDriver(config: ConfigurationReader, binaryDir: string, generator: string, platform: string | null = null): Promise<CMakeServerDriver> {
+        const cmake: CMakeExecutable = {
+            path: 'cmake', version: parseVersion('3.19.8'), isPresent: true, isServerModeSupported: true,
+            minimalServerModeVersion: parseVersion('3.7.1'),
+            minimalFileApiModeVersion: parseVersion('3.14.0'),
+            minimalDefaultGeneratorVersion: parseVersion('3.15.0')
+        };
+        config.updatePartial({ generator, platform, toolset: null, buildDirectory: binaryDir, deleteBuildDirOnCleanConfigure: false });
+        const driver = await CMakeServerDriver.create(cmake, config, sourceDir, false, false, { name: SpecialKits.Unspecified, isTrusted: true },
+            null, null, null, null, null, sourceDir, async () => true, []);
+        sinon.stub(driver, '_refreshPostConfigure').resolves();
+        return driver;
+    }
+
     for (const [command, label] of [['cleanConfigure', 'Clean configure'], ['fullCleanConfigure', 'Full clean configure']] as const) {
         test(`${label} restarts cmake-server with the edited generator options`, async () => {
-            const sourceDir = getTestResourceFilePath(path.join('driver', 'workspace', 'test_project'));
             const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
             const cache = path.join(binaryDir, 'CMakeCache.txt');
             const marker = path.join(binaryDir, 'keep-on-cache-clean.txt');
             const generatorName = 'Visual Studio 16 2019';
-            const cmake: CMakeExecutable = {
-                path: 'cmake', version: parseVersion('3.19.8'), isPresent: true, isServerModeSupported: true,
-                minimalServerModeVersion: parseVersion('3.7.1'),
-                minimalFileApiModeVersion: parseVersion('3.14.0'),
-                minimalDefaultGeneratorVersion: parseVersion('3.15.0')
-            };
             const config = ConfigurationReader.create();
             const events: { operation: string; platform?: string; toolset?: string; hasCache: boolean; hasMarker: boolean }[] = [];
             sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => {
@@ -95,10 +104,7 @@ suite('CMakeServerClient', () => {
             });
             let driver: CMakeServerDriver | undefined;
             try {
-                config.updatePartial({ generator: generatorName, platform: 'x64', toolset: null, buildDirectory: binaryDir, deleteBuildDirOnCleanConfigure: false });
-                driver = await CMakeServerDriver.create(cmake, config, sourceDir, false, false, { name: SpecialKits.Unspecified, isTrusted: true },
-                    null, null, null, null, null, sourceDir, async () => true, []);
-                sinon.stub(driver, '_refreshPostConfigure').resolves();
+                driver = await createDriver(config, binaryDir, generatorName, 'x64');
                 expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
 
                 fs.mkdirSync(binaryDir, { recursive: true });
@@ -121,6 +127,84 @@ suite('CMakeServerClient', () => {
             }
         });
     }
+
+    test('Clean configure can be retried after cmake-server rejects the edited platform', async () => {
+        const config = ConfigurationReader.create();
+        const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
+        const configure = sinon.stub().resolves();
+        const start = sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => {
+            if (generator.platform) {
+                throw new ServerError({ type: 'error', errorMessage: 'Platform is not supported', cookie: '', inReplyTo: 'handshake' });
+            }
+            return {
+                ended: false, getGlobalSettings: async () => ({ generator: generator.name }),
+                configure, compute: async () => {}, shutdownAsync: async () => {}
+            } as unknown as CMakeServerClient;
+        });
+        let driver: CMakeServerDriver | undefined;
+        let disposalError: unknown;
+        let results: unknown[];
+        try {
+            driver = await createDriver(config, binaryDir, 'Ninja');
+            expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+            start.resetHistory();
+            const clean = async () => {
+                try {
+                    return (await driver!.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode;
+                } catch (error) {
+                    return error;
+                }
+            };
+            results = [];
+            config.updatePartial({ platform: 'x64' });
+            for (let attempt = 0; attempt < 2; ++attempt) {
+                results.push(await clean(), driver.configInProgress());
+            }
+            config.updatePartial({ platform: null });
+            results.push(await clean(), driver.configInProgress());
+        } finally {
+            disposalError = await driver?.asyncDispose().catch((error: unknown) => error);
+            config.dispose();
+            fs.rmSync(binaryDir, { recursive: true, force: true });
+        }
+        expect(results).to.deep.equal([-1, false, -1, false, 0, false]);
+        expect(start.args.map(([params]) => params.generator.platform)).to.deep.equal(['x64', 'x64', undefined]);
+        expect(configure.callCount).to.equal(2);
+        expect(disposalError).to.be.undefined;
+    });
+
+    test('Full clean failure deleting the build directory does not block the next configure', async () => {
+        const config = ConfigurationReader.create();
+        const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
+        const configure = sinon.stub().resolves();
+        const start = sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => ({
+            ended: false, getGlobalSettings: async () => ({ generator: generator.name }),
+            configure, compute: async () => {}, shutdownAsync: async () => {}
+        } as unknown as CMakeServerClient));
+        const deletionError = new Error('Build directory is locked');
+        let driver: CMakeServerDriver | undefined;
+        let disposalError: unknown;
+        let results: unknown[];
+        try {
+            driver = await createDriver(config, binaryDir, 'Ninja');
+            expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+
+            const remove = sinon.stub(driver as any, '_cleanBuildDirectory').rejects(deletionError);
+            const failure = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []).catch((error: unknown) => error);
+            remove.restore();
+            const inProgressAfterFailure = driver.configInProgress();
+            const next = await driver.configure(ConfigureTrigger.runTests, []);
+            results = [failure, inProgressAfterFailure, next.exitCode];
+        } finally {
+            disposalError = await driver?.asyncDispose().catch((error: unknown) => error);
+            config.dispose();
+            fs.rmSync(binaryDir, { recursive: true, force: true });
+        }
+        expect(results).to.deep.equal([deletionError, false, 0]);
+        expect(start.callCount).to.equal(3);
+        expect(configure.callCount).to.equal(2);
+        expect(disposalError).to.be.undefined;
+    });
 
     function driverWith(client: any, newClient: any): any {
         return Object.create(CMakeServerDriver.prototype, {
