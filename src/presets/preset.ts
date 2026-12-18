@@ -2333,9 +2333,14 @@ export function buildArgs(preset: BuildPreset, tempOverrideArgs?: string[], temp
     preset.verbose && result.push('--verbose');
 
     if (util.isString(preset.__targets)) {
-        result.push('--target', preset.__targets);
-    } else if (util.isArrayOfString(preset.__targets) && preset.__targets.length > 0) {
-        result.push('--target', ...preset.__targets);
+        if (preset.__targets.length > 0) {
+            result.push('--target', preset.__targets);
+        }
+    } else if (util.isArrayOfString(preset.__targets)) {
+        const targets = preset.__targets.filter(target => target.length > 0);
+        if (targets.length > 0) {
+            result.push('--target', ...preset.__targets);
+        }
     }
 
     tempOverrideArgs && result.push(...tempOverrideArgs);
