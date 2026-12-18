@@ -135,7 +135,8 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                     ? localize('test.codelens.project.label', '{0}: {1}', folderLabel, path.relative(uri.fsPath, project.sourceDir) || '.')
                     : folderLabel
             };
-            for (const testInfo of project.cTestController.getTestsForOutline(project.codeModelContent)) {
+            const testsForOutline = project.cTestController.getTestsForOutline(project.codeModelContent);
+            for (const testInfo of testsForOutline) {
                 const normalizedSourcePath = testInfo.sourceFilePath
                     ? this.normalizeSourcePath(testInfo.sourceFilePath)
                     : undefined;
@@ -154,10 +155,29 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             if (!ownershipPath.startsWith(sourcePrefix)) {
                 continue;
             }
-            const testsReportedElsewhere = new Set(project.cTestController.getReportedTestSourceFiles()
+            const excludedTests = new Set(project.cTestController.getReportedTestSourceFiles()
                 .filter(test => this.normalizeSourcePath(test.file) !== filePath)
                 .map(test => test.name));
-            const testNames = project.cTestController.getTestNames()?.filter(testName => !testsReportedElsewhere.has(testName)) ?? [];
+            const targetHasDocument = new Map<string, boolean>();
+            for (const testInfo of testsForOutline) {
+                if (testInfo.sourceFileIsDeclaration && testInfo.sourceFilePath && this.normalizeSourcePath(testInfo.sourceFilePath) !== filePath) {
+                    excludedTests.add(testInfo.name);
+                    continue;
+                }
+                const executableSources = testInfo.executableSources;
+                if (executableSources) {
+                    let hasDocument = targetHasDocument.get(testInfo.executablePath);
+                    if (hasDocument === undefined) {
+                        hasDocument = executableSources.sources.some(source =>
+                            this.normalizeOwnershipPath(path.resolve(executableSources.sourceDir, source)) === ownershipPath);
+                        targetHasDocument.set(testInfo.executablePath, hasDocument);
+                    }
+                    if (!hasDocument) {
+                        excludedTests.add(testInfo.name);
+                    }
+                }
+            }
+            const testNames = project.cTestController.getTestNames()?.filter(testName => !excludedTests.has(testName)) ?? [];
             if (testNames.length) {
                 const exactNames = new Set(testNames);
                 const normalizedNames = new Map<string, string | null>();

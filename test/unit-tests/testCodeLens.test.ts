@@ -1,9 +1,11 @@
 import { CTestDriver } from '@cmt/ctest';
+import type { CodeModelContent } from '@cmt/drivers/codeModel';
 import { ExtensionManager } from '@cmt/extension';
 import { ProjectController } from '@cmt/projectController';
 import { TestCodeLensProvider } from '@cmt/ui/testCodeLensProvider';
 import type { DirectoryContext } from '@cmt/workspace';
 import { expect } from 'chai';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
@@ -219,6 +221,95 @@ suite('CTest CodeLens routing', () => {
             harness.dispose();
             project.cTestController.dispose();
         }
+    });
+
+    suite('parsed doctest executable ownership', () => {
+        const declaration = `TEST_CASE("${testName}") {}`;
+        let parentSource: string;
+        let childSource: string;
+        let file: string;
+
+        setup(() => {
+            parentSource = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-codelens-doctest-'));
+            childSource = path.join(parentSource, 'sub');
+            fs.mkdirSync(childSource);
+            file = path.join(childSource, 'test.cpp');
+            fs.writeFileSync(file, declaration);
+        });
+
+        teardown(() => fs.rmSync(parentSource, { recursive: true, force: true }));
+
+        function projectWithSources(folder: string, sourceDir: string, sources: string[], headerOnlySources: string[] = []) {
+            const project = makeDiscoveredProject(folder, sourceDir, path.join(sourceDir, 'CMakeLists.txt'), false);
+            const codeModelContent: CodeModelContent = {
+                configurations: [{
+                    name: 'Debug',
+                    projects: [{
+                        name: folder,
+                        sourceDirectory: sourceDir,
+                        targets: [{
+                            name: 'test-program',
+                            type: 'EXECUTABLE',
+                            sourceDirectory: sourceDir,
+                            artifacts: [path.join(sourceDir, 'test-program')],
+                            fileGroups: [
+                                { language: 'CXX', isGenerated: false, sources },
+                                { isGenerated: false, sources: headerOnlySources }
+                            ]
+                        }]
+                    }]
+                }]
+            };
+            return { ...project, codeModelContent };
+        }
+
+        for (const [scenario, childDeclaration, headerOnlySources] of [
+            ['declares the same test in another compiled source', declaration, ['test.cpp']],
+            ['does not list the document among its executable sources', '#define CASE(name) TEST_CASE(name)\nCASE("shared-test") {}', []]
+        ] as const) {
+            test(`a parsed doctest cannot dispatch to a nested project that ${scenario}`, async () => {
+                fs.writeFileSync(path.join(childSource, 'other.cpp'), childDeclaration);
+                const parent = projectWithSources('parent', parentSource, [path.join('sub', 'test.cpp')]);
+                const child = projectWithSources('child', childSource, ['other.cpp'], [...headerOnlySources]);
+                const harness = makeHarness([child, parent]);
+                try {
+                    const lenses = harness.getLenses(file, declaration);
+                    for (const lens of lenses) {
+                        await harness.invoke(lens);
+                    }
+                    expect({
+                        links: lenses.length,
+                        parentRuns: parent.runTest.callCount,
+                        parentDebugs: parent.debugCTest.callCount,
+                        childRuns: child.runTest.callCount,
+                        childDebugs: child.debugCTest.callCount
+                    }).to.deep.equal({ links: 2, parentRuns: 1, parentDebugs: 1, childRuns: 0, childDebugs: 0 });
+                } finally {
+                    harness.dispose();
+                    child.cTestController.dispose();
+                    parent.cTestController.dispose();
+                }
+            });
+        }
+
+        test('an outline location guessed from the first source does not suppress parsed doctest links', async () => {
+            fs.writeFileSync(file, ''); // The declaration has been typed but not yet saved.
+            fs.writeFileSync(path.join(childSource, 'other.cpp'), '// Test entry point.\n');
+            const project = projectWithSources('child', childSource, ['other.cpp', 'test.cpp']);
+            const harness = makeHarness([project]);
+            try {
+                const lenses = harness.getLenses(file, declaration);
+                expect(lenses).to.have.lengthOf(2);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(project.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(project.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+            } finally {
+                harness.dispose();
+                project.cTestController.dispose();
+            }
+        });
     });
 
     test('Linux parsed doctests route to the exact case of each source directory without sharing cached owners', async () => {
