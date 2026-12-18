@@ -3417,6 +3417,12 @@ export class CMakeProject {
         return this.cTestController.resolveLaunchConfigurationForTest(config, drv);
     }
 
+    private async getAutomaticDebugConfiguration(drv: CMakeDriver, target: ExecutableTarget, userConfig?: debuggerModule.CppDebugConfiguration) {
+        const toolchains = drv instanceof CMakeFileApiDriver ? drv.currentToolchains : undefined;
+        const cache = await CMakeCache.fromPath(drv.cachePath);
+        return debuggerModule.getDebugConfiguration(cache, target, process.platform, userConfig?.MIMode, userConfig?.miDebuggerPath, toolchains);
+    }
+
     async debugCTest(testName: string): Promise<vscode.DebugSession | null> {
         const drv = await this.getCMakeDriverInstance();
         if (!drv) {
@@ -3452,10 +3458,7 @@ export class CMakeProject {
             Object.assign(debugConfig, userConfig);
         } else {
             try {
-                const cache = await CMakeCache.fromPath(drv.cachePath);
-                debugConfig = await debuggerModule.getDebugConfigurationFromCache(cache, target, process.platform,
-                    userConfig?.MIMode,
-                    userConfig?.miDebuggerPath);
+                debugConfig = await this.getAutomaticDebugConfiguration(drv, target, userConfig);
             } catch (error: any) {
                 void vscode.window
                     .showErrorMessage(error.message, {
@@ -4040,7 +4043,7 @@ export class CMakeProject {
      * Implementation of `cmake.debugTarget`
      */
     async debugTarget(name?: string): Promise<vscode.DebugSession | null> {
-        const drv = await this.getCMakeDriverInstance();
+        let drv = await this.getCMakeDriverInstance();
         if (!drv) {
             void vscode.window.showErrorMessage(localize('set.up.and.build.project.before.debugging', 'Set up and build your CMake project before debugging.'));
             return null;
@@ -4065,6 +4068,12 @@ export class CMakeProject {
             return null;
         }
 
+        // Saving a dirty preset during target preparation can replace the driver.
+        drv = await this.getCMakeDriverInstance();
+        if (!drv) {
+            return null;
+        }
+
         let debugConfig;
         const userConfig = this.workspaceContext.config.debugConfig;
         if (userConfig?.type) {
@@ -4083,11 +4092,8 @@ export class CMakeProject {
             log.debug(localize('debug.configuration.from.settings', 'Debug configuration from user settings: {0}', JSON.stringify(debugConfig)));
         } else {
             try {
-                const cache = await CMakeCache.fromPath(drv.cachePath);
-                debugConfig = await debuggerModule.getDebugConfigurationFromCache(cache, targetExecutable, process.platform,
-                    userConfig?.MIMode,
-                    userConfig?.miDebuggerPath);
-                log.debug(localize('debug.configuration.from.cache', 'Debug configuration from cache: {0}', JSON.stringify(debugConfig)));
+                debugConfig = await this.getAutomaticDebugConfiguration(drv, targetExecutable, userConfig);
+                log.debug(localize('debug.configuration.generated', 'Generated debug configuration: {0}', JSON.stringify(debugConfig)));
             } catch (error: any) {
                 void vscode.window
                     .showErrorMessage(error.message, {
@@ -4099,7 +4105,7 @@ export class CMakeProject {
                             open('https://vector-of-bool.github.io/docs/vscode-cmake-tools/debugging.html');
                         }
                     });
-                log.debug(localize('problem.getting.debug', 'Problem getting debug configuration from cache.'), error);
+                log.debug(localize('problem.generating.debug.configuration', 'Problem generating debug configuration.'), error);
                 return null;
             }
 
