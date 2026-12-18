@@ -282,10 +282,9 @@ export async function createQueryFileForApi(apiPath: string): Promise<string> {
 }
 
 /**
- * Loads the current reply index of the reply folder. CMake gives a new index file a name that sorts after the old one,
- * so the name also tells which of two replies of a build directory is newer.
+ * Loads the current reply index of the reply folder, the index file with the largest name.
  */
-export async function loadIndexFile(replyPath: string): Promise<{ name: string; index: Index.IndexFile } | null> {
+export async function loadIndexFile(replyPath: string): Promise<{ name: string; text: string; index: Index.IndexFile } | null> {
     log.debug(`Read reply folder: ${replyPath}`);
     if (!await fs.exists(replyPath)) {
         return null;
@@ -309,7 +308,22 @@ export async function loadIndexFile(replyPath: string): Promise<{ name: string; 
     if (!fileContent) {
         return null;
     }
-    return { name, index: JSON.parse(fileContent.toString()) as Index.IndexFile };
+    const text = fileContent.toString();
+    return { name, text, index: JSON.parse(text) as Index.IndexFile };
+}
+
+/**
+ * Whether the given index file is still the current one of the reply folder, or the folder has no index file now. A
+ * build directory that was replaced can have a new index file with any name, even the old one.
+ */
+export async function isCurrentIndexFile(replyPath: string, indexFile: { name: string; text: string }): Promise<boolean> {
+    const files = await fs.exists(replyPath) ? await fs.readdir(replyPath) : [];
+    const indexFiles = files.filter(filename => filename.startsWith('index-')).sort();
+    if (indexFiles.length === 0) {
+        return true;
+    }
+    const name = indexFiles[indexFiles.length - 1];
+    return name === indexFile.name && (await tryReadFile(path.join(replyPath, name)))?.toString() === indexFile.text;
 }
 
 export async function loadCacheContent(filename: string): Promise<Map<string, cache.CacheEntry>> {

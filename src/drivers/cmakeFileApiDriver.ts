@@ -3,6 +3,7 @@ import { CMakeExecutable } from '@cmt/cmakeExecutable';
 import { ConfigurationReader } from '@cmt/config';
 import {
     createQueryFileForApi,
+    isCurrentIndexFile,
     loadCacheContent,
     loadCMakeFiles,
     loadConfigurationTargetMap,
@@ -347,10 +348,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
     }
 
     private toolchainWarningProvided: boolean = false;
-    // The index file of the newest reply published for each build directory. Reads of the File API reply can overlap,
-    // for example the read after a configure and the one that a change of CMakeCache.txt starts, so a read that ends
-    // after a newer reply of its build directory was published is dropped.
-    private readonly publishedReplies = new Map<string, string>();
+    // The number of code models published, so that a read checks its reply again if another read published meanwhile.
+    private codeModelPublishes: number = 0;
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
         // The active build directory can change while the reply is read, so take it now and publish it with the code model.
         const replyBinaryDir = binaryDir ?? this.binaryDir;
@@ -397,12 +396,18 @@ export class CMakeFileApiDriver extends CMakeDriver {
             const cmakefiles_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'cmakeFiles');
             const cmakeFiles = cmakefiles_obj ? await loadCMakeFiles(path.join(reply_path, cmakefiles_obj.jsonFile)) : [];
 
-            const buildDirectory = util.platformNormalizePath(replyBinaryDir);
-            const published = this.publishedReplies.get(buildDirectory);
-            if (published !== undefined && reply.name < published) {
+            // Reads of the File API reply can overlap, for example the read after a configure and the one that a change
+            // of CMakeCache.txt starts. Drop this read if its build directory has another reply by now.
+            let publishes: number;
+            let current: boolean;
+            do {
+                publishes = this.codeModelPublishes;
+                current = await isCurrentIndexFile(reply_path, reply);
+            } while (publishes !== this.codeModelPublishes);
+            if (!current) {
                 return true;
             }
-            this.publishedReplies.set(buildDirectory, reply.name);
+            this.codeModelPublishes++;
             this._generatorInformation = indexFile.cmake.generator;
             this._cache = cache;
             this._target_map = targetMap;

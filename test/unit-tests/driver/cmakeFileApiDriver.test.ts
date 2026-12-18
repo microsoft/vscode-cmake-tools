@@ -43,15 +43,16 @@ suite('CMake FileAPI driver code model updates', () => {
     // The reply objects are named after their reply, which the stubbed loaders return as the code model and CMake files.
     const replyOf = (file: string) => path.basename(file).replace(/^[A-Za-z]+-/, '').replace(/\.json$/, '');
 
-    // A build directory whose File API reply the test writes, like a configure: the new index replaces the old one.
+    // A build directory whose File API reply the test writes, like a configure: the new index replaces the old one. A
+    // build directory that was replaced can get an index file whose name doesn't sort after the old one.
     function buildTree(name: string) {
         const binaryDir = path.join(root, name);
         const replyDir = path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
         fs.mkdirSync(replyDir, { recursive: true });
         const removeReplies = () => fs.readdirSync(replyDir).forEach(file => fs.rmSync(path.join(replyDir, file)));
-        const writeReply = (reply: string) => {
+        const writeReply = (reply: string, indexName: string = reply) => {
             removeReplies();
-            fs.writeFileSync(path.join(replyDir, `index-${reply}.json`), JSON.stringify({
+            fs.writeFileSync(path.join(replyDir, `index-${indexName}.json`), JSON.stringify({
                 cmake: { generator: { name: 'Ninja' } },
                 objects: ['cache', 'codemodel', 'cmakeFiles'].map(kind => ({ kind, jsonFile: `${kind}-${reply}.json` }))
             }));
@@ -180,6 +181,72 @@ suite('CMake FileAPI driver code model updates', () => {
 
         expect(published).to.deep.equal([newerReply, olderReply]);
         expect(driver.codeModelBinaryDir).to.equal(activeTree.binaryDir);
+    });
+
+    test('A fresh reply is published after the build directory was replaced, even if its index file name sorts first', async () => {
+        stubReplyObjects();
+        const tree = buildTree('build');
+        const { published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply(newerReply);
+        await read();
+        // The build directory is replaced and configured again.
+        tree.writeReply('fresh', olderReply);
+        await read();
+        // The build directory is deleted, a read finds no reply, and the next configure writes another fresh reply.
+        tree.removeReplies();
+        expect(await read()).to.equal(false);
+        tree.writeReply('refreshed', '2026-01-01T09-00-00-0000');
+        await read();
+
+        expect(published).to.deep.equal([newerReply, 'fresh', 'refreshed']);
+    });
+
+    test('A reply replaced by one with the same index file name while it was read does not come back', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const replaced = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await replaced.wait();
+            return [replyOf(file)];
+        });
+        const tree = buildTree('build');
+        const { driver, published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply('old', olderReply);
+        const oldRead = read();
+        await replaced.reached;
+        // The build directory is replaced, and the fresh reply's index file has the same name.
+        tree.writeReply('fresh', olderReply);
+        await read();
+        replaced.open();
+        await oldRead;
+
+        expect(published).to.deep.equal(['fresh']);
+        expect(driver.cmakeFiles).to.deep.equal(['fresh']);
+    });
+
+    test('A read checks its reply again if another read published while it checked', async () => {
+        stubReplyObjects();
+        const checked = pause();
+        const checks = sinon.stub(fileApi, 'isCurrentIndexFile').callThrough();
+        checks.onFirstCall().callsFake(async (replyPath: string, indexFile: any) => {
+            const current = await checks.wrappedMethod(replyPath, indexFile);
+            await checked.wait();
+            return current;
+        });
+        const tree = buildTree('build');
+        const { published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply('old', olderReply);
+        const oldRead = read();
+        // The old reply was still current when the read checked it.
+        await checked.reached;
+        tree.writeReply('fresh', newerReply);
+        await read();
+        checked.open();
+        await oldRead;
+
+        expect(published).to.deep.equal(['fresh']);
     });
 
     test('A code model is published with the build directory it was read from, even if the active one changed meanwhile', async () => {
