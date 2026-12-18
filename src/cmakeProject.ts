@@ -393,7 +393,7 @@ export class CMakeProject {
     /**
      * Presets are loaded by PresetsController, so this function should only be called by PresetsController.
      */
-    async setConfigurePreset(configurePreset: string | null) {
+    async setConfigurePreset(configurePreset: string | null): Promise<ConfigureResult | undefined> {
         const previousGenerator = this.configurePreset?.generator;
         const drv = await this.cmakeDriver;  // Use only an existing driver, do not create one
 
@@ -432,7 +432,7 @@ export class CMakeProject {
                     this.cmakeDriver = Promise.resolve(null);
                     if (error instanceof BuildDirectoryDeletionError && error.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
                         await this.resetPresets(null);
-                        return ConfigureResultType.BuildDirectoryDeletionRefused;
+                        return { exitCode: -1, resultType: error.resultType, stderr: error.message };
                     }
                     await this.resetPresets(drv);
                 }
@@ -2487,8 +2487,9 @@ export class CMakeProject {
      *   reapplied if cmake.configureOnEdit is also enabled.  Pass false for
      *   explicit-configure paths where the user expects presets to be refreshed
      *   regardless of that setting (see #4792).
+     * @returns Whether to continue, or the cleanup refusal if reapplying the preset was blocked.
      */
-    async maybeAutoSaveAll(showCommandOnly?: boolean, requireConfigureOnEdit: boolean = true): Promise<boolean> {
+    async maybeAutoSaveAll(showCommandOnly?: boolean, requireConfigureOnEdit: boolean = true): Promise<boolean | ConfigureResult> {
         // Snapshot dirty preset state *before* saving so we can report it back.
         // After saveAll() the dirty flags will be cleared.
         const hadDirtyPresets = this.useCMakePresets && this.haveUnsavedPresetFileChanges();
@@ -2558,14 +2559,14 @@ export class CMakeProject {
             // Without this, the async file-watcher may not have completed yet
             // (see #4502).  The configureOnEdit gate is skipped for explicit-
             // configure paths (requireConfigureOnEdit=false) — see #4792.
-            if (hadDirtyPresets && (!requireConfigureOnEdit || this.workspaceContext.config.configureOnEdit)) {
-                await this.presetsController.reapplyPresets();
-            }
+            const refusal = hadDirtyPresets && (!requireConfigureOnEdit || this.workspaceContext.config.configureOnEdit)
+                ? await this.presetsController.reapplyPresets()
+                : undefined;
             // Resume normal file-watcher behavior now that the explicit reapply
             // (if any) has completed.  This is a no-op when hadDirtyPresets was false.
             this.presetsController.suppressWatcherReapply = false;
 
-            return true;
+            return refusal ?? true;
         } finally {
             this._suppressCMakeFileReconfigure = false;
         }
@@ -2597,8 +2598,9 @@ export class CMakeProject {
         // configure, we should always pick up just-saved preset changes
         // regardless of configureOnEdit (which only controls *automatic*
         // reconfigure on edit). See #4792.
-        if (!await this.maybeAutoSaveAll(type === ConfigureType.ShowCommandOnly, false)) {
-            return { exitCode: -1, resultType: ConfigureResultType.Other };
+        const saveResult = await this.maybeAutoSaveAll(type === ConfigureType.ShowCommandOnly, false);
+        if (saveResult !== true) {
+            return saveResult || { exitCode: -1, resultType: ConfigureResultType.Other };
         }
         if (!this.useCMakePresets) {
             if (!this.activeKit) {
@@ -2687,8 +2689,9 @@ export class CMakeProject {
             return null;
         }
         // First, save open files and conditionally reapply dirty presets
-        if (!await this.maybeAutoSaveAll()) {
-            return { exitCode: -1 };
+        const saveResult = await this.maybeAutoSaveAll();
+        if (saveResult !== true) {
+            return saveResult || { exitCode: -1 };
         }
         if (await this.needsReconfigure()) {
             return this.configureInternal(ConfigureTrigger.compilation, [], ConfigureType.Normal, undefined, cancellationToken);
@@ -3990,7 +3993,7 @@ export class CMakeProject {
         // reconfiguration is needed.  This mirrors the logic in ensureConfigured()
         // and doConfigure() so that unsaved changes to included preset files are
         // picked up for debug/launch paths as well (see #4502).
-        if (!await this.maybeAutoSaveAll()) {
+        if (await this.maybeAutoSaveAll() !== true) {
             return null;
         }
 

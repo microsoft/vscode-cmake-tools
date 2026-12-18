@@ -101,7 +101,7 @@ export class WorkflowDriver implements vscode.Disposable {
                         const switchResult = await prj.setConfigurePreset(
                             newConfigurePreset?.name || null
                         );
-                        if (switchResult === ConfigureResultType.BuildDirectoryDeletionRefused) {
+                        if (switchResult?.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
                             cleanupRefused = true;
                             break;
                         }
@@ -199,11 +199,12 @@ export class WorkflowDriver implements vscode.Disposable {
         }
 
         if (
-            newConfigurePreset?.name !== oldConfigurePreset?.name &&
+            (newConfigurePreset?.name !== oldConfigurePreset?.name ||
+                (cleanupRefused && prj.configurePreset?.name !== oldConfigurePreset?.name)) &&
             oldConfigurePreset
         ) {
             const restoreResult = await prj.setConfigurePreset(oldConfigurePreset.name);
-            cleanupRefused ||= restoreResult === ConfigureResultType.BuildDirectoryDeletionRefused;
+            cleanupRefused ||= restoreResult?.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
             if (!cleanupRefused) {
                 log.info(
                     localize(

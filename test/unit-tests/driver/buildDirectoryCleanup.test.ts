@@ -14,6 +14,7 @@ import * as preset from '@cmt/presets/preset';
 import { PresetsController } from '@cmt/presets/presetsController';
 import { fs as cmakeFs } from '@cmt/pr';
 import { ProjectController } from '@cmt/projectController';
+import { Property } from '@cmt/prop';
 import rollbar from '@cmt/rollbar';
 import { lightNormalizePath, ProgressHandle } from '@cmt/util';
 import { WorkflowDriver } from '@cmt/workflow';
@@ -611,7 +612,7 @@ suite('Build directory cleanup', () => {
                 let selectedPreset = original;
                 const select = sandbox.stub().callsFake(async (name: string) => {
                     if (switchRefused && name === workflowConfig.name) {
-                        return ConfigureResultType.BuildDirectoryDeletionRefused;
+                        return { exitCode: -1, resultType: ConfigureResultType.BuildDirectoryDeletionRefused };
                     }
                     selectedPreset = name === original.name ? original : workflowConfig;
                     return undefined;
@@ -739,6 +740,129 @@ suite('Build directory cleanup', () => {
                     }
                 } finally {
                     preset.setExpandedPresets(folder.uri.fsPath, undefined);
+                }
+            });
+        });
+    }
+
+    for (const generatorChanged of [true, false]) {
+        test(generatorChanged ? 'workflow stops when saving a preset edit triggers refused cleanup'
+            : 'workflow configures with an ordinary preset edit saved before configure', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                const original = { name: 'original', generator: 'Ninja', binaryDir: lightNormalizePath(build) };
+                const edited = { ...original, generator: generatorChanged ? 'Ninja Multi-Config' : original.generator, description: 'Saved edit' };
+                const workflow: preset.WorkflowPreset = {
+                    name: 'workflow', steps: [{ type: 'configure', name: original.name }, { type: 'build', name: 'build' }]
+                };
+                const presetsFile = path.join(build, 'CMakePresets.json');
+                const writePresets = (configurePreset: preset.ConfigurePreset) => fs.writeFileSync(presetsFile, JSON.stringify({
+                    version: 6,
+                    configurePresets: [configurePreset],
+                    buildPresets: [{ name: 'build', configurePreset: original.name }],
+                    workflowPresets: [workflow]
+                }));
+                writePresets(original);
+                const cachePath = path.join(build, 'CMakeCache.txt');
+                const cache = fs.readFileSync(cachePath, 'utf8');
+                const unlink = sandbox.stub(cmakeFs, 'unlink').withArgs(cachePath).resolves();
+
+                const driver = createFileApiCleanupDriver(build, original.binaryDir, folder);
+                const config = { deleteBuildDirOnCleanConfigure: true, saveBeforeBuild: true, configureOnEdit: false, onChange: () => ({ dispose() {} }) };
+                Object.assign(driver, { config, _workflowPreset: workflow });
+                sandbox.stub(driver, 'useCMakePresets').get(() => true);
+                sandbox.stub(driver, 'shouldUseCachedConfiguration').returns(false);
+                sandbox.stub(driver, 'asyncDispose').resolves();
+                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+                const resultEvent = sandbox.stub();
+                const rememberPreset = sandbox.stub().resolves();
+                const dispose = () => {};
+                const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                    cmakeDriver: { value: Promise.resolve(null), writable: true },
+                    workspaceContext: { value: { folder, config, state: { setConfigurePresetName: rememberPreset,
+                        getBuildPresetName: () => undefined, getTestPresetName: () => undefined, getPackagePresetName: () => undefined, getWorkflowPresetName: () => undefined } } },
+                    _sourceDir: { value: build },
+                    sourceDir: { value: build },
+                    useCMakePresets: { value: true },
+                    _configurePreset: { value: new Property<preset.ConfigurePreset | null>(null) },
+                    _buildPreset: { value: new Property(null) },
+                    _testPreset: { value: new Property(null) },
+                    _packagePreset: { value: new Property(null) },
+                    _workflowPreset: { value: new Property(workflow) },
+                    statusMessage: { value: new Property('') },
+                    getCMakePathofProject: { value: async () => '' },
+                    getCMakeDriverInstance: { value: async () => driver },
+                    workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
+                        getProjectForFolder: async () => project
+                    } as unknown as ProjectController) },
+                    executePreConfigureTask: { value: async () => ({ exitCode: 0, resultType: ConfigureResultType.NormalOperation }) },
+                    executePostConfigureTask: { value: async () => {} },
+                    startDriverOperation: { value: () => ({ dispose }) },
+                    refreshCompileDatabase: { value: async () => {} },
+                    refreshTestsAfterConfigure: { value: async () => {} },
+                    onReconfiguredEmitter: { value: { fire() {} } },
+                    _onConfigureResultEmitter: { value: { fire: resultEvent } },
+                    setBuildPreset: { value: async () => {} },
+                    setTestPreset: { value: async () => {} },
+                    setPackagePreset: { value: async () => {} },
+                    setWorkflowPreset: { value: async () => {} },
+                    runBuild: { value: runBuild }
+                });
+                Object.defineProperty(driver, 'onProgress', { value: () => ({ dispose }) });
+                Object.defineProperty(driver, 'expansionOptions', { value: {} });
+                const token = new vscode.CancellationTokenSource();
+                sandbox.stub(vscode.window, 'withProgress').callsFake((_options, task) => task({ report() {} }, token.token));
+                const messages = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                const getConfiguration = vscode.workspace.getConfiguration;
+                sandbox.stub(vscode.workspace, 'getConfiguration').callsFake((section, scope) => {
+                    const settings = getConfiguration(section, scope);
+                    return section === 'cmake' ? {
+                        ...settings,
+                        get: (key: string) => key === 'useVsDeveloperEnvironment' ? 'never' : settings.get(key)
+                    } : settings;
+                });
+                const document = { uri: vscode.Uri.file(presetsFile), isDirty: true } as vscode.TextDocument;
+                sandbox.stub(vscode.workspace, 'textDocuments').get(() => [document]);
+                const save = sandbox.stub(vscode.workspace, 'saveAll').callsFake(async () => {
+                    writePresets(edited);
+                    Object.assign(document, { isDirty: false });
+                    return true;
+                });
+                let controller: PresetsController | undefined;
+                try {
+                    controller = await PresetsController.init(project, {} as KitsController, false);
+                    await project.setConfigurePreset(original.name);
+                    await driver.setConfigurePreset(project.configurePreset);
+                    Object.assign(project, { presetsController: controller, cmakeDriver: Promise.resolve(driver) });
+                    rememberPreset.resetHistory();
+
+                    const exitCode = await project.workflow();
+                    const result: ConfigureResult = resultEvent.firstCall.args[0];
+                    expect({ resultType: result.resultType, builds: runBuild.callCount, removals: remove.callCount, unlinks: unlink.callCount })
+                        .to.deep.equal({ resultType: generatorChanged ? ConfigureResultType.BuildDirectoryDeletionRefused : ConfigureResultType.NormalOperation,
+                            builds: generatorChanged ? 0 : 1, removals: 0, unlinks: 0 });
+                    expect(resultEvent.calledOnce).to.equal(true);
+                    expect(save.calledOnce).to.equal(true);
+                    expect(project.configurePreset?.name, 'restore the original selection after reset').to.equal(original.name);
+                    expect(configure.callCount).to.equal(generatorChanged ? 0 : 1);
+                    if (generatorChanged) {
+                        expect(result.exitCode).not.to.equal(0);
+                        expect(result.stderr).to.contain(build).and.contain(remedy);
+                        expect(exitCode).to.equal(WorkflowDriver.cleanupRefused);
+                        expect(rememberPreset.args.map(args => args[1])).to.deep.equal([null, original.name]);
+                        expect(messages.calledOnce).to.equal(true);
+                    } else {
+                        expect(result.exitCode).to.equal(0);
+                        expect(project.configurePreset?.description).to.equal(edited.description);
+                        expect(messages.called).to.equal(false);
+                    }
+                    expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
+                } finally {
+                    controller?.dispose();
+                    token.dispose();
+                    preset.setExpandedPresets(folder.uri.fsPath, undefined);
+                    preset.setOriginalPresetsFile(folder.uri.fsPath, undefined);
+                    preset.setPresetsPlusIncluded(folder.uri.fsPath, undefined);
                 }
             });
         });

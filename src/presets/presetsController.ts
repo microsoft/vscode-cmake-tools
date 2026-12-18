@@ -4,6 +4,7 @@ import * as nls from 'vscode-nls';
 import * as lodash from "lodash";
 
 import { CMakeProject, ConfigureTrigger, ConfigureType } from '@cmt/cmakeProject';
+import type { ConfigureResult } from '@cmt/drivers/cmakeDriver';
 import * as logging from '@cmt/logging';
 import { fs } from '@cmt/pr';
 import * as preset from '@cmt/presets/preset';
@@ -32,7 +33,7 @@ export class PresetsController implements vscode.Disposable {
     // CMakeUserPresets.json, and any files pulled in via "include").
     private _referencedFiles: string[] = [];
     private _presetsParser!: PresetsParser; // Using definite assigment (!) because we initialize it in the init method
-    private _reapplyInProgress: Promise<void> = Promise.resolve();
+    private _reapplyInProgress: Promise<ConfigureResult | undefined> = Promise.resolve(undefined);
     private _suppressWatcherReapply: boolean = false;
 
     private readonly _presetsChangedEmitter = new vscode.EventEmitter<preset.PresetsFile | undefined>();
@@ -215,9 +216,9 @@ export class PresetsController implements vscode.Disposable {
 
             this.project.minCMakeVersion = preset.minCMakeVersion(this.folderPath);
 
-            if (this.project.configurePreset) {
-                await this.setConfigurePreset(this.project.configurePreset.name);
-            }
+            const refusal = this.project.configurePreset
+                ? await this.setConfigurePreset(this.project.configurePreset.name)
+                : undefined;
             // Don't need to set build/test presets here since they are reapplied in setConfigurePreset
 
             await this.watchPresetsChange();
@@ -225,6 +226,7 @@ export class PresetsController implements vscode.Disposable {
             // Clear after completing so that late watcher events from a
             // prior saveAll() remain suppressed for the entire reapply.
             this._suppressWatcherReapply = false;
+            return refusal;
         };
         this._reapplyInProgress = this._reapplyInProgress.then(doReapply, doReapply);
         return this._reapplyInProgress;
@@ -233,8 +235,8 @@ export class PresetsController implements vscode.Disposable {
     /**
      * Resolves when the last presets reload has finished, and rejects if it failed.
      */
-    waitForReapply(): Promise<void> {
-        return this._reapplyInProgress;
+    async waitForReapply(): Promise<void> {
+        await this._reapplyInProgress;
     }
 
     private showNameInputBox() {
@@ -943,7 +945,7 @@ export class PresetsController implements vscode.Disposable {
         }
     }
 
-    async setConfigurePreset(presetName: string): Promise<void> {
+    async setConfigurePreset(presetName: string): Promise<ConfigureResult | undefined> {
         if (this._isChangingPresets) {
             log.error(localize('preset.change.in.progress', 'A preset change is already in progress.'));
             return;
@@ -952,13 +954,17 @@ export class PresetsController implements vscode.Disposable {
         this._isChangingPresets = true;
 
         // Load the configure preset into the backend
-        await vscode.window.withProgress(
+        const refusal = await vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
                 title: localize('loading.config.preset', 'Loading configure preset {0}', presetName)
             },
             () => this.project.setConfigurePreset(presetName)
         );
+        if (refusal) {
+            this._isChangingPresets = false;
+            return refusal;
+        }
 
         await vscode.window.withProgress(
             {
