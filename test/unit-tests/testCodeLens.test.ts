@@ -162,6 +162,26 @@ suite('CTest CodeLens routing', () => {
         });
     }
 
+    test('parsed doctest requires an exact name when normalization removes all characters', async () => {
+        const registered = '測試登入';
+        const source = path.join(root, 'folder-a');
+        const project = makeProject('folder-a', source, true, [registered]);
+        const harness = makeHarness([project]);
+        try {
+            const lenses = harness.getLenses(path.join(source, 'test.cpp'), `TEST_CASE("${registered}") {}\nTEST_CASE("測試登出") {}`);
+            for (const lens of lenses) {
+                await harness.invoke(lens);
+            }
+            expect({
+                lines: lenses.map(lens => lens.range.start.line),
+                run: project.runTest.args,
+                debug: project.debugCTest.args
+            }).to.deep.equal({ lines: [0, 0], run: [[registered]], debug: [[registered]] });
+        } finally {
+            harness.dispose();
+        }
+    });
+
     test('parsed doctest actions are suppressed when ownership or the registered name is ambiguous', () => {
         const source = path.join(root, 'shared');
         const file = path.join(source, 'test.cpp');

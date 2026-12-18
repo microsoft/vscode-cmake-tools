@@ -230,7 +230,8 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 
             const normalized = this.normalizeTestName(testName);
             const candidates = projects.flatMap(project => {
-                const name = project.exactNames.has(testName) ? testName : project.normalizedNames.get(normalized);
+                const name = project.exactNames.has(testName) ? testName
+                    : normalized ? project.normalizedNames.get(normalized) : undefined;
                 return name === undefined ? [] : [{ project, name, relation: name === null ? undefined : project.testDocumentRelations.get(name) }];
             });
             const compilingOwners = new Set(candidates.filter(candidate => candidate.relation === 'compiled').map(candidate => candidate.project.key));
