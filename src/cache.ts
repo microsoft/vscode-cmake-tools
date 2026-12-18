@@ -154,6 +154,11 @@ export class CMakeCache {
                     continue;
                 }
                 log.trace(localize('read.line.in.cache', 'Read line in cache with {0}={1}, {2}={3}, {4}={5}', 'name', name, 'typename', typeName, 'valuestr', value));
+                if (typeName === 'INTERNAL' && /^.+-(ADVANCED|MODIFIED|STRINGS)$/.test(name)) {
+                    // CMake writes a comment such as "ADVANCED property for variable: X" above each property record.
+                    // It belongs to that record, not to the help string of the next entry.
+                    docStringAccumulator = '';
+                }
                 if (name.endsWith('-ADVANCED')) {
                     if (util.isTruthy(value)) {
                         const entryName = name.substr(0, name.lastIndexOf('-'));
