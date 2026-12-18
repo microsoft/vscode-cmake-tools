@@ -149,7 +149,9 @@ suite('Clearing a default build target that a configure removed', () => {
             cTestController: { value: { clearTests: () => {} } },
             codeModelDriverSub: { value: undefined, writable: true },
             _codeModelContent: { value: { set: () => {} } },
-            _cmakeDriver: { value: Promise.resolve(driver), writable: true }
+            _cmakeDriver: { value: Promise.resolve(driver), writable: true },
+            replacedDrivers: { value: new WeakSet() },
+            retiredDrivers: { value: new WeakSet() }
         });
         await project.startNewCMakeDriver({ isPresent: true, path: 'cmake', isFileApiModeSupported: true });
         return { project, replyDir, codeModel, read: (): Promise<boolean> => (driver as any).updateCodeModel() };
@@ -217,7 +219,9 @@ suite('Clearing a default build target that a configure removed', () => {
         expect(selected.target).to.equal('app');
     });
 
-    test('A check that ends after the project got another driver does not clear the target', async () => {
+    // Selects 'extra' and configures it away, pauses the check of that reply while change() runs, and returns the
+    // selection once the check has ended.
+    async function selectionAfterCheckDuring(change: (project: any) => Promise<void>) {
         const selected = { target: 'extra' as string | null };
         const { project, replyDir, read } = await projectWithSelection(selected);
         const checking = pause();
@@ -231,13 +235,56 @@ suite('Clearing a default build target that a configure removed', () => {
         writeReply(replyDir, ['app']);
         await read();
         await checking.reached;
-        // Like selecting a configure preset with another generator, which starts a new driver.
-        project._cmakeDriver = Promise.resolve({});
+        await change(project);
         checking.open();
         await settled();
+        return selected.target;
+    }
 
-        expect(selected.target).to.equal('extra');
+    // Lets the check end while replace() holds the project's old driver at the replacing pause.
+    async function selectionAfterCheckWhileReplacing(replacing: ReturnType<typeof pause>, replace: (project: any) => Promise<unknown>) {
+        let replaced!: Promise<unknown>;
+        const target = await selectionAfterCheckDuring(async project => {
+            replaced = replace(project);
+            await replacing.reached;
+        });
+        replacing.open();
+        await replaced;
+        return target;
+    }
+
+    test('A check that ends after the project got another driver does not clear the target', async () => {
+        // Like selecting a configure preset with another generator, which starts a new driver.
+        expect(await selectionAfterCheckDuring(async project => {
+            project._cmakeDriver = Promise.resolve({});
+        })).to.equal('extra');
     });
+
+    test('A check that ends while the project reloads its driver does not clear the target', async () => {
+        // Like a change of `cmake.generator`. The project holds the old driver until it has found CMake again.
+        const findingCMake = pause();
+        expect(await selectionAfterCheckWhileReplacing(findingCMake, project => {
+            project.getCMakeExecutable = async () => {
+                await findingCMake.wait();
+                return { isPresent: false };
+            };
+            return project.reloadCMakeDriver();
+        })).to.equal('extra');
+    });
+
+    for (const [change, replace] of [
+        ['shuts down its driver', (project: any) => project.shutDownCMakeDriver()],
+        ['switches between presets and kits', (project: any) => project.setUseCMakePresets(false)]
+    ] as const) {
+        test(`A check that ends while the project ${change} does not clear the target`, async () => {
+            // The project holds the old driver until it has disposed it.
+            const disposing = pause();
+            expect(await selectionAfterCheckWhileReplacing(disposing, project => {
+                sinon.stub(driver, 'asyncDispose').callsFake(() => disposing.wait());
+                return replace(project);
+            })).to.equal('extra');
+        });
+    }
 });
 
 suite('CMake FileAPI build cancellation', () => {

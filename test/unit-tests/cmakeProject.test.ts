@@ -539,6 +539,7 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
             _useCMakePresetsChangeInProgress: { value: Promise.resolve(), writable: true },
             driverOperations: { value: new Set() },
             replacedDrivers: { value: new WeakSet() },
+            retiredDrivers: { value: new WeakSet() },
             onDidOpenTextDocumentListener: { value: undefined, writable: true },
             _cmakeDriver: { value: Promise.resolve(driver), writable: true },
             getCMakeDriverInstance: { value: async () => driver },

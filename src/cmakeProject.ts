@@ -180,6 +180,8 @@ export class CMakeProject {
     private readonly driverOperations = new Set<{ drv: CMakeDriver }>();
     private recheckDriverOperations?: () => void;
     private readonly replacedDrivers = new WeakSet<CMakeDriver>();
+    // Drivers that a reload or a shutdown disposes. The project still holds them until it sets the next driver.
+    private readonly retiredDrivers = new WeakSet<CMakeDriver>();
     private disposed = false;
     private disposables: vscode.Disposable[] = [];
     private readonly onUseCMakePresetsChangedEmitter = new vscode.EventEmitter<boolean>();
@@ -1453,6 +1455,7 @@ export class CMakeProject {
         const drv = await this.cmakeDriver;
         if (drv) {
             log.debug(localize('shutting.down.driver', 'Shutting down CMake driver'));
+            this.retiredDrivers.add(drv);
             await drv.asyncDispose();
             this.cmakeDriver = Promise.resolve(null);
         }
@@ -1465,6 +1468,9 @@ export class CMakeProject {
         try {
             const drv = await this.cmakeDriver;
             log.debug(localize('reloading.driver', 'Reloading CMake driver'));
+            if (drv) {
+                this.retiredDrivers.add(drv);
+            }
             await drv?.asyncDispose();
         } catch {
             // Driver was in a bad state — proceed to create a new one.
@@ -1679,6 +1685,14 @@ export class CMakeProject {
      */
     private isDriverReplaced(drv: CMakeDriver): boolean {
         return drv.useCMakePresets !== this.useCMakePresets || this.replacedDrivers.has(drv);
+    }
+
+    /**
+     * Whether drv is the project's driver, and not one that a reload, a shutdown or a change between presets and kits
+     * is replacing while the project still holds it.
+     */
+    private async isCurrentDriver(drv: CMakeDriver): Promise<boolean> {
+        return (await this.getCurrentDriver()) === drv && !this.retiredDrivers.has(drv) && !this.isDriverReplaced(drv);
     }
 
     private async refreshTestsAfterConfigure(drv: CMakeDriver) {
@@ -3596,7 +3610,7 @@ export class CMakeProject {
      * renamed or deleted in CMakeLists.txt. Otherwise the status bar keeps showing it and every build asks for a
      * target that no longer exists. A target that wasn't in the previous code model either, such as `install` or a
      * name entered by hand, is left alone, and so is a target that a newer reply than this code model's still has or
-     * that a driver started since then can build.
+     * that a driver replacing this one can build.
      */
     private resetRemovedDefaultBuildTarget(previousTargets: Set<string>, currentTargets: Set<string>, drv: CMakeDriver): void {
         const removedTarget = this.defaultBuildTarget;
@@ -3607,7 +3621,7 @@ export class CMakeProject {
         const replyIsCurrent = drv.isCodeModelReplyCurrent();
         rollbar.invokeAsync(localize('resetting.default.build.target', 'Resetting the default build target'), async () => {
             // The selection, the active build directory and the project's driver can change while the reply is checked.
-            if (!await replyIsCurrent || (await this.getCurrentDriver()) !== drv || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
+            if (!await replyIsCurrent || !await this.isCurrentDriver(drv) || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
                 return;
             }
             log.info(localize('default.build.target.removed', 'The default build target {0} no longer exists and has been cleared.', removedTarget));
