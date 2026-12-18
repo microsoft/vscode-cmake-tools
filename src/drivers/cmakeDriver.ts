@@ -1965,7 +1965,11 @@ export abstract class CMakeDriver implements vscode.Disposable {
     // Create a command for a given build preset.
     async generateBuildCommandFromPreset(buildPreset: preset.BuildPreset, targets?: string[]): Promise<proc.BuildCommand | null> {
         if (targets && targets.length > 0) {
-            buildPreset.__targets = targets;
+            buildPreset.__targets = this.correctAllTargetName(targets.slice());
+        } else if (typeof buildPreset.targets === 'string') {
+            buildPreset.__targets = this.correctAllTargetName([buildPreset.targets])[0];
+        } else if (Array.isArray(buildPreset.targets)) {
+            buildPreset.__targets = this.correctAllTargetName(buildPreset.targets.slice());
         } else {
             buildPreset.__targets = buildPreset.targets;
         }
