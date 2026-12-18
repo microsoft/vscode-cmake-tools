@@ -758,7 +758,9 @@ export abstract class CMakeDriver implements vscode.Disposable {
                 return true;
             case 'unresolved':
                 throw BuildDirectoryDeletionError.refused(localize(
-                    'build.directory.deletion.unresolved', 'Cannot delete build directory "{0}" because CMake Tools could not verify its relationship to "{1}".', directory, check.path
+                    'build.directory.deletion.unresolved',
+                    'Cannot delete build directory "{0}" because CMake Tools could not verify its relationship to "{1}". If this is a network path, close the network folder or use a local path.',
+                    directory, check.path
                 ));
             case 'root':
                 throw BuildDirectoryDeletionError.refused(localize(

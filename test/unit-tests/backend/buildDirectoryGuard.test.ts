@@ -17,46 +17,21 @@ suite('[buildDirectoryGuard]', () => {
         expect((await inspect('/project/sour')).kind).to.equal('allowed');
     });
 
-    test('keeps normalized Windows UNC sources eligible for native protection', function () {
+    test('refuses a normalized Windows network path without resolving it against the current drive', async function () {
         if (process.platform !== 'win32') {
             this.skip();
         }
-        expect(lightNormalizePath('\\\\server\\share\\src\\subdir\\..')).to.equal('//server/share/src');
-    });
-
-    test('refuses to compare a local Windows share with a drive path in either direction', async () => {
-        const drivePath = 'C:\\workspace\\project';
-        const fileSystem = { realpath: (value: string) => value };
-        for (const host of ['LoCaLhOsT', '127.0.0.1', '127.42.1.19', '::1', '[::1]', '--1.ipv6-literal.net', os.hostname().toUpperCase()]) {
-            for (const prefix of ['\\\\', '\\\\?\\UNC\\']) {
-                const sharePath = `${prefix}${host}\\C$\\workspace\\project`;
-                expect((await checkBuildDirectoryDeletion(drivePath, [sharePath], fileSystem, path.win32)).kind, sharePath).to.equal('unresolved');
-                expect((await checkBuildDirectoryDeletion(sharePath, [drivePath], fileSystem, path.win32)).kind, sharePath).to.equal('unresolved');
+        const protectedPath = lightNormalizePath('\\\\server\\share\\source');
+        const build = 'C:\\workspace\\build';
+        const resolved: string[] = [];
+        const result = await checkBuildDirectoryDeletion(build, [protectedPath], {
+            realpath: value => {
+                resolved.push(value);
+                return value;
             }
-        }
-    });
-
-    test('does not treat a mapped drive resolved to a local share as independent of a native drive', async () => {
-        const mapped = 'M:\\project';
-        const drivePath = 'C:\\workspace\\project';
-        const fileSystem = { realpath: (value: string) => value === mapped ? '\\\\localhost\\workspace\\project' : value };
-        expect((await checkBuildDirectoryDeletion(mapped, [drivePath], fileSystem, path.win32)).kind).to.equal('unresolved');
-        expect((await checkBuildDirectoryDeletion(drivePath, [mapped], fileSystem, path.win32)).kind).to.equal('unresolved');
-    });
-
-    test('does not infer that two local shares expose distinct directories', async () => {
-        const fileSystem = { realpath: (value: string) => value };
-        expect((await checkBuildDirectoryDeletion('\\\\localhost\\C$\\workspace\\project', ['\\\\127.0.0.1\\workspace\\project'],
-            fileSystem, path.win32)).kind).to.equal('unresolved');
-    });
-
-    test('a remote UNC folder does not block a local build and is still protected on its share', async () => {
-        const fileSystem = { realpath: (value: string) => value };
-        const drivePath = 'C:\\workspace\\build';
-        for (const source of ['\\\\remote.example\\share\\source', '\\\\127.0.0.1.example\\share\\source']) {
-            expect((await checkBuildDirectoryDeletion(drivePath, [source], fileSystem, path.win32)).kind).to.equal('allowed');
-            expect((await checkBuildDirectoryDeletion(source, [source], fileSystem, path.win32)).kind).to.equal('protected');
-        }
+        }, path.win32);
+        expect(result).to.deep.equal({ kind: 'unresolved', path: protectedPath });
+        expect(resolved).to.deep.equal([build]);
     });
 
     test('Windows cleanup distinguishes descendants of a source from builds containing source', async () => {

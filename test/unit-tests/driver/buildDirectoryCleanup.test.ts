@@ -3,6 +3,7 @@ import { CMakeProject, ConfigureTrigger, ConfigureType } from '@cmt/cmakeProject
 import { ConfigurationReader, OptionConfig } from '@cmt/config';
 import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
 import { InputFileSet } from '@cmt/dirty';
+import * as buildDirectoryGuard from '@cmt/drivers/buildDirectoryGuard';
 import { CMakeDriver, ConfigureResult, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { BadHomeDirectoryError } from '@cmt/drivers/cmakeServerClient';
@@ -391,41 +392,54 @@ suite('Build directory cleanup', () => {
         });
     });
 
-    for (const buildThroughShare of [false, true]) {
-        test(`full clean refuses a loopback alias with the ${buildThroughShare ? 'build' : 'source'} spelled through the share`, async function () {
+    const lanAddress = Object.values(os.networkInterfaces()).flat().find(address => address?.family === 'IPv4' && !address.internal)?.address ?? '192.0.2.153';
+    const networkPaths = [
+        ['an unrelated network project', '\\\\remote.example\\share', false],
+        ['an alternate IPv6 share spelling', '\\\\0--1.ipv6-literal.net', true],
+        ['a LAN IP share', `\\\\${lanAddress}`, true],
+        ['an mDNS share', `\\\\${os.hostname()}.local`, true],
+        ['a WSL view of the Windows drive', '\\\\wsl.localhost\\Ubuntu', true],
+        ['a localhost administrative share', '\\\\localhost', true]
+    ] as const;
+    for (const [label, root, alias] of networkPaths) {
+        test(`full clean refuses an unverifiable path from ${label} without removing anything`, async function () {
             if (process.platform !== 'win32') {
                 this.skip();
             }
-            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
                 if (!/^[a-z]:\\/i.test(build)) {
                     this.skip();
                 }
                 const [volume] = path.win32.parse(build).root;
-                const shared = path.win32.join(`\\\\localhost\\${volume}$`, build.slice(3));
-                try {
-                    fs.realpathSync.native(shared);
-                } catch {
-                    // The Windows host may disable the administrative share or block UNC access.
-                    this.skip();
-                }
-                const operand = buildThroughShare ? shared : build;
-                const source = buildThroughShare ? build : shared;
+                const share = root === '\\\\wsl.localhost\\Ubuntu'
+                    ? path.win32.join(root, 'mnt', volume.toLowerCase(), build.slice(3))
+                    : alias ? path.win32.join(root, `${volume}$`, build.slice(3)) : path.win32.join(root, 'project');
+                const networkPath = lightNormalizePath(share);
+                const check = buildDirectoryGuard.checkBuildDirectoryDeletion;
+                // Model providers that preserve the spelling returned by realpath; never access these share names.
+                sandbox.stub(buildDirectoryGuard, 'checkBuildDirectoryDeletion').callsFake((directory, protectedPaths) =>
+                    check(directory, protectedPaths, { realpath: value => path.win32.normalize(value) }, path.win32)
+                );
                 const cachePath = path.join(build, 'CMakeCache.txt');
-                const cache = `CMAKE_HOME_DIRECTORY:INTERNAL=${lightNormalizePath(source)}\n`;
+                const cache = `CMAKE_HOME_DIRECTORY:INTERNAL=${alias ? networkPath : source}\n`;
                 fs.writeFileSync(cachePath, cache);
-                process.stdout.write(`Checked disposable loopback cleanup operands ${build} and ${shared}; removal is stubbed\n`);
-                remove.callsFake(async directory => {
-                    expect(directory).to.equal(operand);
-                });
+                process.stdout.write(`Checked disposable network cleanup target ${build}; network resolution and removal are stubbed\n`);
+                remove.resolves();
                 const errors = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
-                const driver = createFileApiCleanupDriver(lightNormalizePath(source), operand, folder);
-                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
-
-                const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
-                expect(remove.called, 'cleanup must not remove either spelling of the source').to.equal(false);
-                expect(result.exitCode).not.to.equal(0);
-                expect(errors.firstCall?.args[0]).to.contain('could not verify its relationship');
-                expect(configure.called).to.equal(false);
+                const operands = alias ? [[networkPath, build], [build, networkPath]] : [[source, build]];
+                for (const [currentSource, operand] of operands) {
+                    const driver = createFileApiCleanupDriver(currentSource, operand, folder);
+                    if (!alias) {
+                        driver.getProjectSourceDirectories = () => [networkPath];
+                    }
+                    const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                    const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+                    expect(remove.called, 'cleanup must not remove through an unverifiable path').to.equal(false);
+                    expect(result.resultType).to.equal(ConfigureResultType.BuildDirectoryDeletionRefused);
+                    expect(result.stderr).to.contain('could not verify its relationship').and.contain(networkPath);
+                    expect(errors.lastCall?.args[0]).to.contain('close the network folder or use a local path').and.contain(remedy);
+                    expect(configure.called).to.equal(false);
+                }
                 expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
             });
         });
