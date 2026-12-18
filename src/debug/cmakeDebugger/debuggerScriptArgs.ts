@@ -9,8 +9,8 @@
  * Build the argument list for running a CMake script with the debugger attached.
  *
  * CMake only honors options such as `-D` in script mode when they come before
- * `-P <script>`, so `cmakeArgs` are placed first. `scriptArgs` follow the script
- * path and are available to the script via `CMAKE_ARGV<n>`.
+ * `-P <script>`, so `cmakeArgs` are placed first. Append the debugger options
+ * unless `scriptArgs` contains `--`, which stops CMake from parsing them.
  *
  * @param scriptPath The path to the CMake script to execute.
  * @param cmakeArgs Arguments for CMake itself, placed before `-P`.
@@ -20,9 +20,13 @@
  * @returns The argument list to pass to the CMake executable.
  */
 export function buildScriptDebuggerArgs(scriptPath: string, cmakeArgs: string[], scriptArgs: string[], pipeName: string, dapLog?: string): string[] {
-    const args = [...cmakeArgs, "-P", scriptPath, ...scriptArgs, "--debugger", "--debugger-pipe", pipeName];
+    const separatorIndex = scriptArgs.indexOf("--");
+    const debuggerIndex = separatorIndex === -1 ? scriptArgs.length : separatorIndex;
+    const args = [...cmakeArgs, "-P", scriptPath, ...scriptArgs.slice(0, debuggerIndex)];
+    args.push("--debugger", "--debugger-pipe", pipeName);
     if (dapLog) {
         args.push("--debugger-dap-log", dapLog);
     }
+    args.push(...scriptArgs.slice(debuggerIndex));
     return args;
 }
