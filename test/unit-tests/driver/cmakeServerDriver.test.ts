@@ -1,7 +1,8 @@
 import { CMakeExecutable, getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { ConfigurationReader } from '@cmt/config';
-import { CMakePreconditionProblemSolver, CMakeServerClient, CMakeServerDriver, ConfigureFailure } from '@cmt/drivers/drivers';
-import { CMakeGenerator, Kit } from '@cmt/kits/kit';
+import { CMakePreconditionProblemSolver, CMakeServerClient, CMakeServerDriver, ConfigureFailure, ServerError } from '@cmt/drivers/drivers';
+import { CMakeGenerator, Kit, SpecialKits } from '@cmt/kits/kit';
+import { VariantOption } from '@cmt/kits/variant';
 import { makeCodeModelDriverTestsuite } from '@test/unit-tests/driver/driver-codemodel-tests';
 import { makeDriverTestsuite } from '@test/unit-tests/driver/driver-test';
 import { expect } from 'chai';
@@ -61,5 +62,89 @@ suite('CMake Server driver post-build', () => {
             config.dispose();
             sandbox.restore();
         }
+    });
+});
+
+suite('CMake Server driver configure results', () => {
+    const workspaceFolder = path.resolve(__dirname, '../../../../test/unit-tests/driver/workspace/test_project');
+    const debug: VariantOption = { key: 'debug', short: 'Debug', buildType: 'Debug' };
+    const release: VariantOption = { key: 'release', short: 'Release', buildType: 'Release' };
+    const serverEnded = () => new ServerError({ type: 'error', cookie: '', inReplyTo: '', errorMessage: 'cmake-server ended' });
+    let sandbox: sinon.SinonSandbox;
+    let config: ConfigurationReader;
+    let configure: sinon.SinonStub;
+    let driver: CMakeServerDriver | null = null;
+
+    setup(() => {
+        sandbox = sinon.createSandbox();
+        configure = sandbox.stub();
+        const client = {
+            ended: false,
+            configure,
+            compute: sandbox.stub().resolves(),
+            cmakeInputs: sandbox.stub().resolves({ buildFiles: [] }),
+            getGlobalSettings: sandbox.stub().resolves({ generator: 'Ninja' }),
+            getCMakeCacheContent: sandbox.stub().resolves({ cache: [] }),
+            codemodel: sandbox.stub().resolves({ configurations: [] }),
+            shutdownAsync: sandbox.stub().resolves()
+        } as unknown as CMakeServerClient;
+        sandbox.stub(CMakeServerClient, 'start').resolves(client);
+        config = ConfigurationReader.create();
+        // A variant change moves this build directory, and the driver starts a new cmake-server for it.
+        config.updatePartial({ generator: 'Ninja', buildDirectory: '${workspaceFolder}/build/${buildType}' }, false);
+    });
+
+    teardown(async () => {
+        if (driver) {
+            await driver.asyncDispose();
+            driver = null;
+        }
+        config.dispose();
+        sandbox.restore();
+    });
+
+    async function startDriver(): Promise<CMakeServerDriver> {
+        const kit: Kit = { name: SpecialKits.Unspecified, isTrusted: true };
+        return CMakeServerDriver.create(await getCMakeExecutableInformation(''), config, workspaceFolder, false, false, kit,
+            null, null, null, null, null, workspaceFolder, async () => true, []);
+    }
+
+    /** Configures the Debug build directory and switches to the Release one while cmake-server configures. */
+    async function configureWhileTheBuildTypeChanges(drv: CMakeServerDriver, succeeds: boolean): Promise<number> {
+        let markStarted!: () => void;
+        const started = new Promise<void>(resolve => markStarted = resolve);
+        let finish!: () => void;
+        configure.callsFake(() => {
+            markStarted();
+            return new Promise<void>((resolve, reject) => finish = succeeds ? resolve : () => reject(serverEnded()));
+        });
+        const configuring: Promise<number> = drv['doConfigure']([]);
+        await started;
+        await drv.setVariant(release, null);
+        finish();
+        return configuring;
+    }
+
+    test('A configure that fails while the build type changes is recorded for the build directory it configured', async () => {
+        driver = await startDriver();
+        expect(await configureWhileTheBuildTypeChanges(driver, false)).to.equal(1);
+        expect(await driver.checkLastConfigureFailed(), 'Release').to.be.false;
+        await driver.setVariant(debug, null);
+        expect(await driver.checkLastConfigureFailed(), 'Debug').to.be.true;
+    });
+
+    test('A configure that succeeds while the build type changes is recorded for the build directory it configured', async () => {
+        driver = await startDriver();
+        // The last configures of both build directories failed.
+        configure.rejects(serverEnded());
+        expect(await driver['doConfigure']([])).to.equal(1);
+        await driver.setVariant(release, null);
+        expect(await driver['doConfigure']([])).to.equal(1);
+        await driver.setVariant(debug, null);
+
+        expect(await configureWhileTheBuildTypeChanges(driver, true)).to.equal(0);
+        expect(await driver.checkLastConfigureFailed(), 'Release').to.be.true;
+        await driver.setVariant(debug, null);
+        expect(await driver.checkLastConfigureFailed(), 'Debug').to.be.false;
     });
 });

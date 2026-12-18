@@ -174,6 +174,8 @@ export class CMakeServerDriver extends CMakeDriver {
     protected async doConfigure(args: string[], _trigger?: ConfigureTrigger, consumer?: proc.OutputConsumer, showCommandOnly?: boolean, _defaultConfigurePresetName?: string, configurePreset?: ConfigurePreset | null, _options?: proc.ExecutionOptions) {
         await this._clientChangeInProgress;
         const cl = await this.getClient();
+        // The build directory can change while cmake-server configures, for example with a variant change.
+        const binaryDir = this.binaryDir;
         const sub = this.onMessage(msg => {
             if (consumer) {
                 for (const line of msg.split('\n')) {
@@ -193,7 +195,7 @@ export class CMakeServerDriver extends CMakeDriver {
                 await cl.configure({ cacheArguments: args });
                 await cl.compute();
                 await this._refreshPostConfigure();
-                await this.recordConfigureResult(this.binaryDir, true);
+                await this.recordConfigureResult(binaryDir, true);
             } catch (e) {
                 if (e instanceof ServerError) {
                     log.error(localize('cmake.configure.error', 'Error during CMake configure: {0}', errorToString(e)));
@@ -204,7 +206,7 @@ export class CMakeServerDriver extends CMakeDriver {
                         // The configure was canceled or cmake-server crashed, so the next build has to configure again.
                         this._hadConfigurationChanged = true;
                     }
-                    await this.recordConfigureResult(this.binaryDir, false);
+                    await this.recordConfigureResult(binaryDir, false);
                     return 1;
                 } else {
                     throw e;
