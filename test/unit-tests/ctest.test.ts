@@ -1,11 +1,97 @@
+import { CMakeProject } from "@cmt/cmakeProject";
 import { CTestDriver, readTestResultsFile, searchOutputForFailures, getMinimalRegexFragments, getTestFailureMessage } from "@cmt/ctest";
 import { CodeModelContent } from "@cmt/drivers/codeModel";
+import { CMakeDriver } from "@cmt/drivers/cmakeDriver";
 import { expect, getTestResourceFilePath } from "@test/util";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
+import * as vscode from "vscode";
 import { Range, TestMessage, Uri } from "vscode";
+
+suite('CTest quick debug environment', () => {
+    const sandbox = sinon.createSandbox();
+    teardown(() => sandbox.restore());
+
+    for (const usePresets of [true, false]) {
+        test(`quick debug uses the CTest run environment in ${usePresets ? 'presets' : 'kits'} mode`, async () => {
+            const directory = path.join(os.tmpdir(), 'ctest-debug-env');
+            const program = path.join(directory, 'test-program');
+            const folder = { uri: Uri.file(directory), name: 'test-project', index: 0 };
+            const properties = ['CMT_TEST_OVERRIDE=per-test', 'CMT_DEBUG_OVERRIDE=per-test'];
+            const ctest: CTestDriver = Object.create(CTestDriver.prototype, {
+                tests: { value: { tests: [{
+                    name: 'example',
+                    command: [program, 'argument'],
+                    properties: [{ name: 'ENVIRONMENT', value: properties }, { name: 'WORKING_DIRECTORY', value: directory }]
+                }] } }
+            });
+            const config = {
+                environment: { CMT_SHARED: 'shared' },
+                configureEnvironment: { CMT_CONFIGURE_ONLY: 'configure', CMT_PHASE: 'configure' },
+                testEnvironment: { CMT_TEST_SETTING: 'test setting', CMT_TEST_OVERRIDE: 'test setting', CMT_PHASE: 'test' },
+                configureArgs: [],
+                ctestArgs: [],
+                debugConfig: {
+                    type: 'custom',
+                    environment: [{ name: 'CMT_DEBUG_OVERRIDE', value: 'debug' }, { name: 'CMT_EXPANDED', value: '$penv{CMT_PHASE}' }]
+                }
+            };
+            const driver: CMakeDriver = Object.create(CMakeDriver.prototype, {
+                config: { value: config },
+                expansionOptions: { value: { vars: {} } },
+                _useCMakePresets: { value: usePresets },
+                _testPreset: { value: usePresets ? { name: 'test', environment: { CMT_PRESET_ONLY: 'test preset' } } : null },
+                _configurePreset: { value: usePresets ? { environment: { CMT_CONFIGURE_PRESET_ONLY: 'configure preset' } } : null },
+                _kitEnvironmentVariables: { value: { CMT_KIT: 'kit' } },
+                _variantEnv: { value: { CMT_VARIANT: 'variant' } }
+            });
+            const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                workspaceContext: { value: { folder, config } },
+                getCMakeDriverInstance: { value: async () => driver },
+                getExpansionOptions: { value: async () => ({ vars: {} }) },
+                cTestController: { value: ctest },
+                prepareLaunchTargetExecutable: { value: async () => ({ name: 'example', path: program }) }
+            });
+            const launch = sandbox.stub(vscode.debug, 'startDebugging').resolves(true);
+            const environment = (debugConfig: vscode.DebugConfiguration) =>
+                Object.fromEntries(debugConfig.environment.map(({ name, value }: { name: string; value: string }) => [name, value]));
+
+            await project.debugCTest('example');
+            expect(launch.firstCall.args[0]).to.equal(folder);
+            const quick = launch.firstCall.args[1] as vscode.DebugConfiguration;
+            expect(quick).to.include({ program, cwd: directory });
+            expect(quick.args).to.deep.equal(['argument']);
+            expect(environment(quick)).to.deep.equal({
+                ...(usePresets ? { CMT_PRESET_ONLY: 'test preset' } : { CMT_KIT: 'kit', CMT_VARIANT: 'variant' }),
+                CMT_SHARED: 'shared',
+                CMT_TEST_SETTING: 'test setting',
+                CMT_TEST_OVERRIDE: 'per-test',
+                CMT_PHASE: 'test',
+                CMT_DEBUG_OVERRIDE: 'debug',
+                CMT_EXPANDED: 'test'
+            });
+
+            await project.debugTarget('example');
+            expect(environment(launch.secondCall.args[1] as vscode.DebugConfiguration)).to.deep.equal({
+                ...(usePresets ? { CMT_CONFIGURE_PRESET_ONLY: 'configure preset' } : { CMT_KIT: 'kit', CMT_VARIANT: 'variant' }),
+                CMT_SHARED: 'shared',
+                CMT_CONFIGURE_ONLY: 'configure',
+                CMT_PHASE: 'configure',
+                CMT_DEBUG_OVERRIDE: 'debug',
+                CMT_EXPANDED: 'configure'
+            });
+
+            sandbox.stub(ctest, 'refreshTests').resolves(0);
+            const explicit = await project.resolveCTestLaunchConfiguration({
+                type: 'custom', name: 'Explicit', request: 'launch', program: '${cmake.testProgram}', environment: '${cmake.testEnvironment}'
+            });
+            expect(explicit?.program).to.equal(program);
+            expect(environment(explicit!)).to.deep.equal({ CMT_TEST_OVERRIDE: 'per-test', CMT_DEBUG_OVERRIDE: 'per-test' });
+        });
+    }
+});
 
 suite('CTest test', () => {
     test('CTest discovery uses the selected test preset environment', async () => {
