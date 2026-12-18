@@ -9,6 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
+import paths from '@cmt/paths';
 
 chai.use(chaiString);
 
@@ -136,6 +137,50 @@ export function makeDriverTestsuite(driverName: string, driver_generator: (cmake
             const targetInRuntimeOutputDir = driver.executableTargets.find(t => t.name === 'TestBuildProcessOtherOutputDir');
             expect(targetInRuntimeOutputDir).to.not.undefined;
             expect(fs.existsSync(targetInRuntimeOutputDir!.path)).to.be.true;
+        }).timeout(90000);
+
+        test('Configure with MSVC when a kit setup script adds a long PATH (#1463)', async function () {
+            if (process.platform !== 'win32') {
+                this.skip();
+            }
+            const executable = await getCMakeExecutableInformation(await paths.which(cmakePath) ?? cmakePath);
+            if (!driverSupportsCMake(executable)) {
+                this.skip();
+            }
+            const ninja = await paths.which('ninja');
+            expect(ninja).to.not.be.null;
+
+            const originalPath = process.env.PATH;
+            const systemRoot = paths.windows.SystemRoot!;
+            const system32 = path.join(systemRoot, 'System32');
+            const volume = path.parse(systemRoot).root;
+            const script = path.join(paths.tmpDir, `cmake-kit-long-path-${Math.random()}.bat`);
+            const inheritedPaths = [path.dirname(executable.path), path.dirname(ninja!), system32, systemRoot, path.join(system32, 'Wbem')];
+            while (inheritedPaths.join(path.delimiter).length < 4300) {
+                inheritedPaths.push(path.join(volume, 'tools', `tool-${inheritedPaths.length}`, 'bin'));
+            }
+            const packagePaths = Array.from({ length: 26 }, (_, index) => path.join(
+                volume, 'runtime', 'packages', '.conan', 'data', `pkg${index}`, '1.0.0', '_', '_', 'package', 'f'.repeat(62), 'bin'));
+            const config = ConfigurationReader.create();
+            try {
+                fs.writeFileSync(script, `@echo off\r\nset "PATH=${packagePaths.join(path.delimiter)}${path.delimiter}%PATH%"\r\n`);
+                process.env.PATH = inheritedPaths.join(path.delimiter);
+                config.updatePartial({ generator: 'Ninja' });
+                driver = await driver_generator(executable, config, { ...ninjaKitDefault, environmentSetupScript: script },
+                    defaultWorkspaceFolder, async () => true, []);
+
+                expect((await driver.cleanConfigure(ConfigureTrigger.runTests, [])).exitCode).to.eq(0);
+                expect(driver.cmakeCacheEntries.get('CMAKE_CXX_COMPILER')?.value).to.match(/[\\/]cl\.exe$/i);
+                expect((await driver.getConfigureEnvironment()).PATH?.split(path.delimiter)).to.include.members(packagePaths);
+            } finally {
+                if (originalPath === undefined) {
+                    delete process.env.PATH;
+                } else {
+                    process.env.PATH = originalPath;
+                }
+                fs.rmSync(script, { force: true });
+                config.dispose();
+            }
         }).timeout(90000);
 
         test('Configure fails on invalid preferred generator', async function () {

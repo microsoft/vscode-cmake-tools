@@ -1115,13 +1115,9 @@ export async function getVSKitEnvironment(kit: Kit): Promise<Environment | null>
  * @returns `Environment`
  */
 export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionOptions): Promise<Environment> {
-    let host_env: Environment = process.env;
-    if (kit.environmentSetupScript) {
-        const shell_vars = await getShellScriptEnvironment(kit, opts);
-        if (shell_vars) {
-            host_env = shell_vars;
-        }
-    }
+    const inheritedPath = process.env.PATH ?? '';
+    const shell_vars = kit.environmentSetupScript ? await getShellScriptEnvironment(kit, opts) : undefined;
+    const host_env = shell_vars ?? process.env;
     let env = EnvironmentUtils.create(host_env);
     const kit_env = EnvironmentUtils.create(kit.environmentVariables);
     const getVSKitEnv = process.platform === 'win32' && kit.visualStudio && kit.visualStudioArchitecture;
@@ -1155,6 +1151,22 @@ export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionO
     } else {
         const vs_vars = await getVSKitEnvironment(kit);
         env = EnvironmentUtils.merge([env, vs_vars]);
+        if (vs_vars?.PATH && shell_vars?.PATH) {
+            // Merge after cmd.exe has finished so a long PATH cannot disrupt VS setup, and MSVC tools stay first.
+            const mergedPaths = [vs_vars.PATH];
+            const seen = new Set([inheritedPath, vs_vars.PATH].flatMap(value => value.split(path.delimiter).map(util.platformNormalizePath)));
+            for (const entry of shell_vars.PATH.split(path.delimiter)) {
+                if (!entry.trim()) {
+                    continue;
+                }
+                const normalized = util.platformNormalizePath(entry);
+                if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    mergedPaths.push(entry);
+                }
+            }
+            env.PATH = mergedPaths.join(path.delimiter);
+        }
         const expandOptions: expand.ExpansionOptions = opts ? { ...opts, envOverride: env, penvOverride: env } : {
             vars: {} as expand.KitContextVars,
             envOverride: env,
