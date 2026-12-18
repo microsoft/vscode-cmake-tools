@@ -20,6 +20,7 @@ import { CMakeProject } from '@cmt/cmakeProject';
 import { handleCoverageInfoFiles } from '@cmt/coverage';
 import { CommandResult } from 'vscode-cmake-tools';
 import { FailurePattern, FailurePatternsConfig } from '@cmt/config';
+import { normalizeTestName } from '@cmt/ctestTestName';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -446,6 +447,20 @@ interface TestCaseDeclaration {
     normalizedName: string;
 }
 
+interface TestExecutableSources {
+    sourceDir: string;
+    compilableSources: string[];
+}
+
+interface OutlineTestInfo {
+    name: string;
+    executablePath: string;
+    sourceFilePath?: string;
+    sourceFileLine?: number;
+    declarationMatch?: 'exact' | 'inferred';
+    executableSources?: TestExecutableSources;
+}
+
 /**
  * The test-case declarations parsed from source files during one test discovery run.
  *
@@ -456,7 +471,7 @@ interface TestCaseDeclaration {
  */
 class TestCaseDeclarationCache {
     private readonly byFile = new Map<string, TestCaseDeclaration[]>();
-    private readonly byExecutable = new Map<string, TestCaseDeclaration[]>();
+    private readonly byExecutable = new Map<string, { declarations: TestCaseDeclaration[]; exactNameCounts: ReadonlyMap<string, number> }>();
 
     /**
      * The declarations in `file`, or none when the file does not exist or cannot be read.
@@ -473,16 +488,19 @@ class TestCaseDeclarationCache {
     /**
      * The declarations in all sources of the test executable at `executable`, in source order.
      */
-    inSourcesOf(executable: string, target: { sourceDir: string; sources: string[] }): TestCaseDeclaration[] {
-        let declarations = this.byExecutable.get(executable);
-        if (declarations === undefined) {
-            declarations = [];
-            for (const source of target.sources) {
-                declarations.push(...this.inFile(path.resolve(target.sourceDir, source)));
+    inSourcesOf(executable: string, target: TestExecutableSources) {
+        let result = this.byExecutable.get(executable);
+        if (result === undefined) {
+            const declarations = [...new Set(target.compilableSources.map(source => path.resolve(target.sourceDir, source)))]
+                .flatMap(file => this.inFile(file));
+            const exactNameCounts = new Map<string, number>();
+            for (const declaration of declarations) {
+                exactNameCounts.set(declaration.name, (exactNameCounts.get(declaration.name) ?? 0) + 1);
             }
-            this.byExecutable.set(executable, declarations);
+            result = { declarations, exactNameCounts };
+            this.byExecutable.set(executable, result);
         }
-        return declarations;
+        return result;
     }
 }
 
@@ -511,7 +529,7 @@ function parseDoctestCases(content: string): { name: string; normalizedName: str
 
         parsedCases.push({
             name: trimmed,
-            normalizedName: normalizeDiscoveredTestName(trimmed),
+            normalizedName: normalizeTestName(trimmed),
             line: content.slice(0, index).split(/\r\n|\r|\n/).length
         });
     };
@@ -525,16 +543,6 @@ function parseDoctestCases(content: string): { name: string; normalizedName: str
     }
 
     return parsedCases;
-}
-
-function normalizeDiscoveredTestName(testName: string): string {
-    return testName
-        .toLowerCase()
-        .replace(/^\s*scenario:\s*/, '')
-        .replace(/\[[^\]]*\]/g, ' ')
-        .replace(/[^a-z0-9]+/g, ' ')
-        .trim()
-        .replace(/\s+/g, ' ');
 }
 
 /**
@@ -553,15 +561,18 @@ function findTestCaseDeclaration(declarations: TestCaseDeclaration[], testName: 
         return exactMatch;
     }
 
-    const normalizedTarget = normalizeDiscoveredTestName(testName);
+    const normalizedTarget = normalizeTestName(testName);
+    if (!normalizedTarget) {
+        return undefined;
+    }
 
     const normalizedExactMatch = declarations.find(declaration => declaration.normalizedName === normalizedTarget);
     if (normalizedExactMatch) {
         return normalizedExactMatch;
     }
 
-    const normalizedContainsMatch = declarations.find(declaration =>
-        normalizedTarget.includes(declaration.normalizedName) || declaration.normalizedName.includes(normalizedTarget)
+    const normalizedContainsMatch = declarations.find(declaration => declaration.normalizedName
+        && (normalizedTarget.includes(declaration.normalizedName) || declaration.normalizedName.includes(normalizedTarget))
     );
     if (normalizedContainsMatch) {
         return normalizedContainsMatch;
@@ -1243,8 +1254,8 @@ export class CTestDriver implements vscode.Disposable {
      * Builds a map from normalized executable paths to source file information
      * by looking at the code model content from the CMake driver.
      */
-    private buildExecutableToSourcesMap(codeModelContent: CodeModelContent | null): Map<string, { sourceDir: string; sources: string[] }> {
-        const map = new Map<string, { sourceDir: string; sources: string[] }>();
+    private buildExecutableToSourcesMap(codeModelContent: CodeModelContent | null): Map<string, TestExecutableSources> {
+        const map = new Map<string, TestExecutableSources>();
         if (!codeModelContent) {
             return map;
         }
@@ -1252,17 +1263,17 @@ export class CTestDriver implements vscode.Disposable {
             for (const project of config.projects) {
                 for (const target of project.targets) {
                     if (target.artifacts && target.fileGroups && target.sourceDirectory) {
-                        // Collect compilable (non-generated) source files from file groups
-                        const sources: string[] = [];
+                        const compilableSources: string[] = [];
                         for (const fg of target.fileGroups) {
                             if (fg.language && !fg.isGenerated && fg.sources) {
-                                sources.push(...fg.sources);
+                                compilableSources.push(...fg.sources);
                             }
                         }
-                        if (sources.length > 0) {
+                        if (compilableSources.length > 0) {
+                            const executableSources = { sourceDir: target.sourceDirectory, compilableSources };
                             for (const artifact of target.artifacts) {
                                 const normalizedArtifact = util.platformNormalizePath(artifact);
-                                map.set(normalizedArtifact, { sourceDir: target.sourceDirectory, sources });
+                                map.set(normalizedArtifact, executableSources);
                             }
                         }
                     }
@@ -1270,6 +1281,16 @@ export class CTestDriver implements vscode.Disposable {
             }
         }
         return map;
+    }
+
+    private getReportedTestSourceLocation(test: CTestInfo['tests'][0]): { file: string; line: number } | undefined {
+        const value = test.properties?.find(property => property.name === 'DEF_SOURCE_LINE')?.value;
+        const match = typeof value === 'string' ? /(.*):(\d+)/.exec(value) : undefined;
+        if (!match?.[1] || !match[2]) {
+            return undefined;
+        }
+        const line = parseInt(match[2], 10);
+        return isNaN(line) ? undefined : { file: match[1], line };
     }
 
     /**
@@ -1284,43 +1305,31 @@ export class CTestDriver implements vscode.Disposable {
      */
     private resolveTestSourceLocation(
         test: CTestInfo['tests'][0],
-        executableToSources: Map<string, { sourceDir: string; sources: string[] }> | undefined,
+        executableToSources: Map<string, TestExecutableSources> | undefined,
         backtraceGraph: CTestInfo['backtraceGraph'] | undefined,
         declarationCache: TestCaseDeclarationCache
-    ): { file?: string; line?: number } {
-        let file: string | undefined;
-        let line: number | undefined;
+    ): { file?: string; line?: number; declarationMatch?: 'exact' | 'inferred'; executableSources?: TestExecutableSources } {
+        const testExe = test.command?.length ? util.platformNormalizePath(test.command[0]) : undefined;
+        const executableSources = testExe === undefined ? undefined : executableToSources?.get(testExe);
 
         // 1. Use DEF_SOURCE_LINE CMake test property
-        const defSourceLineProperty = test.properties?.filter(p => p.name === "DEF_SOURCE_LINE")[0];
-        if (defSourceLineProperty && defSourceLineProperty.value && typeof defSourceLineProperty.value === 'string') {
-            const match = defSourceLineProperty.value.match(/(.*):(\d+)/);
-            if (match && match[1] && match[2]) {
-                file = match[1];
-                line = parseInt(match[2]);
-                if (isNaN(line)) {
-                    line = undefined;
-                    file = undefined;
-                }
-            }
-        }
+        let { file, line }: { file?: string; line?: number } = this.getReportedTestSourceLocation(test) ?? {};
 
         // 2. Look for the test's declaration in the sources of its executable
-        if (!file) {
-            const declaration = this.tryResolveTestSourceFromExecutableSources(test, executableToSources, declarationCache);
+        if (!file && testExe !== undefined && executableSources) {
+            const { declarations, exactNameCounts } = declarationCache.inSourcesOf(testExe, executableSources);
+            const declaration = findTestCaseDeclaration(declarations, test.name);
             if (declaration) {
-                return declaration;
+                // Normalized or duplicate declarations can guide navigation, but cannot establish ownership.
+                const exact = declaration.name === test.name && exactNameCounts.get(test.name) === 1;
+                return { file: declaration.file, line: declaration.line, declarationMatch: exact ? 'exact' : 'inferred', executableSources };
             }
         }
 
         // 3. Match test executable to CMake target sources
-        if (!file && test.command && test.command.length > 0 && executableToSources) {
-            const testExe = util.platformNormalizePath(test.command[0]);
-            const targetInfo = executableToSources.get(testExe);
-            if (targetInfo && targetInfo.sources.length > 0) {
-                file = path.resolve(targetInfo.sourceDir, targetInfo.sources[0]);
-                line = 1;
-            }
+        if (!file && executableSources) {
+            file = path.resolve(executableSources.sourceDir, executableSources.compilableSources[0]);
+            line = 1;
         }
 
         // 4. Backtrace graph (falls back to CMakeLists.txt)
@@ -1343,26 +1352,7 @@ export class CTestDriver implements vscode.Disposable {
             line = findTestCaseDeclaration(declarationCache.inFile(file), test.name)?.line ?? line;
         }
 
-        return { file, line };
-    }
-
-    private tryResolveTestSourceFromExecutableSources(
-        test: CTestInfo['tests'][0],
-        executableToSources: Map<string, { sourceDir: string; sources: string[] }> | undefined,
-        declarationCache: TestCaseDeclarationCache
-    ): { file: string; line: number } | undefined {
-        if (!test.command || test.command.length === 0 || !executableToSources) {
-            return undefined;
-        }
-
-        const testExe = util.platformNormalizePath(test.command[0]);
-        const targetInfo = executableToSources.get(testExe);
-        if (!targetInfo) {
-            return undefined;
-        }
-
-        const declaration = findTestCaseDeclaration(declarationCache.inSourcesOf(testExe, targetInfo), test.name);
-        return declaration ? { file: declaration.file, line: declaration.line } : undefined;
+        return { file, line, executableSources };
     }
 
     private createTestItemAndSuiteTree(testName: string, testExplorerRoot: vscode.TestItem, initializedTestExplorer: vscode.TestController, uri?: vscode.Uri): TestAndParentSuite {
@@ -1614,12 +1604,24 @@ export class CTestDriver implements vscode.Disposable {
     }
 
     /**
+     * Source files reported by CTest, including tests that do not yet have a command.
+     * Excludes locations inferred for navigation from the code model or backtrace.
+     */
+    getReportedTestSourceFiles(): { name: string; file: string }[] {
+        return this.tests?.tests.flatMap(test => {
+            const location = this.getReportedTestSourceLocation(test);
+            return location ? [{ name: test.name, file: location.file }] : [];
+        }) ?? [];
+    }
+
+    /**
      * Returns test information suitable for the project outline view.
      * Each entry maps a test name to its executable path and optionally
      * the resolved source file path for click-to-navigate.
      */
-    getTestsForOutline(codeModelContent?: CodeModelContent | null): { name: string; executablePath: string; sourceFilePath?: string; sourceFileLine?: number }[] {
+    getTestsForOutline(codeModelContent?: CodeModelContent | null): OutlineTestInfo[] {
         if (this.tests) {
+            const { tests, backtraceGraph } = this.tests;
             const executableToSources = codeModelContent ? this.buildExecutableToSourcesMap(codeModelContent) : undefined;
             const declarationCache = new TestCaseDeclarationCache();
 
@@ -1627,16 +1629,19 @@ export class CTestDriver implements vscode.Disposable {
                 return !!arr.command?.length;
             }
 
-            return this.tests.tests
+            return tests
                 .filter(hasCommand)
                 .map(test => {
-                    const { file: sourceFilePath, line: sourceFileLine } = this.resolveTestSourceLocation(test, executableToSources, this.tests!.backtraceGraph, declarationCache);
+                    const { file: sourceFilePath, line: sourceFileLine, declarationMatch, executableSources } =
+                        this.resolveTestSourceLocation(test, executableToSources, backtraceGraph, declarationCache);
 
                     return {
                         name: test.name,
                         executablePath: test.command[0],
                         sourceFilePath,
-                        sourceFileLine
+                        sourceFileLine,
+                        ...(declarationMatch && { declarationMatch }),
+                        ...(executableSources && { executableSources })
                     };
                 });
         }
