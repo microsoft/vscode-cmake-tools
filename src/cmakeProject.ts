@@ -3486,10 +3486,10 @@ export class CMakeProject {
             debugConfig.cwd = testInfo.workingDirectory;
         }
 
-        // Merge CTest ENVIRONMENT properties into the debug environment
+        // Use the CTest run environment, then apply the test and debug overrides.
         const testEnvVars = util.makeDebuggerEnvironmentVars(testInfo.environment);
         const combinedEnvVars = [...testEnvVars, ...(debugConfig.environment ?? [])];
-        const launchEnv = await this.getTargetLaunchEnvironment(drv, combinedEnvVars);
+        const launchEnv = await this.mergeLaunchEnvironment(await drv.getCTestCommandEnvironment(), combinedEnvVars);
         debugConfig.environment = util.makeDebuggerEnvironmentVars(launchEnv);
 
         await vscode.debug.startDebugging(this.workspaceFolder, debugConfig);
@@ -4000,19 +4000,19 @@ export class CMakeProject {
      * This is also the point to fixing the issue #1987
      */
     async getTargetLaunchEnvironment(drv: CMakeDriver | null, debugEnv?: DebuggerEnvironmentVariable[]): Promise<Environment> {
-        let env = util.fromDebuggerEnvironmentVars(debugEnv);
-
-        // Add environment variables from ConfigureEnvironment.
         const configureEnv = await drv?.getConfigureEnvironment();
 
         if ((drv?.useCMakePresets ?? false) && (checkConfigureOverridesPresent(this.workspaceContext.config) ?? false)) {
             log.info(localize('launch.with.overrides', `NOTE: You are launching a target and there are some environment overrides being applied from your VS Code settings.`));
         }
 
-        env = EnvironmentUtils.merge([configureEnv, env]);
+        return this.mergeLaunchEnvironment(configureEnv, debugEnv);
+    }
 
+    private async mergeLaunchEnvironment(baseEnv: Environment | undefined, debugEnv?: DebuggerEnvironmentVariable[]): Promise<Environment> {
+        const env = EnvironmentUtils.merge([baseEnv, util.fromDebuggerEnvironmentVars(debugEnv)]);
         if (debugEnv) {
-            const options = { ... await this.getExpansionOptions(), envOverride: env, penvOverride: configureEnv };
+            const options = { ...await this.getExpansionOptions(), envOverride: env, penvOverride: baseEnv };
             for (const envPair of debugEnv) {
                 env[envPair.name] = await expandString(envPair.value, options);
             }
