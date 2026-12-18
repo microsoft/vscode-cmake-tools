@@ -28,6 +28,7 @@ Bug Fixes:
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
+- Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix full build directory cleanup so it stops before deleting a source or workspace folder, a directory containing one, a filesystem root, or a directory whose relationship to a protected folder cannot be verified, including when Windows paths use different roots and one is a network share. If cleanup is refused during a workflow, the workflow restores the original configure preset and skips the remaining steps. [#5221](https://github.com/microsoft/vscode-cmake-tools/pull/5221)
 
 ## 1.25.10
