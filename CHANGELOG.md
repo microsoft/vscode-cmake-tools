@@ -27,6 +27,7 @@ Bug Fixes:
 - Fix CMake syntax highlighting coloring ordinary arguments such as `include`, `string` or `name` as keywords. Argument keywords, operators and property names now only match their exact case, like CMake (except `ExternalProject_Get_Property()` keys, which CMake accepts in any case), and control-flow commands such as `else` or `return` are only highlighted when followed by `(`. [#4436](https://github.com/microsoft/vscode-cmake-tools/issues/4436) [@krishmittal1301](https://github.com/krishmittal1301)
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
+- Reconfigure before building when `CMakeCache.txt` is missing, even if the build directory still exists.
 
 ## 1.25.10
 
