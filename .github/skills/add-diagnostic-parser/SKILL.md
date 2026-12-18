@@ -239,7 +239,7 @@ test('Parse <tool> error', () => {
 
 ## Step 6: `CHANGELOG.md`
 
-Add an entry under the current version:
+Add an entry under the unreleased heading described in the [CHANGELOG guidance](../../copilot-instructions.md#changelog-entries-for-user-visible-changes):
 
 ```markdown
 Features:

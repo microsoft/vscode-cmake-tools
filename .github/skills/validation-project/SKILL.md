@@ -51,7 +51,7 @@ The validation project directory **is** the test project — all test project fi
   - Sanitize special characters (replace non-alphanumeric with hyphens)
   - Cap the slug portion at 40 characters
   - Remove trailing hyphens
-- If the directory already exists, ask the user whether to overwrite or create a suffixed version
+- If the directory already exists, create a suffixed directory (`-2`, `-3`, ...) and never overwrite an existing one
 
 ### Step 3: Generate validation.json
 
@@ -173,6 +173,7 @@ is the gold standard for validating a PR.
 - [ ] Baseline (release) build of CMake Tools is available for comparison testing
 - [ ] Prerequisites from `README.md` are satisfied (CMake, compiler, generator)
 - [ ] This validation project directory is open in VS Code
+- [ ] If the scenario scans, selects or edits kits, launch the PR and baseline hosts with separate throwaway directories. On Windows set `LOCALAPPDATA` for current kits and `APPDATA` for legacy kits. On Linux and macOS set `XDG_DATA_HOME` for both. `--user-data-dir` alone does not isolate user kits.
 
 ## Core Validation
 {Generate specific checklist items based on what the PR changes.
