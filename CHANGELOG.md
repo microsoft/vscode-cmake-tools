@@ -31,6 +31,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix `cmake.defaultVariants` adding the built-in build types to the choices it lists. A variant setting that lists `choices` with a `default` among them now offers only those choices, as documented; other edits, such as a new `default`, merge with the choices that lower settings scopes still offer, and a variants file still takes precedence. `${variant:...}` now uses the fallback choice when the setting or a variants file no longer offers the saved selection as CMake Tools loads the project. [#3351](https://github.com/microsoft/vscode-cmake-tools/issues/3351)
 
 ## 1.25.10
 
