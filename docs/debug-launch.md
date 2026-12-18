@@ -309,7 +309,7 @@ You can substitute the value of any variable in the CMake cache by adding a `com
 
 ## Debugging tests
 
-When you debug a CTest test without a launch configuration, CMake Tools starts with the CTest run environment, including `cmake.testEnvironment` and the selected test preset's environment if you use presets. The test's `ENVIRONMENT` property overrides that environment, and `cmake.debugConfig.environment` can override both.
+When you debug a CTest test without a launch configuration, CMake Tools starts with the CTest run environment, including the `cmake.testEnvironment` setting and the selected test preset's environment if you use presets. The test's `ENVIRONMENT` property overrides that environment, and `cmake.debugConfig.environment` can override both.
 
 You can also construct launch.json configurations that allow you to debug tests in the Test Explorer.
 
