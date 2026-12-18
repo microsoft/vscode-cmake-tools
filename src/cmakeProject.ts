@@ -179,6 +179,8 @@ export class CMakeProject {
     // current driver, which are the ones that stop() can cancel.
     private readonly driverOperations = new Set<{ drv: CMakeDriver }>();
     private recheckDriverOperations?: () => void;
+    // How many times stop() or cancelConfiguration() stopped a driver, so that Run CPack can tell that it was canceled.
+    private driverStops = 0;
     private readonly replacedDrivers = new WeakSet<CMakeDriver>();
     private disposed = false;
     private disposables: vscode.Disposable[] = [];
@@ -1623,7 +1625,7 @@ export class CMakeProject {
      */
     async isConfigureOrBuildRunning(): Promise<boolean> {
         const drv = await this.getCurrentDriver();
-        return !!this.cpackCancellation || this.isDriverInUse(drv) || !!drv?.configOrBuildInProgress();
+        return this.cpackRunning || this.isDriverInUse(drv) || !!drv?.configOrBuildInProgress();
     }
 
     private getDriverOperations(drv: CMakeDriver): { drv: CMakeDriver }[] {
@@ -1657,6 +1659,7 @@ export class CMakeProject {
      */
     private async stopDriver(drv: CMakeDriver): Promise<void> {
         const stopped = this.getDriverOperations(drv);
+        this.driverStops++;
         await drv.stopCurrentProcess();
         setTimeout(() => this.endDriverOperations(stopped), 5000);
     }
@@ -2219,10 +2222,7 @@ export class CMakeProject {
                 combinedCancelToken.onCancellationRequested(() => {
                     // We need to update the canceled information by reference before starting the cancel to ensure it's updated before the process is cancelled.
                     cancelInformation.canceled = true;
-                    // The configure still counts as canceled, but stop() stops it itself when it cancels the cancellation of cpack().
-                    if (cancel.isCancellationRequested || !this.isCPackCancellation(cancellationToken)) {
-                        rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.cancelConfiguration());
-                    }
+                    rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.cancelConfiguration());
                 });
 
                 let forciblyCanceled: boolean = false;
@@ -2825,7 +2825,7 @@ export class CMakeProject {
             if (taskConsumer) {
                 buildLogger.info(localize('starting.build', 'Starting build'));
                 await setContextAndStore(isBuildingKey, true);
-                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration, cancellationToken);
+                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration);
                 if (rc !== 0) {
                     log.showChannel(true); // in case build has failed
                 }
@@ -2869,11 +2869,11 @@ export class CMakeProject {
                                 oldProgress += increment;
                             }
                         });
-                        const combinedToken = util.createCombinedCancellationToken(cancel, this.isCPackCancellation(cancellationToken) ? undefined : cancellationToken);
+                        const combinedToken = util.createCombinedCancellationToken(cancel, cancellationToken);
                         combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
-                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration, cancellationToken);
+                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration);
                         await setContextAndStore(isBuildingKey, false);
                         if (rc !== 0) {
                             log.showChannel(true); // in case build has failed
@@ -3346,7 +3346,7 @@ export class CMakeProject {
         return this.cTestController.runCTest(driver, true, testPreset, consumer);
     }
 
-    private async preTest(fromWorkflow: boolean = false, buildTargets?: string[], isAutomatic: boolean = false, cancellationToken?: vscode.CancellationToken): Promise<CMakeDriver> {
+    private async preTest(fromWorkflow: boolean = false, buildTargets?: string[], isAutomatic: boolean = false): Promise<CMakeDriver> {
         if (extensionManager !== undefined && extensionManager !== null && !fromWorkflow) {
             extensionManager.cleanOutputChannel();
         }
@@ -3354,7 +3354,7 @@ export class CMakeProject {
         // ctest/cpack/refresh/workflow callers). A single-test run passes the specific test's target instead.
         // isAutomatic is threaded so a programmatic test run (e.g. Copilot via the API) doesn't reveal the
         // output channel for its implicit pre-build; build failures still surface via showChannel(true).
-        const buildResult = await this.build(buildTargets, false, false, cancellationToken, isAutomatic);
+        const buildResult = await this.build(buildTargets, false, false, undefined, isAutomatic);
         if (buildResult.exitCode !== 0) {
             throw new Error(localize('build.failed', 'Build failed.'));
         }
@@ -3373,52 +3373,40 @@ export class CMakeProject {
     }
 
     /**
-     * Set while `cpack()` runs, which rejects another `cpack()` meanwhile. Canceled by `stop()`, so that a cancel while
-     * its builds or CPack are prepared, between two of its builds, or after the last one, doesn't start another build
-     * or CPack.
+     * Set while `cpack()` runs, which rejects another `cpack()` meanwhile.
      */
-    private cpackCancellation?: vscode.CancellationTokenSource;
-
-    /**
-     * Whether the token is the cancellation of the running `cpack()`. Only `stop()` cancels it, and `stop()` itself stops
-     * the configure or build that got it, so they don't stop the project again when it is canceled.
-     */
-    private isCPackCancellation(cancellationToken?: vscode.CancellationToken): boolean {
-        return cancellationToken !== undefined && cancellationToken === this.cpackCancellation?.token;
-    }
+    private cpackRunning: boolean = false;
 
     async cpack(fromWorkflow: boolean = false): Promise<number> {
-        if (this.cpackCancellation) {
-            // Like a build while another one runs. The running CPack keeps its cancellation.
+        if (this.cpackRunning) {
+            // Like a build while another one runs.
             await this.cmakePreConditionProblemHandler(CMakePreconditionProblems.BuildIsAlreadyRunning, false);
             return -1;
         }
-        this.isBusy.set(true);
-        const cancellation = new vscode.CancellationTokenSource();
-        this.cpackCancellation = cancellation;
+        this.cpackRunning = true;
         try {
-            const drv = await this.preTest(fromWorkflow, undefined, false, cancellation.token);
+            this.isBusy.set(true);
+            // A cancel stops the driver. After that, neither another build nor CPack starts.
+            const driverStops = this.driverStops;
+            const canceled = () => this.driverStops !== driverStops;
+            const drv = await this.preTest(fromWorkflow);
             // A workflow builds the configurations it packages in its own build steps.
-            for (const configuration of fromWorkflow ? [] : this.packageConfigurationsToBuild(drv)) {
-                if (cancellation.token.isCancellationRequested) {
-                    break;
-                }
-                const buildResult = await this.build(undefined, false, false, cancellation.token, false, configuration);
-                if (buildResult.exitCode !== 0) {
-                    throw new Error(localize('build.failed', 'Build failed.'));
+            if (!fromWorkflow) {
+                for (const configuration of this.packageConfigurationsToBuild(drv)) {
+                    if (canceled()) {
+                        break;
+                    }
+                    const buildResult = await this.build(undefined, false, false, undefined, false, configuration);
+                    if (buildResult.exitCode !== 0) {
+                        throw new Error(localize('build.failed', 'Build failed.'));
+                    }
                 }
             }
-            if (cancellation.token.isCancellationRequested) {
-                log.info(localize('cpack.canceled', 'CPack was canceled.'));
-                this.isBusy.set(false);
-                return -1;
-            }
-            const retc = await this.cPackageController.runCPack(drv, undefined, undefined, cancellation.token);
+            const retc = await this.cPackageController.runCPack(drv, undefined, undefined, canceled);
             this.isBusy.set(false);
             return retc;
         } finally {
-            this.cpackCancellation = undefined;
-            cancellation.dispose();
+            this.cpackRunning = false;
         }
     }
 
@@ -3586,7 +3574,6 @@ export class CMakeProject {
      * Implementation of `cmake.stop`
      */
     async stop(): Promise<boolean> {
-        this.cpackCancellation?.cancel();
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;

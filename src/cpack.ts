@@ -92,7 +92,10 @@ export class CPackDriver implements vscode.Disposable {
         return cpackArgs;
     }
 
-    public async runCPack(driver: CMakeDriver, packagePreset?: PackagePreset, consumer?: proc.OutputConsumer, cancellationToken?: vscode.CancellationToken): Promise<number> {
+    /**
+     * @param canceled Whether the CPack run was canceled. A cancel while the command is prepared keeps CPack from starting.
+     */
+    public async runCPack(driver: CMakeDriver, packagePreset?: PackagePreset, consumer?: proc.OutputConsumer, canceled?: () => boolean): Promise<number> {
         const cpackpath = await this.ws.getCPackPath(driver.cmakePathFromPreset);
         if (cpackpath === null) {
             log.info(localize('cpack.path.not.set', 'CPath path is not set'));
@@ -118,8 +121,7 @@ export class CPackDriver implements vscode.Disposable {
         }
 
         const environment = await driver.getCPackCommandEnvironment();
-        // CPack canceled while it was prepared doesn't start.
-        if (cancellationToken?.isCancellationRequested) {
+        if (canceled?.()) {
             log.info(localize('cpack.run.terminated', 'CPack run was terminated'));
             return -1;
         }

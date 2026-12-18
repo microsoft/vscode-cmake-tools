@@ -4,7 +4,6 @@ import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { CMakeBuildRunner } from '@cmt/cmakeBuildRunner';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { CustomBuildTaskTerminal } from '@cmt/cmakeTaskProvider';
 import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
@@ -1041,178 +1040,6 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         });
     }
 
-    for (const taskConsumer of [undefined, { output: () => {}, error: () => {} }]) {
-        test(`A build passes its cancellation token to the driver (${taskConsumer ? 'build task' : 'build command'})`, async () => {
-            const events: string[] = [];
-            const driver: any = runningDriver(events, true);
-            const tokens: (vscode.CancellationToken | undefined)[] = [];
-            driver.build = async (_targets?: string[], _consumer?: any, _isBuildCommand?: boolean, _configuration?: string, token?: vscode.CancellationToken) => {
-                tokens.push(token);
-                return 0;
-            };
-            const project = projectWithDriver(driver, 'never', events);
-            const cancellation = new vscode.CancellationTokenSource();
-
-            expect((await project.runBuild([], false, taskConsumer, false, cancellation.token)).exitCode).to.equal(0);
-            expect(tokens).to.have.lengthOf(1);
-            expect(tokens[0]).to.equal(cancellation.token);
-        });
-    }
-
-    test('One cancel during Run CPack stops the running build once', async () => {
-        const events: string[] = [];
-        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
-            cPackageController: {
-                value: {
-                    runCPack: async () => {
-                        events.push('cpack');
-                        return 0;
-                    }
-                }
-            }
-        });
-
-        const packaging = project.cpack();
-        await nextTasks();
-        expect(events).to.deep.equal(['build started']);
-        // The cancel reaches the running build, which stops the project as for the build progress Cancel.
-        expect(await project.stop()).to.be.true;
-
-        expect(await packaging).to.equal(-1);
-        expect(events).to.deep.equal(['build started', 'stopped', 'build finished']);
-    });
-
-    test('One cancel during the configure before Run CPack stops the configure once, and the configure counts as canceled', async () => {
-        const events: string[] = [];
-        // After a failed configure that wasn't canceled, the project offers to configure again with the CMake debugger.
-        const showErrorMessage = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
-        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
-            ensureConfigured: { value: CMakeProject.prototype.ensureConfigured },
-            maybeAutoSaveAll: { value: async () => true },
-            needsReconfigure: { value: async () => true },
-            getCMakeExecutable: { value: async () => ({ isDebuggerSupported: true }) },
-            cPackageController: {
-                value: {
-                    runCPack: async () => {
-                        events.push('cpack');
-                        return 0;
-                    }
-                }
-            }
-        });
-
-        const packaging = project.cpack();
-        await nextTasks();
-        expect(events).to.deep.equal(['configure started']);
-        expect(await project.stop()).to.be.true;
-
-        // The stopped configure fails, so nothing is built or packaged.
-        expect(await packaging.then(() => undefined, (error: Error) => error.message)).to.equal('Build failed.');
-        expect(events).to.deep.equal(['configure started', 'stopped', 'configure finished']);
-        expect(showErrorMessage.getCalls().map(call => call.args[0]).filter(message => String(message).includes('CMake Debugger'))).to.be.empty;
-    });
-
-    // A project whose builds run as build tasks, with the real stop of the project, the driver and the build runner.
-    function projectWithBuildTasks(terminated: string[]) {
-        const buildRunner = new CMakeBuildRunner();
-        const driver = Object.create(CMakeFileApiDriver.prototype, { cmakeBuildRunner: { value: buildRunner } });
-        const project: any = Object.create(CMakeProject.prototype, {
-            _cmakeDriver: { value: Promise.resolve(driver) },
-            driverOperations: { value: new Set() },
-            isBusy: { value: { set: () => {} } },
-            activeBuild: { value: Promise.resolve({ exitCode: 0 }), writable: true }
-        });
-        // Starts a build task like CMakeDriver.build does. The task ends only when the test ends it, even after a terminate.
-        const startBuildTask = async (name: string) => {
-            let end!: () => void;
-            const exitCode = new Promise<number>(resolve => end = () => resolve(0));
-            await buildRunner.setBuildProcessForTask({ terminate: () => terminated.push(name) } as any, exitCode);
-            project.activeBuild = exitCode.then(code => ({ exitCode: code }));
-            return end;
-        };
-        return { project, startBuildTask };
-    }
-
-    test('A second Cancel while the first one waits for a build task terminates the task again', async () => {
-        const terminated: string[] = [];
-        const { project, startBuildTask } = projectWithBuildTasks(terminated);
-        const endTask = await startBuildTask('task');
-
-        // The task keeps running after the first terminate, so the first Cancel keeps waiting for it.
-        const firstCancel = project.stop();
-        await nextTasks();
-        const secondCancel = project.stop();
-        await nextTasks();
-        const terminatedBeforeEnd = [...terminated];
-        endTask();
-
-        expect(await firstCancel).to.be.true;
-        expect(await secondCancel).to.be.true;
-        expect(terminatedBeforeEnd).to.deep.equal(['task', 'task']);
-    });
-
-    test('A second Cancel while the first one waits stops a build that started meanwhile', async () => {
-        const terminated: string[] = [];
-        const { project, startBuildTask } = projectWithBuildTasks(terminated);
-        const endFirstBuild = await startBuildTask('first build');
-
-        const firstCancel = project.stop();
-        await nextTasks();
-        const endSecondBuild = await startBuildTask('second build');
-        const secondCancel = project.stop();
-        await nextTasks();
-        const terminatedBeforeEnd = [...terminated];
-        endFirstBuild();
-        endSecondBuild();
-
-        expect(await firstCancel).to.be.true;
-        expect(await secondCancel).to.be.true;
-        expect(terminatedBeforeEnd).to.deep.equal(['first build', 'second build']);
-    });
-
-    for (const source of ['its caller', 'its progress notification']) {
-        test(`A build canceled by ${source} stops while a Cancel waits for another build`, async () => {
-            const events: string[] = [];
-            const driver: any = runningDriver(events, true);
-            const builds: { name: string; end(): void }[] = [];
-            driver.build = async () => {
-                const name = builds.length === 0 ? 'first build' : 'second build';
-                events.push(`${name} started`);
-                await new Promise<void>(resolve => builds.push({ name, end: resolve }));
-                return 0;
-            };
-            // The first build is a task that keeps running after it is terminated, so the Cancel keeps waiting for it.
-            driver.stopCurrentProcess = async () => {
-                const current = builds[builds.length - 1];
-                events.push(`${current.name} stopped`);
-                if (current.name !== 'first build') {
-                    current.end();
-                }
-            };
-            const cancellation = new vscode.CancellationTokenSource();
-            if (source === 'its progress notification') {
-                // The Cancel of the progress notification of the second build.
-                const progressCancellations = [new vscode.CancellationTokenSource().token, cancellation.token];
-                sinon.stub(vscode.window, 'withProgress').callsFake((_options: any, task: any) => task({ report: () => {} }, progressCancellations.shift()));
-            }
-            const project = projectWithDriver(driver, 'never', events);
-            const firstBuild = project.build([], false, false);
-            await nextTasks();
-            const cancel = project.stop();
-            await nextTasks();
-
-            const secondBuild = project.build([], false, false, source === 'its caller' ? cancellation.token : undefined);
-            await nextTasks();
-            cancellation.cancel();
-            await nextTasks();
-            const eventsBeforeEnd = [...events];
-            builds.forEach(build => build.end());
-            await Promise.all([firstBuild, secondBuild, cancel]);
-
-            expect(eventsBeforeEnd).to.deep.equal(['first build started', 'first build stopped', 'second build started', 'second build stopped']);
-        });
-    }
-
     test('A switch that waited for the configure before a build comes before the build', async () => {
         const events: string[] = [];
         const driver = runningDriver(events, true);
@@ -1350,6 +1177,30 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         await running;
 
         expect(events).to.deep.equal(['configure started', 'configure finished']);
+    });
+
+    test('A cancel during the build before Run CPack keeps CPack from starting', async () => {
+        const events: string[] = [];
+        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
+            driverStops: { value: 0, writable: true },
+            cPackageController: {
+                value: {
+                    runCPack: async (_driver: any, _preset: any, _consumer: any, canceled?: () => boolean) => {
+                        events.push(canceled?.() ? 'cpack canceled' : 'cpack started');
+                        return canceled?.() ? -1 : 0;
+                    }
+                }
+            }
+        });
+
+        const packaging = project.cpack();
+        await nextTasks();
+        expect(events).to.deep.equal(['build started']);
+        // Like `CMake: Cancel Build` or the Cancel of the build's progress notification.
+        expect(await project.stop()).to.be.true;
+
+        expect(await packaging).to.equal(-1);
+        expect(events).to.deep.equal(['build started', 'stopped', 'build finished', 'cpack canceled']);
     });
 
     test('cmake.stop stops a running configure without asking for a kit or preset', async () => {
