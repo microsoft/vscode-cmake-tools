@@ -470,6 +470,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         const vars: expand.KitContextVars = {
             buildKit: this._kit ? this._kit.name : '__unknownkit__',
             buildType: this.currentBuildType,
+            buildDirectory: this.binaryDir,
             generator: this.generatorName || 'null',
             workspaceFolder: ws_root,
             workspaceFolderBasename: path.basename(ws_root),

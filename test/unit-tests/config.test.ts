@@ -91,6 +91,7 @@ function createConfig(conf: Partial<ExtensionConfigurationSettings>): Configurat
         preRunCoverageTarget: null,
         postRunCoverageTarget: null,
         coverageInfoFiles: [],
+        coverageRunner: null,
         useFolderPropertyInBuildTargetDropdown: true,
         preConfigureTask: null,
         postConfigureTask: null,
