@@ -148,10 +148,11 @@ suite('Clearing a default build target that a configure removed', () => {
             targetName: { value: { value: '', set: () => {} } },
             cTestController: { value: { clearTests: () => {} } },
             codeModelDriverSub: { value: undefined, writable: true },
-            _codeModelContent: { value: { set: () => {} } }
+            _codeModelContent: { value: { set: () => {} } },
+            _cmakeDriver: { value: Promise.resolve(driver), writable: true }
         });
         await project.startNewCMakeDriver({ isPresent: true, path: 'cmake', isFileApiModeSupported: true });
-        return { replyDir, codeModel, read: (): Promise<boolean> => (driver as any).updateCodeModel() };
+        return { project, replyDir, codeModel, read: (): Promise<boolean> => (driver as any).updateCodeModel() };
     }
 
     // Waits until the reads and the checks of the replies have ended.
@@ -214,6 +215,28 @@ suite('Clearing a default build target that a configure removed', () => {
         await settled();
 
         expect(selected.target).to.equal('app');
+    });
+
+    test('A check that ends after the project got another driver does not clear the target', async () => {
+        const selected = { target: 'extra' as string | null };
+        const { project, replyDir, read } = await projectWithSelection(selected);
+        const checking = pause();
+        indexFiles.onThirdCall().callsFake(async (replyPath: string) => {
+            await checking.wait();
+            return indexFiles.wrappedMethod(replyPath);
+        });
+
+        writeReply(replyDir, ['app', 'extra']);
+        await read();
+        writeReply(replyDir, ['app']);
+        await read();
+        await checking.reached;
+        // Like selecting a configure preset with another generator, which starts a new driver.
+        project._cmakeDriver = Promise.resolve({});
+        checking.open();
+        await settled();
+
+        expect(selected.target).to.equal('extra');
     });
 });
 

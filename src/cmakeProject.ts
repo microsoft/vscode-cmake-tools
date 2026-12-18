@@ -3595,7 +3595,8 @@ export class CMakeProject {
      * Forget the default build target once a configure removes it from the project, for example because it was
      * renamed or deleted in CMakeLists.txt. Otherwise the status bar keeps showing it and every build asks for a
      * target that no longer exists. A target that wasn't in the previous code model either, such as `install` or a
-     * name entered by hand, is left alone, and so is a target that a newer reply than this code model's still has.
+     * name entered by hand, is left alone, and so is a target that a newer reply than this code model's still has or
+     * that a driver started since then can build.
      */
     private resetRemovedDefaultBuildTarget(previousTargets: Set<string>, currentTargets: Set<string>, drv: CMakeDriver): void {
         const removedTarget = this.defaultBuildTarget;
@@ -3605,8 +3606,8 @@ export class CMakeProject {
         const binaryDir = drv.binaryDir;
         const replyIsCurrent = drv.isCodeModelReplyCurrent();
         rollbar.invokeAsync(localize('resetting.default.build.target', 'Resetting the default build target'), async () => {
-            // The selection and the active build directory can change while the reply is checked.
-            if (!await replyIsCurrent || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
+            // The selection, the active build directory and the project's driver can change while the reply is checked.
+            if (!await replyIsCurrent || (await this.getCurrentDriver()) !== drv || this.defaultBuildTarget !== removedTarget || !util.platformPathEquivalent(drv.binaryDir, binaryDir)) {
                 return;
             }
             log.info(localize('default.build.target.removed', 'The default build target {0} no longer exists and has been cleared.', removedTarget));
