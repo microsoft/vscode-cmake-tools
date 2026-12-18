@@ -91,6 +91,35 @@ suite('Configure preset comparison', () => {
         expect(reloads).to.have.length(1);
     });
 
+    test('keeps the new preset and its include graph without reloading', async () => {
+        const previous = { name: 'dev', __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
+        const current = { ...previous, __file: { version: 6 } };
+        const { driver, reloads } = createDriver();
+
+        await driver.setConfigurePreset(previous);
+        await driver.setConfigurePreset(current);
+
+        const stored = driver['_configurePreset'];
+        expect(stored).to.equal(current);
+        expect(stored?.__file).to.equal(current.__file);
+        expect(reloads).to.have.length(1);
+    });
+
+    test('does not replace a different preset selected during the cache check', async () => {
+        const previous = { name: 'dev', binaryDir: path.join('out', 'dev'), __file: { version: 6 } };
+        const current = { ...previous, __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
+        const next = { name: 'release', binaryDir: path.join('out', 'release') };
+        const { driver, reloads } = createDriver();
+
+        await driver.setConfigurePreset(previous);
+        // The cache check yields, while the test driver's reload callback applies the different preset synchronously.
+        const pendingSkip = driver.setConfigurePreset(current);
+        await Promise.all([pendingSkip, driver.setConfigurePreset(next)]);
+
+        expect(driver['_configurePreset']).to.equal(next);
+        expect(reloads).to.have.length(2);
+    });
+
     test('reloads an unchanged preset if its cache is missing', async () => {
         const { driver, reloads } = createDriver(path.join(__filename, 'CMakeCache.txt'));
 
