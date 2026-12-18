@@ -7,13 +7,14 @@ import { CMakeDriver, ConfigureResult, ConfigureResultType } from '@cmt/drivers/
 import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { BadHomeDirectoryError } from '@cmt/drivers/cmakeServerClient';
 import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
+import { ExtensionManager } from '@cmt/extension';
 import { KitsController } from '@cmt/kits/kitsController';
 import * as preset from '@cmt/presets/preset';
 import { PresetsController } from '@cmt/presets/presetsController';
 import { fs as cmakeFs } from '@cmt/pr';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
-import { ProgressHandle } from '@cmt/util';
+import { lightNormalizePath, ProgressHandle } from '@cmt/util';
 import { WorkflowDriver } from '@cmt/workflow';
 import { DirectoryContext } from '@cmt/workspace';
 import { expect } from 'chai';
@@ -390,6 +391,46 @@ suite('Build directory cleanup', () => {
         });
     });
 
+    for (const buildThroughShare of [false, true]) {
+        test(`full clean refuses a loopback alias with the ${buildThroughShare ? 'build' : 'source'} spelled through the share`, async function () {
+            if (process.platform !== 'win32') {
+                this.skip();
+            }
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                if (!/^[a-z]:\\/i.test(build)) {
+                    this.skip();
+                }
+                const [volume] = path.win32.parse(build).root;
+                const shared = path.win32.join(`\\\\localhost\\${volume}$`, build.slice(3));
+                try {
+                    fs.realpathSync.native(shared);
+                } catch {
+                    // The Windows host may disable the administrative share or block UNC access.
+                    this.skip();
+                }
+                const operand = buildThroughShare ? shared : build;
+                const source = buildThroughShare ? build : shared;
+                const cachePath = path.join(build, 'CMakeCache.txt');
+                const cache = `CMAKE_HOME_DIRECTORY:INTERNAL=${lightNormalizePath(source)}\n`;
+                fs.writeFileSync(cachePath, cache);
+                process.stdout.write(`Checked disposable loopback cleanup operands ${build} and ${shared}; removal is stubbed\n`);
+                remove.callsFake(async directory => {
+                    expect(directory).to.equal(operand);
+                });
+                const errors = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                const driver = createFileApiCleanupDriver(lightNormalizePath(source), operand, folder);
+                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+
+                const result = await driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+                expect(remove.called, 'cleanup must not remove either spelling of the source').to.equal(false);
+                expect(result.exitCode).not.to.equal(0);
+                expect(errors.firstCall?.args[0]).to.contain('could not verify its relationship');
+                expect(configure.called).to.equal(false);
+                expect(fs.readFileSync(cachePath, 'utf8')).to.equal(cache);
+            });
+        });
+    }
+
     test('full clean refuses an unreadable cache in an otherwise separate build directory', async () => {
         await withProjectCleanupFixture(false, async ({ sandbox, folder, source, build, remove }) => {
             const cachePath = path.join(build, 'CMakeCache.txt');
@@ -448,7 +489,7 @@ suite('Build directory cleanup', () => {
 
             expect(result.exitCode).not.to.equal(0);
             expect(result.stderr).to.contain(build);
-            expect(result.resultType).to.equal(ConfigureResultType.Other);
+            expect(result.resultType).to.equal(ConfigureResultType.BuildDirectoryDeletionRefused);
             expect(messages.calledOnce).to.equal(true);
             expect(remove.called).to.equal(false);
             expect(configure.called).to.equal(false);
@@ -489,61 +530,125 @@ suite('Build directory cleanup', () => {
         });
     });
 
-    test('stops a workflow after refused cleanup and reports the failing exit code', async () => {
-        await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
-            const original = { name: 'original' };
-            const workflowConfig = { name: 'workflow-config' };
-            const workflowPreset: preset.WorkflowPreset = {
-                name: 'workflow',
-                steps: [{ type: 'configure', name: workflowConfig.name }, { type: 'build', name: 'build' }]
-            };
-            const driver = createFileApiCleanupDriver(build, build, folder);
-            Object.assign(driver, { config: { deleteBuildDirOnCleanConfigure: true } });
-            sandbox.stub(driver, 'useCMakePresets').get(() => true);
-            sandbox.stub(driver, 'workflowPreset').get(() => workflowPreset);
-            const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
-            const runBuild = sandbox.stub().resolves({ exitCode: 0 });
-            const configureInternal = sandbox.stub().callsFake(() => driver.cleanConfigure(ConfigureTrigger.workflow, []));
-            let selectedPreset = original;
-            const select = sandbox.stub().callsFake(async (name: string) => {
-                selectedPreset = name === original.name ? original : workflowConfig;
+    for (const failure of ['ordinary configure', 'configure cleanup', 'preset switch cleanup']) {
+        const refused = failure !== 'ordinary configure';
+        const switchRefused = failure === 'preset switch cleanup';
+        test(refused ? `stops a workflow and restores its preset after refused ${failure}`
+            : 'continues a workflow and restores its preset after an ordinary configure failure', async () => {
+            await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
+                const original = { name: 'original' };
+                const workflowConfig = { name: 'workflow-config' };
+                const workflowPreset: preset.WorkflowPreset = {
+                    name: 'workflow',
+                    steps: [{ type: 'configure', name: workflowConfig.name }, { type: 'build', name: 'build' },
+                        { type: 'test', name: 'test' }, { type: 'package', name: 'package' }]
+                };
+                const driver = createFileApiCleanupDriver(build, build, folder);
+                Object.assign(driver, { config: { deleteBuildDirOnCleanConfigure: true } });
+                sandbox.stub(driver, 'useCMakePresets').get(() => true);
+                sandbox.stub(driver, 'workflowPreset').get(() => workflowPreset);
+                const configure = sandbox.stub(driver, 'configure').resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
+                const runBuild = sandbox.stub().resolves({ exitCode: 0 });
+                const runTest = sandbox.stub().resolves({ exitCode: 0 });
+                const runPackage = sandbox.stub().resolves(0);
+                const setBuild = sandbox.stub().resolves();
+                const setTest = sandbox.stub().resolves();
+                const setPackage = sandbox.stub().resolves();
+                const configureInternal = refused
+                    ? sandbox.stub().callsFake(() => driver.cleanConfigure(ConfigureTrigger.workflow, []))
+                    : sandbox.stub().resolves({ exitCode: 1, resultType: ConfigureResultType.NormalOperation });
+                let selectedPreset = original;
+                const select = sandbox.stub().callsFake(async (name: string) => {
+                    if (switchRefused && name === workflowConfig.name) {
+                        return ConfigureResultType.BuildDirectoryDeletionRefused;
+                    }
+                    selectedPreset = name === original.name ? original : workflowConfig;
+                    return undefined;
+                });
+                const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                    getCMakeDriverInstance: { value: async () => driver },
+                    workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
+                        getProjectForFolder: async () => project
+                    } as unknown as ProjectController) },
+                    configurePreset: { get: () => selectedPreset },
+                    workflowPreset: { value: workflowPreset },
+                    buildPreset: { value: null },
+                    testPreset: { value: null },
+                    packagePreset: { value: null },
+                    setConfigurePreset: { value: select },
+                    setBuildPreset: { value: setBuild },
+                    setTestPreset: { value: setTest },
+                    setPackagePreset: { value: setPackage },
+                    configureInternal: { value: configureInternal },
+                    runBuild: { value: runBuild },
+                    ctest: { value: runTest },
+                    cpack: { value: runPackage }
+                });
+                preset.setExpandedPresets(folder.uri.fsPath, {
+                    version: 6,
+                    configurePresets: [original, workflowConfig],
+                    buildPresets: [{ name: 'build', configurePreset: workflowConfig.name }],
+                    testPresets: [{ name: 'test', configurePreset: workflowConfig.name }],
+                    packagePresets: [{ name: 'package', configurePreset: workflowConfig.name }]
+                });
+                try {
+                    const error = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
+                    const exitCode = await project.workflow();
+                    for (const step of [setBuild, runBuild, setTest, runTest, setPackage, runPackage]) {
+                        expect(step.callCount).to.equal(refused ? 0 : 1);
+                    }
+                    expect(configureInternal.callCount).to.equal(switchRefused ? 0 : refused ? 1 : 2);
+                    if (!switchRefused) {
+                        expect(configureInternal.firstCall.args).to.deep.equal([ConfigureTrigger.workflow, [], ConfigureType.Clean]);
+                    }
+                    expect(select.args).to.deep.equal([[workflowConfig.name], [original.name]]);
+                    expect(project.configurePreset).to.equal(original);
+                    expect(exitCode).to.equal(-1);
+                    if (refused && !switchRefused) {
+                        expect(error.firstCall?.args[0]).to.contain(build);
+                    } else {
+                        expect(error.called).to.equal(false);
+                    }
+                    expect(remove.called).to.equal(false);
+                    expect(configure.called).to.equal(false);
+                } finally {
+                    preset.setExpandedPresets(folder.uri.fsPath, undefined);
+                }
             });
-            const project: CMakeProject = Object.create(CMakeProject.prototype, {
-                getCMakeDriverInstance: { value: async () => driver },
-                workflowController: { value: new WorkflowDriver({} as DirectoryContext, {
-                    getProjectForFolder: async () => project
-                } as unknown as ProjectController) },
-                configurePreset: { get: () => selectedPreset },
-                workflowPreset: { value: workflowPreset },
-                buildPreset: { value: null },
-                testPreset: { value: null },
-                packagePreset: { value: null },
-                setConfigurePreset: { value: select },
-                setBuildPreset: { value: sandbox.stub().resolves() },
-                configureInternal: { value: configureInternal },
-                runBuild: { value: runBuild }
-            });
-            preset.setExpandedPresets(folder.uri.fsPath, { version: 6, configurePresets: [original, workflowConfig] });
-            try {
-                const error = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
-                const exitCode = await project.workflow();
-                expect(runBuild.called).to.equal(false);
-                expect(configureInternal.calledOnceWithExactly(ConfigureTrigger.workflow, [], ConfigureType.Clean)).to.equal(true);
-                expect(select.calledOnceWithExactly(workflowConfig.name)).to.equal(true);
-                expect(exitCode).to.equal(-1);
-                expect(error.firstCall?.args[0]).to.contain(build);
-                expect(remove.called).to.equal(false);
-                expect(configure.called).to.equal(false);
-
-                selectedPreset = original;
-                configureInternal.resolves({ exitCode: 0, resultType: ConfigureResultType.NormalOperation });
-                expect(await project.workflow()).to.equal(0);
-                expect(runBuild.calledOnce).to.equal(true);
-                expect(project.configurePreset).to.equal(original);
-            } finally {
-                preset.setExpandedPresets(folder.uri.fsPath, undefined);
-            }
         });
+    }
+
+    test('workflow commands keep the results and multi-project stopping behavior from main', async () => {
+        const runFirst = sinon.stub().resolves(0);
+        const runNext = sinon.stub().resolves(0);
+        const projects: CMakeProject[] = [runFirst, runNext].map(runWorkflow => Object.create(CMakeProject.prototype, {
+            getCMakeDriverInstance: { value: async () => ({}) },
+            workflowController: { value: { runWorkflow } },
+            workflowPreset: { value: null },
+            configurePreset: { value: null },
+            buildPreset: { value: null },
+            testPreset: { value: null },
+            packagePreset: { value: null }
+        }));
+        const manager: ExtensionManager = Object.create(ExtensionManager.prototype, {
+            projectController: { value: { getAllCMakeProjects: () => projects } },
+            getProjectFromFolder: { value: () => projects[0] },
+            ensureActiveConfigurePresetOrKit: { value: async () => true },
+            ensureActiveWorkflowPreset: { value: async () => true }
+        });
+
+        const success = {
+            single: await manager.workflow(),
+            all: await manager.workflowAll(),
+            firstCalls: runFirst.callCount,
+            nextCalls: runNext.callCount
+        };
+        expect(success).to.deep.equal({ single: -1, all: -1, firstCalls: 2, nextCalls: 0 });
+
+        runFirst.resolves(-3);
+        expect(await manager.workflow()).to.equal(0);
+        expect(await manager.workflowAll()).to.equal(-1);
+        expect(runNext.calledOnce).to.equal(true);
     });
 
     for (const usePresets of [false, true]) {

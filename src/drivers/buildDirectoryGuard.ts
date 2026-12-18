@@ -1,5 +1,7 @@
 import { realpath as nativeFsRealpath } from 'fs';
 import { lstat, readdir, stat } from 'fs/promises';
+import { isIP } from 'net';
+import { hostname } from 'os';
 import * as path from 'path';
 import { promisify } from 'util';
 
@@ -88,6 +90,30 @@ function isAncestorOrSame(ancestor: string, target: string, pathApi: path.Platfo
 
 function windowsComparisonRoot(root: string): string {
     return root.toLowerCase().replace(/^\\\\wsl\$\\/, '\\\\wsl.localhost\\');
+}
+
+const localHostname = hostname().toLowerCase().replace(/\.$/, '');
+
+function isLocalUnc(directory: string): boolean {
+    const host = /^\\\\([^\\]+)\\/.exec(stripExtendedLengthPrefix(directory, path.win32))?.[1]?.toLowerCase().replace(/\.$/, '');
+    if (!host) {
+        return false;
+    }
+    if (host === 'localhost' || host === localHostname || host === localHostname.split('.')[0] || host === '--1.ipv6-literal.net') {
+        return true;
+    }
+    const address = host.replace(/^\[|\]$/g, '');
+    const version = isIP(address);
+    return (version === 4 && address.startsWith('127.'))
+        || (version === 6 && /^[:0]+1$/.test(address));
+}
+
+function isUnverifiableWindowsAlias(first: string, second: string): boolean {
+    const firstLocal = isLocalUnc(first);
+    const secondLocal = isLocalUnc(second);
+    // A local share can expose the same files as a drive or another local share.
+    return (firstLocal && /^[a-z]:\\/i.test(second)) || (secondLocal && /^[a-z]:\\/i.test(first))
+        || (firstLocal && secondLocal && windowsComparisonRoot(path.win32.parse(first).root) !== windowsComparisonRoot(path.win32.parse(second).root));
 }
 
 async function windowsContains(build: string, target: string, fileSystem: GuardFileSystem): Promise<boolean> {
@@ -201,11 +227,15 @@ export async function checkBuildDirectoryDeletion(
     }
 
     const build = resolved;
+    const buildPath = absolute;
     async function checkProtectedDirectory(protectedDirectory: string): Promise<DeletionCheck | undefined> {
         try {
-            const canonical = absoluteDirectory(protectedDirectory, pathApi)
-                && absoluteDirectory(await fileSystem.realpath(protectedDirectory), pathApi);
-            if (canonical) {
+            const protectedPath = absoluteDirectory(protectedDirectory, pathApi);
+            const canonical = protectedPath && absoluteDirectory(await fileSystem.realpath(protectedDirectory), pathApi);
+            if (protectedPath && canonical) {
+                if (windows && (isUnverifiableWindowsAlias(buildPath, protectedPath) || isUnverifiableWindowsAlias(build, canonical))) {
+                    return { kind: 'unresolved', path: protectedDirectory };
+                }
                 const contains = windows ? await windowsContains(build, canonical, fileSystem) : isAncestorOrSame(build, canonical, pathApi);
                 if (contains || (identity && buildIdentity !== undefined && await matchesProtectedAncestor(identity, buildIdentity, canonical, pathApi))) {
                     return { kind: 'protected', path: canonical };

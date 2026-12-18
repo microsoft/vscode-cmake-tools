@@ -49,9 +49,15 @@ export class NoGeneratorError extends Error {
 }
 
 export class BuildDirectoryDeletionError extends Error {
+    constructor(message: string, readonly resultType = ConfigureResultType.Other) {
+        super(message);
+    }
+
     static refused(message: string): BuildDirectoryDeletionError {
         const remedy = localize('build.directory.deletion.remedy', 'Choose a separate build directory, or turn off cmake.deleteBuildDirOnCleanConfigure and run CMake: Delete Cache and Reconfigure.');
-        return new BuildDirectoryDeletionError(localize('build.directory.deletion.with.remedy', '{0} {1}', message, remedy));
+        return new BuildDirectoryDeletionError(
+            localize('build.directory.deletion.with.remedy', '{0} {1}', message, remedy), ConfigureResultType.BuildDirectoryDeletionRefused
+        );
     }
 
     report(): void {
@@ -88,7 +94,8 @@ export enum ConfigureResultType {
     BuildInProgress,
     NoCache,
     NoConfigurePreset,
-    Other
+    Other,
+    BuildDirectoryDeletionRefused
 }
 
 export interface ConfigureResult extends CommandResult {
@@ -1342,7 +1349,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         } catch (error) {
             if (error instanceof BuildDirectoryDeletionError) {
                 error.report();
-                return { exitCode: -1, resultType: ConfigureResultType.Other, stderr: error.message };
+                return { exitCode: -1, resultType: error.resultType, stderr: error.message };
             }
             throw error;
         } finally {
@@ -1768,7 +1775,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         } catch (error) {
             if (error instanceof BuildDirectoryDeletionError) {
                 error.report();
-                return { exitCode: -1, resultType: ConfigureResultType.Other, stderr: error.message };
+                return { exitCode: -1, resultType: error.resultType, stderr: error.message };
             }
             log.info(localize('configure.failed', 'Failed to configure project'));
             return { exitCode: -1, resultType: ConfigureResultType.NormalOperation };

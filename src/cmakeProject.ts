@@ -431,6 +431,9 @@ export class CMakeProject {
                     this.statusMessage.set(localize('error.on.switch.config.preset', 'Error on switch of configure preset ({0})', error.message));
                     this.cmakeDriver = Promise.resolve(null);
                     await this.resetPresets(drv);
+                    if (error instanceof BuildDirectoryDeletionError && error.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
+                        return ConfigureResultType.BuildDirectoryDeletionRefused;
+                    }
                 }
             } else {
                 // Remember the selected configure preset for the next session.
@@ -3446,7 +3449,11 @@ export class CMakeProject {
         }
 
         // We shouldn't set isBusy here, because the workflow is composed of phases that each set this flag.
-        return this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
+        const result = await this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
+        if (result === WorkflowDriver.cleanupRefused) {
+            return result;
+        }
+        return result ? 0 : -1;
     }
 
     async revealTestExplorer() {
