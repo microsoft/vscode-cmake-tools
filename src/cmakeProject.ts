@@ -2215,11 +2215,14 @@ export class CMakeProject {
                 const cancelInformation: ConfigureCancelInformation = {
                     canceled: false
                 };
-                const combinedCancelToken = util.createCombinedCancellationToken(cancel, this.cancellationThatStops(cancellationToken));
+                const combinedCancelToken = util.createCombinedCancellationToken(cancel, cancellationToken);
                 combinedCancelToken.onCancellationRequested(() => {
                     // We need to update the canceled information by reference before starting the cancel to ensure it's updated before the process is cancelled.
                     cancelInformation.canceled = true;
-                    rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.cancelConfiguration());
+                    // The configure still counts as canceled, but stop() stops it itself when it cancels the cancellation of cpack().
+                    if (cancel.isCancellationRequested || !this.isCPackCancellation(cancellationToken)) {
+                        rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.cancelConfiguration());
+                    }
                 });
 
                 let forciblyCanceled: boolean = false;
@@ -2866,7 +2869,7 @@ export class CMakeProject {
                                 oldProgress += increment;
                             }
                         });
-                        const combinedToken = util.createCombinedCancellationToken(cancel, this.cancellationThatStops(cancellationToken));
+                        const combinedToken = util.createCombinedCancellationToken(cancel, this.isCPackCancellation(cancellationToken) ? undefined : cancellationToken);
                         combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
@@ -3377,11 +3380,11 @@ export class CMakeProject {
     private cpackCancellation?: vscode.CancellationTokenSource;
 
     /**
-     * The cancellation token whose cancellation stops this project. Only `stop()` cancels the cancellation of
-     * `cpack()`, and it already stops the project, so that cancellation doesn't stop it again.
+     * Whether the token is the cancellation of the running `cpack()`. Only `stop()` cancels it, and `stop()` itself stops
+     * the configure or build that got it, so they don't stop the project again when it is canceled.
      */
-    private cancellationThatStops(cancellationToken?: vscode.CancellationToken): vscode.CancellationToken | undefined {
-        return cancellationToken === this.cpackCancellation?.token ? undefined : cancellationToken;
+    private isCPackCancellation(cancellationToken?: vscode.CancellationToken): boolean {
+        return cancellationToken !== undefined && cancellationToken === this.cpackCancellation?.token;
     }
 
     async cpack(fromWorkflow: boolean = false): Promise<number> {

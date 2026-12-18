@@ -1082,12 +1082,15 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         expect(events).to.deep.equal(['build started', 'stopped', 'build finished']);
     });
 
-    test('One cancel during the configure before Run CPack stops the configure once', async () => {
+    test('One cancel during the configure before Run CPack stops the configure once, and the configure counts as canceled', async () => {
         const events: string[] = [];
+        // After a failed configure that wasn't canceled, the project offers to configure again with the CMake debugger.
+        const showErrorMessage = sinon.stub(vscode.window, 'showErrorMessage').resolves(undefined);
         const project = projectWithDriver(runningDriver(events, true), 'never', events, {
             ensureConfigured: { value: CMakeProject.prototype.ensureConfigured },
             maybeAutoSaveAll: { value: async () => true },
             needsReconfigure: { value: async () => true },
+            getCMakeExecutable: { value: async () => ({ isDebuggerSupported: true }) },
             cPackageController: {
                 value: {
                     runCPack: async () => {
@@ -1106,6 +1109,7 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         // The stopped configure fails, so nothing is built or packaged.
         expect(await packaging.then(() => undefined, (error: Error) => error.message)).to.equal('Build failed.');
         expect(events).to.deep.equal(['configure started', 'stopped', 'configure finished']);
+        expect(showErrorMessage.getCalls().map(call => call.args[0]).filter(message => String(message).includes('CMake Debugger'))).to.be.empty;
     });
 
     // A project whose builds run as build tasks, with the real stop of the project, the driver and the build runner.
