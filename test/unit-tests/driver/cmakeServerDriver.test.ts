@@ -71,6 +71,7 @@ suite('CMake Server driver configure results', () => {
     const release: VariantOption = { key: 'release', short: 'Release', buildType: 'Release' };
     const serverEnded = () => new ServerError({ type: 'error', cookie: '', inReplyTo: '', errorMessage: 'cmake-server ended' });
     const configureError = () => new ServerError({ type: 'error', cookie: '', inReplyTo: 'configure', errorMessage: 'CMake Error' });
+    const notConfigured = () => new ServerError({ type: 'error', cookie: '', inReplyTo: 'cmakeInputs', errorMessage: 'This instance was not yet configured.' });
     let sandbox: sinon.SinonSandbox;
     let config: ConfigurationReader;
     let configure: sinon.SinonStub;
@@ -92,6 +93,7 @@ suite('CMake Server driver configure results', () => {
         };
     }
     const startClient = async (params: ClientInit) => fakeClient(params.binaryDir) as unknown as CMakeServerClient;
+    type FakeServer = ReturnType<typeof fakeClient>;
 
     setup(() => {
         sandbox = sinon.createSandbox();
@@ -228,4 +230,52 @@ suite('CMake Server driver configure results', () => {
             expect(await drv.checkLastConfigureFailed(), 'Debug').to.equal(outcome !== 'succeeds');
         });
     }
+
+    test('A configure that generated its build directory is not recorded as failed when the refresh after it fails on a new cmake-server', async () => {
+        driver = await startDriver();
+        const drv = driver;
+        configure.rejects(configureError());
+        expect(await drv['doConfigure']([])).to.equal(1);
+
+        // The Debug cmake-server generates, and the build type changes before the refresh that follows. Shutting the
+        // cmake-server down waits for the test, which lets the generate step finish first.
+        const debugServer = await start.lastCall.returnValue as FakeServer;
+        let markGenerating!: () => void;
+        const generating = new Promise<void>(resolve => markGenerating = resolve);
+        let finishGenerate!: () => void;
+        debugServer.compute = sandbox.stub().callsFake(() => {
+            markGenerating();
+            return new Promise<void>(resolve => finishGenerate = resolve);
+        });
+        let markShutdown!: () => void;
+        const shuttingDown = new Promise<void>(resolve => markShutdown = resolve);
+        let finishShutdown!: () => void;
+        debugServer.shutdownAsync = () => new Promise<void>(resolve => {
+            markShutdown();
+            finishShutdown = () => {
+                debugServer.ended = true;
+                resolve();
+            };
+        });
+        // The new cmake-server for Release has not configured its build directory, so it rejects the refresh.
+        start.callsFake(async (params: ClientInit) => {
+            start.callsFake(startClient);
+            const server = fakeClient(params.binaryDir);
+            server.cmakeInputs = sandbox.stub().rejects(notConfigured());
+            return server as unknown as CMakeServerClient;
+        });
+        configure.resolves();
+
+        const configuring: Promise<number> = drv['doConfigure']([]);
+        await generating;
+        const switching = drv.setVariant(release, null);
+        await shuttingDown;
+        finishGenerate();
+        finishShutdown();
+        await switching;
+        await configuring;
+
+        await drv.setVariant(debug, null);
+        expect(await drv.checkLastConfigureFailed(), 'Debug').to.be.false;
+    });
 });

@@ -189,14 +189,18 @@ export class CMakeServerDriver extends CMakeDriver {
             log.showChannel();
             log.info(proc.buildCmdStr(this.cmake.path, args));
         } else {
+            // Only the configure and generate steps of this cmake-server decide whether the configure failed. The refresh
+            // after them can reach another cmake-server after a variant change, and its errors must not mark this one.
+            let generated = false;
             try {
                 if (!configurePreset) {
                     this._hadConfigurationChanged = false;
                 }
                 await cl.configure({ cacheArguments: args });
                 await cl.compute();
-                await this._refreshPostConfigure();
+                generated = true;
                 await this.recordConfigureResult(binaryDir, true);
+                await this._refreshPostConfigure();
             } catch (e) {
                 if (e instanceof ServerError) {
                     log.error(localize('cmake.configure.error', 'Error during CMake configure: {0}', errorToString(e)));
@@ -207,7 +211,9 @@ export class CMakeServerDriver extends CMakeDriver {
                         // The configure was canceled or cmake-server crashed, so the next build has to configure again.
                         this._hadConfigurationChanged = true;
                     }
-                    await this.recordConfigureResult(binaryDir, false);
+                    if (!generated) {
+                        await this.recordConfigureResult(binaryDir, false);
+                    }
                     return 1;
                 } else {
                     throw e;
