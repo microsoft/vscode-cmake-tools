@@ -27,7 +27,9 @@ Bug Fixes:
 - Fix CMake syntax highlighting coloring ordinary arguments such as `include`, `string` or `name` as keywords. Argument keywords, operators and property names now only match their exact case, like CMake (except `ExternalProject_Get_Property()` keys, which CMake accepts in any case), and control-flow commands such as `else` or `return` are only highlighted when followed by `(`. [#4436](https://github.com/microsoft/vscode-cmake-tools/issues/4436) [@krishmittal1301](https://github.com/krishmittal1301)
 - Fix categorized warnings from CMake 4.4 and newer being shown as errors in the Problems panel. [#5211](https://github.com/microsoft/vscode-cmake-tools/issues/5211)
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
-- Reconfigure before building when `CMakeCache.txt` is missing, even if the build directory still exists.
+- Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
+- Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
+- Fix `CMake: Build` failing with `could not load cache` after only `CMakeCache.txt` is deleted from the build directory, by configuring the project again before it builds. [#5243](https://github.com/microsoft/vscode-cmake-tools/issues/5243)
 
 ## 1.25.10
 
