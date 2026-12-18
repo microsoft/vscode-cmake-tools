@@ -30,7 +30,8 @@ export function resolveTestBuildTargets(testPrograms: Iterable<string>, executab
     const unresolvedPrograms: string[] = [];
 
     for (const program of testPrograms) {
-        const targetName = execPathToName.get(normalizePath(program));
+        // An empty program stands for a test that CTest lists without a command, so there is no path to look up.
+        const targetName = program ? execPathToName.get(normalizePath(program)) : undefined;
         if (targetName) {
             targets.add(targetName);
         } else {

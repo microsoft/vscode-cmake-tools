@@ -667,12 +667,22 @@ suite('CTest test', () => {
                 ['direct', path.join('build', 'test-app')],
                 ['wrapped', path.join('tools', 'cmake')]
             ]);
+            const cTestController = new CTestDriver({} as any);
+            (cTestController as any)._tests = {
+                kind: 'ctestInfo',
+                tests: [
+                    { name: 'direct', command: [programs.get('direct')] },
+                    { name: 'wrapped', command: [programs.get('wrapped')] },
+                    // CTest lists a test without a command until its executable is built.
+                    { name: 'notBuilt' }
+                ]
+            };
             const build = sinon.stub().resolves({ exitCode });
             const project = {
                 allTargetName: Promise.resolve('all'),
                 build,
                 executableTargets: Promise.resolve([{ name: 'test-app', path: programs.get('direct') }]),
-                cTestController: { testProgram: (name: string) => programs.get(name) },
+                cTestController,
                 getDefaultBuildTargets: async () => defaultTargets
             };
             const projectRoot = { id: 'project' };
@@ -715,6 +725,36 @@ suite('CTest test', () => {
             const { build, succeeded } = await buildSelection(['wrapped'], false);
 
             expect(succeeded).to.eq(true);
+            expect(build.called).to.eq(false);
+        });
+
+        test('builds the project default for a test that CTest lists without a command', async () => {
+            const { build, run, succeeded } = await buildSelection(['notBuilt']);
+
+            expect(succeeded).to.eq(true);
+            expect(run.errored.called).to.eq(false);
+            expect(build.args).to.deep.eq([[undefined, false, false]]);
+        });
+
+        test('builds the pinned target and the directly selected test when another test has no command yet', async () => {
+            const { build, run } = await buildSelection(['notBuilt', 'direct'], true, 0, ['pinned']);
+
+            expect(run.errored.called).to.eq(false);
+            expect(build.args).to.deep.eq([[['pinned', 'test-app'], false, false]]);
+        });
+
+        test('does not build a test without a command when build-before-run is disabled', async () => {
+            const { build, succeeded } = await buildSelection(['notBuilt'], false);
+
+            expect(succeeded).to.eq(true);
+            expect(build.called).to.eq(false);
+        });
+
+        test('still reports a test that CTest does not list', async () => {
+            const { build, run, succeeded, tests } = await buildSelection(['unknown']);
+
+            expect(succeeded).to.eq(false);
+            expect(run.errored.firstCall?.args[0]).to.eq(tests[0]);
             expect(build.called).to.eq(false);
         });
 

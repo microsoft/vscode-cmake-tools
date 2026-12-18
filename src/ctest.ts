@@ -2009,6 +2009,13 @@ export class CTestDriver implements vscode.Disposable {
         return '';
     }
 
+    /**
+     * Whether CTest lists the test without a command, which it does until the test's executable is built.
+     */
+    private isTestWithoutCommand(testName: string): boolean {
+        return !!this.tests?.tests.some(test => test.name === testName && !test.command?.length);
+    }
+
     private testWorkingDirectory(testName: string): string {
         const property = this.tests?.tests
             .find(test => test.name === testName)?.properties
@@ -2391,7 +2398,9 @@ export class CTestDriver implements vscode.Disposable {
             // Every project in a multi-root workspace shares one Test Explorer, so the driver handling this run can
             // belong to a different project than the test. Read the program from the driver that discovered the test.
             const testProgram = project.cTestController.testProgram(test.id);
-            if (!testProgram) {
+            // A test that CTest lists without a command yet, because its executable isn't built, stays under an empty
+            // program, for which buildTestTargets builds the project's default targets.
+            if (!testProgram && !project.cTestController.isTestWithoutCommand(test.id)) {
                 this.ctestErrored(test, run, { message: localize('test.program.not.found', 'Could not determine the test program for test {0}', test.id) });
                 return false;
             }
@@ -2438,7 +2447,11 @@ export class CTestDriver implements vscode.Disposable {
                     buildTargets = [...new Set([...fallbackTargets, ...resolution.targets])];
                 }
                 for (const program of resolution.unresolvedPrograms) {
-                    log.info(localize('test.target.not.resolved.fallback', 'Test program \'{0}\' is not a known CMake executable target; including the default target(s) in the build.', program));
+                    if (program) {
+                        log.info(localize('test.target.not.resolved.fallback', 'Test program \'{0}\' is not a known CMake executable target; including the default target(s) in the build.', program));
+                    } else {
+                        log.info(localize('test.command.missing.fallback', 'CTest has no command yet for {0} selected test(s), so their executables may not be built; including the default target(s) in the build.', targets.get(program)?.length ?? 0));
+                    }
                 }
                 const buildResult = await project.build(buildTargets, false, false);
                 if (buildResult.exitCode !== 0) {
