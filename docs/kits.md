@@ -217,7 +217,7 @@ The following additional options may be specified:
 
 > The absolute path to a script or a string in form of `"script path" [arg ...]`that modifies/adds environment variables for the kit. 
 Uses `call` on Windows and `source` in `bash` otherwise.
-For Visual Studio kits, the developer environment adds its tool directories to the script's `PATH`. An explicit `PATH` in `environmentVariables` can still override the combined value.
+For Visual Studio kits, new directories from the script are appended to the Visual Studio developer `PATH` so the kit's compiler and linker still resolve first. An explicit `PATH` in `environmentVariables` can still override the combined value.
 
 ### Kit environment and CMake executable resolution
 

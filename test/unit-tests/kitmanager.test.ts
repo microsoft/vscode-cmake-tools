@@ -160,15 +160,21 @@ suite('Kits test', () => {
         const devBat = path.join(root, 'VC', 'Auxiliary', 'Build', 'vcvarsall.bat');
         const setupBat = path.join(root, 'setup.bat');
         const developerPath = path.join(root, 'tools');
+        const inheritedPath = path.join(root, 'inherited');
+        const retainedPath = path.join(root, 'retained');
         const setupPath = path.join(root, 'Script & Tools');
+        const secondSetupPath = path.join(root, 'runtime');
         const explicitPath = path.join(root, 'extra');
         const kit = { name: 'Test VS kit', visualStudio: 'test-vs', visualStudioArchitecture: 'x64', isTrusted: true };
         const pathEntries = (value?: string) => value?.split(path.delimiter).map(entry => path.normalize(entry)) ?? [];
         const sandbox = sinon.createSandbox();
+        const originalPath = process.env.PATH;
         try {
+            process.env.PATH = [path.join(paths.windows.SystemRoot!, 'System32'), inheritedPath, retainedPath].join(path.delimiter);
             await fs.mkdir_p(path.dirname(devBat));
-            await fs.writeFile(devBat, `set "PATH=${developerPath};%PATH%"\r\nset "INCLUDE=developer"\r\n`);
-            await fs.writeFile(setupBat, `set "PATH=${setupPath};%PATH%"\r\nset "INCLUDE=setup"\r\n`);
+            await fs.writeFile(devBat, `set "PATH=${developerPath};${retainedPath}"\r\nset "INCLUDE=developer"\r\n`);
+            const scriptPaths = [setupPath, developerPath.toUpperCase(), secondSetupPath, setupPath.toUpperCase(), '%PATH%'];
+            await fs.writeFile(setupBat, `set "PATH=${scriptPaths.join(path.delimiter)}"\r\nset "INCLUDE=setup"\r\n`);
             sandbox.stub(visualStudio, 'vsInstallations').resolves([{
                 instanceId: kit.visualStudio,
                 installationPath: root,
@@ -178,17 +184,22 @@ suite('Kits test', () => {
             }]);
 
             const withoutSetup = await effectiveKitEnvironment(kit);
-            const [developer, ...inheritedPaths] = pathEntries(withoutSetup.PATH);
-            expect(developer).to.eq(developerPath);
+            const vsPaths = pathEntries(withoutSetup.PATH);
+            expect(vsPaths[0]).to.eq(developerPath);
 
             const withSetup = await effectiveKitEnvironment({
                 ...kit,
                 environmentSetupScript: setupBat,
                 environmentVariables: { PATH: `\${env:PATH}${path.delimiter}${explicitPath}` }
             });
-            expect(pathEntries(withSetup.PATH)).to.deep.eq([developerPath, setupPath, ...inheritedPaths, explicitPath]);
+            expect(pathEntries(withSetup.PATH)).to.deep.eq([...vsPaths, setupPath, secondSetupPath, explicitPath]);
             expect(withSetup.INCLUDE).to.eq('developer');
         } finally {
+            if (originalPath === undefined) {
+                delete process.env.PATH;
+            } else {
+                process.env.PATH = originalPath;
+            }
             sandbox.restore();
             await fs.rmdir(root);
         }

@@ -1098,13 +1098,13 @@ async function getVSInstallForKit(kit: Kit): Promise<VSInstallation | undefined>
     return inst;
 }
 
-export async function getVSKitEnvironment(kit: Kit, basePath?: string): Promise<Environment | null> {
+export async function getVSKitEnvironment(kit: Kit): Promise<Environment | null> {
     const requested = await getVSInstallForKit(kit);
     if (!requested) {
         return null;
     }
 
-    return varsForVSInstallation(requested, kit.visualStudioArchitecture!, kit.preferredGenerator?.platform, undefined, kit.visualStudioArguments, basePath);
+    return varsForVSInstallation(requested, kit.visualStudioArchitecture!, kit.preferredGenerator?.platform, undefined, kit.visualStudioArguments);
 }
 
 /**
@@ -1115,6 +1115,7 @@ export async function getVSKitEnvironment(kit: Kit, basePath?: string): Promise<
  * @returns `Environment`
  */
 export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionOptions): Promise<Environment> {
+    const inheritedPath = process.env.PATH ?? '';
     const shell_vars = kit.environmentSetupScript ? await getShellScriptEnvironment(kit, opts) : undefined;
     const host_env = shell_vars ?? process.env;
     let env = EnvironmentUtils.create(host_env);
@@ -1148,8 +1149,21 @@ export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionO
             }
         }
     } else {
-        const vs_vars = await getVSKitEnvironment(kit, shell_vars?.PATH);
+        const vs_vars = await getVSKitEnvironment(kit);
         env = EnvironmentUtils.merge([env, vs_vars]);
+        if (vs_vars?.PATH && shell_vars?.PATH) {
+            // Merge after cmd.exe has finished so a long PATH cannot disrupt VS setup, and MSVC tools stay first.
+            const mergedPaths = [vs_vars.PATH];
+            const seen = new Set([inheritedPath, vs_vars.PATH].flatMap(value => value.split(path.delimiter).map(util.platformNormalizePath)));
+            for (const entry of shell_vars.PATH.split(path.delimiter)) {
+                const normalized = util.platformNormalizePath(entry);
+                if (normalized && !seen.has(normalized)) {
+                    seen.add(normalized);
+                    mergedPaths.push(entry);
+                }
+            }
+            env.PATH = mergedPaths.join(path.delimiter);
+        }
         const expandOptions: expand.ExpansionOptions = opts ? { ...opts, envOverride: env, penvOverride: env } : {
             vars: {} as expand.KitContextVars,
             envOverride: env,

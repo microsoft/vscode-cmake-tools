@@ -311,7 +311,7 @@ const msvcEnvVars = [
  * @param devBat Path to a VS environment batch file
  * @param args List of arguments to pass to the batch file
  */
-async function collectDevBatVars(hostArch: string, devBat: string, args: string[], majorVersion: number, commonDir: string, basePath?: string): Promise<Environment | undefined> {
+async function collectDevBatVars(hostArch: string, devBat: string, args: string[], majorVersion: number, commonDir: string): Promise<Environment | undefined> {
     const fname = Math.random().toString() + '.bat';
     const batFileName = `vs-cmt-${fname}`;
     const envFileName = batFileName + '.env';
@@ -326,9 +326,7 @@ async function collectDevBatVars(hostArch: string, devBat: string, args: string[
         `cd /d "%~dp0"` /* Switch back to original drive */
     ];
     for (const envVar of msvcEnvVars) {
-        // Delay PATH expansion so metacharacters in setup script paths are printed literally.
-        const value = envVar.toUpperCase() === 'PATH' ? '!PATH!' : `%${envVar}%`;
-        bat.push(`if DEFINED ${envVar} echo ${envVar} := ${value} >> ${envFileName}`);
+        bat.push(`if DEFINED ${envVar} echo ${envVar} := %${envVar}% >> ${envFileName}`);
     }
 
     // writeFile and unlink don't need quotes (they work just fine with an unquoted path with space)
@@ -358,7 +356,6 @@ async function collectDevBatVars(hostArch: string, devBat: string, args: string[
 
     const outputEncoding = await codepages.getWindowsCodepage();
     const execOption: proc.ExecutionOptions = {
-        environment: basePath === undefined ? undefined : { PATH: basePath },
         shell: 'cmd',
         silent: true,
         overrideLocale: false,
@@ -467,9 +464,8 @@ export async function getVcVarsBatScript(vsInstall: VSInstallation, hostArch: st
  * @param targetArch The toolset target architecture. If unspecified this defaults to `hostArch`
  * @param toolsetVersion The toolset version. If specified `inst` is assumed to have this toolset installed.
  * @param extraArguments The extra arguments passed to `vcvarsall.bat`.
- * @param basePath The PATH from a kit setup script, if one was run.
  */
-export async function varsForVSInstallation(inst: VSInstallation, hostArch: string, targetArch?: string, toolsetVersion?: string, extraArguments?: string[], basePath?: string): Promise<Environment | null> {
+export async function varsForVSInstallation(inst: VSInstallation, hostArch: string, targetArch?: string, toolsetVersion?: string, extraArguments?: string[]): Promise<Environment | null> {
     log.trace(`varsForVSInstallation path:'${inst.installationPath}' version:${inst.installationVersion} host arch:${hostArch} - target arch:${targetArch} extraArguments:${JSON.stringify(extraArguments)}`);
     const commonDir = path.join(inst.installationPath, 'Common7', 'Tools');
     const majorVersion = parseInt(inst.installationVersion);
@@ -485,7 +481,7 @@ export async function varsForVSInstallation(inst: VSInstallation, hostArch: stri
     if (toolsetVersion && majorVersion >= 15) {
         devBatArgs.push(`-vcvars_ver=${toolsetVersion}`);
     }
-    const variables = await collectDevBatVars(hostArch, devbat, devBatArgs, majorVersion, commonDir, basePath);
+    const variables = await collectDevBatVars(hostArch, devbat, devBatArgs, majorVersion, commonDir);
     if (!variables) {
         return null;
     } else {
