@@ -372,6 +372,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
             this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
             this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
             this._codeModelBinaryDir = replyBinaryDir;
+            this._codeModelReply = { path: reply_path, index: indexFile };
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -412,6 +413,13 @@ export class CMakeFileApiDriver extends CMakeDriver {
     private _codeModelBinaryDir?: string;
     get codeModelBinaryDir(): string {
         return this._codeModelBinaryDir ?? this.binaryDir;
+    }
+
+    private _codeModelReply?: { path: string; index: Index.IndexFile };
+    async isCodeModelReplyCurrent(): Promise<boolean> {
+        // Taken before the reply is read again, so it is the reply of the code model that was just published.
+        const reply = this._codeModelReply;
+        return !!reply && JSON.stringify(await loadIndexFile(reply.path)) === JSON.stringify(reply.index);
     }
 
     get cmakeCacheEntries(): Map<string, CacheEntry> {

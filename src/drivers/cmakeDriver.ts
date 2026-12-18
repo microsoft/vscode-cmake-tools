@@ -226,6 +226,15 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
 
     /**
+     * Whether the reply that `codeModelContent` was read from is still the current reply of its build directory. A read
+     * of an older reply can end after the read of a newer one. Call it when the code model changes, as it takes that
+     * reply before it checks.
+     */
+    async isCodeModelReplyCurrent(): Promise<boolean> {
+        return true;
+    }
+
+    /**
      * List of executable targets known to CMake
      */
     abstract get executableTargets(): ExecutableTarget[];
