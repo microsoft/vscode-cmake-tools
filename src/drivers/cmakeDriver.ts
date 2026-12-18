@@ -190,6 +190,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return Promise.resolve();
     }
 
+    protected doPreFullCleanConfigure(): Promise<void> {
+        return this._cleanBuildDirectory();
+    }
+
     protected doPreBuild(): Promise<boolean> {
         return Promise.resolve(true);
     }
@@ -1270,7 +1274,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         }
         this.isConfigInProgress = true;
         this.refreshExplicitKitsGenerator();
-        await this._cleanBuildDirectory();
+        await this.doPreFullCleanConfigure();
         this.isConfigInProgress = false;
 
         return this.configure(trigger, extra_args, consumer, cancelInformation);

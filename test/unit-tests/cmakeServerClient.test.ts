@@ -1,10 +1,19 @@
 import { expect } from 'chai';
 import * as childProcess from 'child_process';
+import { randomUUID } from 'crypto';
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
 import * as os from 'os';
+import * as path from 'path';
 import * as sinon from 'sinon';
 import { CMakeServerClient, ServerError } from '@cmt/drivers/cmakeServerClient';
 import { CMakeServerDriver } from '@cmt/drivers/cmakeServerDriver';
+import { CMakeExecutable } from '@cmt/cmakeExecutable';
+import { ConfigureTrigger } from '@cmt/cmakeProject';
+import { ConfigurationReader } from '@cmt/config';
+import { SpecialKits } from '@cmt/kits/kit';
+import { parseVersion } from '@cmt/util';
+import { getTestResourceFilePath } from '@test/util';
 
 suite('CMakeServerClient', () => {
     teardown(() => sinon.restore());
@@ -54,6 +63,64 @@ suite('CMakeServerClient', () => {
 
         expect(await client.configure({ cacheArguments: [] }).catch((e: Error) => e)).to.be.instanceOf(ServerError);
     });
+
+    for (const [command, label] of [['cleanConfigure', 'Clean configure'], ['fullCleanConfigure', 'Full clean configure']] as const) {
+        test(`${label} restarts cmake-server with the edited generator options`, async () => {
+            const sourceDir = getTestResourceFilePath(path.join('driver', 'workspace', 'test_project'));
+            const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
+            const cache = path.join(binaryDir, 'CMakeCache.txt');
+            const marker = path.join(binaryDir, 'keep-on-cache-clean.txt');
+            const generatorName = 'Visual Studio 16 2019';
+            const cmake: CMakeExecutable = {
+                path: 'cmake', version: parseVersion('3.19.8'), isPresent: true, isServerModeSupported: true,
+                minimalServerModeVersion: parseVersion('3.7.1'),
+                minimalFileApiModeVersion: parseVersion('3.14.0'),
+                minimalDefaultGeneratorVersion: parseVersion('3.15.0')
+            };
+            const config = ConfigurationReader.create();
+            const events: { operation: string; platform?: string; toolset?: string; hasCache: boolean; hasMarker: boolean }[] = [];
+            sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => {
+                const { platform, toolset } = generator;
+                const record = (operation: string) => {
+                    events.push({ operation, platform, toolset, hasCache: fs.existsSync(cache), hasMarker: fs.existsSync(marker) });
+                };
+                record('start');
+                return {
+                    ended: false,
+                    getGlobalSettings: async () => ({ generator: generator.name }),
+                    configure: async () => record('configure'),
+                    compute: async () => {},
+                    shutdownAsync: async () => record('shutdown')
+                } as unknown as CMakeServerClient;
+            });
+            let driver: CMakeServerDriver | undefined;
+            try {
+                config.updatePartial({ generator: generatorName, platform: 'x64', toolset: null, buildDirectory: binaryDir, deleteBuildDirOnCleanConfigure: false });
+                driver = await CMakeServerDriver.create(cmake, config, sourceDir, false, false, { name: SpecialKits.Unspecified, isTrusted: true },
+                    null, null, null, null, null, sourceDir, async () => true, []);
+                sinon.stub(driver, '_refreshPostConfigure').resolves();
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+
+                fs.mkdirSync(binaryDir, { recursive: true });
+                fs.writeFileSync(cache, `CMAKE_GENERATOR:INTERNAL=${generatorName}\n`);
+                fs.writeFileSync(marker, '');
+                events.length = 0;
+                config.updatePartial({ platform: 'Win32', toolset: 'host=x64' });
+
+                expect((await driver[command](ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+                const hasMarker = command === 'cleanConfigure';
+                expect([...events]).to.deep.equal([
+                    { operation: 'shutdown', platform: 'x64', toolset: undefined, hasCache: true, hasMarker: true },
+                    { operation: 'start', platform: 'Win32', toolset: 'host=x64', hasCache: false, hasMarker },
+                    { operation: 'configure', platform: 'Win32', toolset: 'host=x64', hasCache: false, hasMarker }
+                ]);
+            } finally {
+                await driver?.asyncDispose();
+                config.dispose();
+                fs.rmSync(binaryDir, { recursive: true, force: true });
+            }
+        });
+    }
 
     function driverWith(client: any, newClient: any): any {
         return Object.create(CMakeServerDriver.prototype, {

@@ -170,6 +170,16 @@ export class CMakeServerDriver extends CMakeDriver {
         })();
     }
 
+    protected async doPreFullCleanConfigure(): Promise<void> {
+        const shutdown = this.shutdownClient();
+        const cleanup = this._cmsClient = (async () => {
+            await shutdown;
+            await super.doPreFullCleanConfigure();
+            return null; // getClient() will handshake with the refreshed generator.
+        })();
+        await cleanup;
+    }
+
     protected async doConfigure(args: string[], _trigger?: ConfigureTrigger, consumer?: proc.OutputConsumer, showCommandOnly?: boolean, _defaultConfigurePresetName?: string, configurePreset?: ConfigurePreset | null, _options?: proc.ExecutionOptions) {
         await this._clientChangeInProgress;
         const cl = await this.getClient();
