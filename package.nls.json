@@ -52,6 +52,7 @@
     "cmake-tools.command.cmake.fullCleanConfigureAll.title": "Delete Build Directory and Reconfigure All Projects",
     "cmake-tools.command.cmake.outline.fullCleanConfigureAll.title": "Full Clean Reconfigure All Projects",
     "cmake-tools.command.cmake.editCacheUI.title": "Edit CMake Cache (UI)",
+    "cmake-tools.command.cmake.saveCacheUI.title": "Save CMake Cache (UI)",
     "cmake-tools.command.cmake.outline.cleanConfigure.title": "Clean Reconfigure",
     "cmake-tools.command.cmake.outline.cleanConfigureWithDebugger.title": "Clean Reconfigure with CMake Debugger",
     "cmake-tools.command.cmake.outline.cleanConfigureAll.title": "Clean Reconfigure All Projects",
