@@ -29,6 +29,7 @@ Bug Fixes:
 - Fix workflow steps sometimes using the wrong build, test, or package preset and leaving it selected afterward. [#5197](https://github.com/microsoft/vscode-cmake-tools/issues/5197) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix CMake syntax highlighting coloring user variables such as `build_type`, `install_prefix`, `BUILD_TYPE` or `msvc` as built-in CMake variables. Built-in variable names now only match their exact case, like CMake, and names such as `CMAKE_BUILD_TYPE` need their `CMAKE_` prefix. [#5235](https://github.com/microsoft/vscode-cmake-tools/issues/5235) [@DashRam64](https://github.com/DashRam64)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
+- Fix `CMake: Run CPack` with a multi-config generator building only the configuration of the build preset, so packaging failed when the package preset listed a configuration that had not been built yet. Every configuration that the package preset lists is now built before packaging, and the configurations are passed to CPack once. [#4096](https://github.com/microsoft/vscode-cmake-tools/issues/4096)
 
 ## 1.25.10
 

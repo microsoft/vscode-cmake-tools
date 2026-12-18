@@ -179,6 +179,9 @@ export class CMakeProject {
     // current driver, which are the ones that stop() can cancel.
     private readonly driverOperations = new Set<{ drv: CMakeDriver }>();
     private recheckDriverOperations?: () => void;
+    // How many times stop() or cancelConfiguration() was called, also before the project had a driver, so that Run CPack
+    // can tell that it was canceled.
+    private stopRequests = 0;
     private readonly replacedDrivers = new WeakSet<CMakeDriver>();
     private disposed = false;
     private disposables: vscode.Disposable[] = [];
@@ -1618,11 +1621,12 @@ export class CMakeProject {
     }
 
     /**
-     * Whether stop() has something to stop. This includes a configure that did not end after it was stopped.
+     * Whether stop() has something to stop. This includes a configure that did not end after it was stopped, and
+     * `cpack()` between two of its builds.
      */
     async isConfigureOrBuildRunning(): Promise<boolean> {
         const drv = await this.getCurrentDriver();
-        return this.isDriverInUse(drv) || !!drv?.configOrBuildInProgress();
+        return this.cpackRunning || this.isDriverInUse(drv) || !!drv?.configOrBuildInProgress();
     }
 
     private getDriverOperations(drv: CMakeDriver): { drv: CMakeDriver }[] {
@@ -2736,8 +2740,9 @@ export class CMakeProject {
 
     /**
      * Implementation of `cmake.build`
+     * @param configuration Build this configuration instead of the one of the build preset or variant.
      */
-    async runBuild(targets?: string[], showCommandOnly?: boolean, taskConsumer?: proc.OutputConsumer, isBuildCommand?: boolean, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false): Promise<CommandResult> {
+    async runBuild(targets?: string[], showCommandOnly?: boolean, taskConsumer?: proc.OutputConsumer, isBuildCommand?: boolean, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false, configuration?: string): Promise<CommandResult> {
         if (!showCommandOnly) {
             log.showChannel(undefined, isAutomatic);
             log.info(localize('run.build', 'Building folder: {0}', await this.binaryDir || this.folderName), (targets && targets.length > 0) ? targets.join(', ') : '');
@@ -2748,7 +2753,7 @@ export class CMakeProject {
             if (!drv) {
                 throw new Error(localize('failed.to.get.cmake.driver', 'Failed to get CMake driver'));
             }
-            const buildCmd = await drv.getCMakeBuildCommand(targets || await this.getDefaultBuildTargets());
+            const buildCmd = await drv.getCMakeBuildCommand(targets || await this.getDefaultBuildTargets(), configuration);
             if (buildCmd) {
                 log.showChannel();
                 log.info(buildCmdStr(buildCmd.command, buildCmd.args));
@@ -2820,7 +2825,7 @@ export class CMakeProject {
             if (taskConsumer) {
                 buildLogger.info(localize('starting.build', 'Starting build'));
                 await setContextAndStore(isBuildingKey, true);
-                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand);
+                rc = await drv!.build(newTargets, taskConsumer, isBuildCommand, configuration);
                 if (rc !== 0) {
                     log.showChannel(true); // in case build has failed
                 }
@@ -2868,7 +2873,7 @@ export class CMakeProject {
                         combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
-                        const rc = await drv!.build(newTargets, consumer, isBuildCommand);
+                        const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration);
                         await setContextAndStore(isBuildingKey, false);
                         if (rc !== 0) {
                             log.showChannel(true); // in case build has failed
@@ -2916,9 +2921,10 @@ export class CMakeProject {
     }
     /**
      * Implementation of `cmake.build`
+     * @param configuration Build this configuration instead of the one of the build preset or variant.
      */
-    async build(targets?: string[], showCommandOnly?: boolean, isBuildCommand: boolean = true, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false): Promise<CommandResult> {
-        this.activeBuild = this.runBuild(targets, showCommandOnly, undefined, isBuildCommand, cancellationToken, isAutomatic);
+    async build(targets?: string[], showCommandOnly?: boolean, isBuildCommand: boolean = true, cancellationToken?: vscode.CancellationToken, isAutomatic: boolean = false, configuration?: string): Promise<CommandResult> {
+        this.activeBuild = this.runBuild(targets, showCommandOnly, undefined, isBuildCommand, cancellationToken, isAutomatic, configuration);
         return this.activeBuild;
     }
 
@@ -3366,12 +3372,57 @@ export class CMakeProject {
         return retc;
     }
 
+    /**
+     * Set while `cpack()` runs, which rejects another `cpack()` meanwhile.
+     */
+    private cpackRunning: boolean = false;
+
     async cpack(fromWorkflow: boolean = false): Promise<number> {
-        this.isBusy.set(true);
-        const drv = await this.preTest(fromWorkflow);
-        const retc = await this.cPackageController.runCPack(drv);
-        this.isBusy.set(false);
-        return retc;
+        if (this.cpackRunning) {
+            // Like a build while another one runs.
+            await this.cmakePreConditionProblemHandler(CMakePreconditionProblems.BuildIsAlreadyRunning, false);
+            return -1;
+        }
+        this.cpackRunning = true;
+        try {
+            this.isBusy.set(true);
+            // A cancel stops the project, even before it has a driver. After that, neither another build nor CPack starts.
+            const stopRequests = this.stopRequests;
+            const canceled = () => this.stopRequests !== stopRequests;
+            const drv = await this.preTest(fromWorkflow);
+            // A workflow builds the configurations it packages in its own build steps.
+            if (!fromWorkflow) {
+                for (const configuration of this.packageConfigurationsToBuild(drv)) {
+                    if (canceled()) {
+                        break;
+                    }
+                    const buildResult = await this.build(undefined, false, false, undefined, false, configuration);
+                    if (buildResult.exitCode !== 0) {
+                        throw new Error(localize('build.failed', 'Build failed.'));
+                    }
+                }
+            }
+            const retc = await this.cPackageController.runCPack(drv, undefined, undefined, canceled);
+            this.isBusy.set(false);
+            return retc;
+        } finally {
+            this.cpackRunning = false;
+        }
+    }
+
+    /**
+     * The configurations of the package preset that the build before packaging didn't build. With a multi-config
+     * generator, that build only covers the configuration of the build preset, but CPack packages every
+     * configuration that the package preset lists.
+     */
+    private packageConfigurationsToBuild(drv: CMakeDriver): string[] {
+        const configurations = drv.useCMakePresets ? drv.packagePreset?.configurations : undefined;
+        if (!configurations?.length || !(drv.isMultiConfig || drv.isMultiConfFast)) {
+            return [];
+        }
+        // Without a configuration in the build preset, the build used the generator's default one, so build them all.
+        const built = this.buildPreset?.configuration;
+        return [...new Set(configurations)].filter(configuration => configuration !== built);
     }
 
     async workflow(): Promise<number> {
@@ -3523,6 +3574,7 @@ export class CMakeProject {
      * Implementation of `cmake.stop`
      */
     async stop(): Promise<boolean> {
+        this.stopRequests++;
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;
@@ -3536,6 +3588,7 @@ export class CMakeProject {
     }
 
     async cancelConfiguration(): Promise<boolean> {
+        this.stopRequests++;
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;

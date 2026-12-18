@@ -1179,6 +1179,30 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
         expect(events).to.deep.equal(['configure started', 'configure finished']);
     });
 
+    test('A cancel during the build before Run CPack keeps CPack from starting', async () => {
+        const events: string[] = [];
+        const project = projectWithDriver(runningDriver(events, true), 'never', events, {
+            stopRequests: { value: 0, writable: true },
+            cPackageController: {
+                value: {
+                    runCPack: async (_driver: any, _preset: any, _consumer: any, canceled?: () => boolean) => {
+                        events.push(canceled?.() ? 'cpack canceled' : 'cpack started');
+                        return canceled?.() ? -1 : 0;
+                    }
+                }
+            }
+        });
+
+        const packaging = project.cpack();
+        await nextTasks();
+        expect(events).to.deep.equal(['build started']);
+        // Like `CMake: Cancel Build` or the Cancel of the build's progress notification.
+        expect(await project.stop()).to.be.true;
+
+        expect(await packaging).to.equal(-1);
+        expect(events).to.deep.equal(['build started', 'stopped', 'build finished', 'cpack canceled']);
+    });
+
     test('cmake.stop stops a running configure without asking for a kit or preset', async () => {
         const events: string[] = [];
         const driver = runningDriver(events, false);

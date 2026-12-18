@@ -92,7 +92,10 @@ export class CPackDriver implements vscode.Disposable {
         return cpackArgs;
     }
 
-    public async runCPack(driver: CMakeDriver, packagePreset?: PackagePreset, consumer?: proc.OutputConsumer): Promise<number> {
+    /**
+     * @param canceled Whether the CPack run was canceled. A cancel while the command is prepared keeps CPack from starting.
+     */
+    public async runCPack(driver: CMakeDriver, packagePreset?: PackagePreset, consumer?: proc.OutputConsumer, canceled?: () => boolean): Promise<number> {
         const cpackpath = await this.ws.getCPackPath(driver.cmakePathFromPreset);
         if (cpackpath === null) {
             log.info(localize('cpack.path.not.set', 'CPath path is not set'));
@@ -110,17 +113,23 @@ export class CPackDriver implements vscode.Disposable {
                 args.push(await expandString(value, opts));
             }
 
-            const configuration = driver.currentBuildType;
-            const configs: string = packagePreset?.configurations?.join(";") || configuration;
             const presetArgs = await this.getCPackArgs(driver, packagePreset) || [];
-            cpackArgs = [`-C`, configs].concat(presetArgs).concat(args);
+            // The configurations of the package preset are already in the preset arguments.
+            const presetConfigurations = driver.useCMakePresets ? (packagePreset ?? driver.packagePreset)?.configurations : undefined;
+            const configurationArgs = presetConfigurations?.length ? [] : ['-C', driver.currentBuildType];
+            cpackArgs = configurationArgs.concat(presetArgs).concat(args);
         }
 
+        const environment = await driver.getCPackCommandEnvironment();
+        if (canceled?.()) {
+            log.info(localize('cpack.run.terminated', 'CPack run was terminated'));
+            return -1;
+        }
         const child = driver.executeCommand(
             cpackpath,
             cpackArgs,
             (consumer ? consumer : new CPackOutputLogger()),
-            { environment: await driver.getCPackCommandEnvironment(), cwd: driver.binaryDir });
+            { environment, cwd: driver.binaryDir });
         const res = await child.result;
         if (res.retc === null) {
             log.info(localize('cpack.run.terminated', 'CPack run was terminated'));

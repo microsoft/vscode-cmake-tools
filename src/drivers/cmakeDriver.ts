@@ -1776,7 +1776,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
         });
     }
 
-    async build(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean): Promise<number | null> {
+    /**
+     * @param configuration Build this configuration instead of the current build type.
+     */
+    async build(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string): Promise<number | null> {
         log.debug(localize('start.build', 'Start build'), targets?.join(', ') || '');
         if (this.isConfigInProgress) {
             await this.preconditionHandler(CMakePreconditionProblems.ConfigureIsAlreadyRunning);
@@ -1796,7 +1799,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return -1;
         }
         const timeStart: number = new Date().getTime();
-        const child = await this._doCMakeBuild(targets, consumer, isBuildCommand);
+        const child = await this._doCMakeBuild(targets, consumer, isBuildCommand, configuration);
         const timeEnd: number = new Date().getTime();
         const duration: number = timeEnd - timeStart;
         log.info(localize('build.duration', 'Build completed: {0}', util.msToString(duration)));
@@ -1948,7 +1951,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return { command: this.cmake.path, args: expanded_args, build_env};
     }
 
-    async generateBuildCommandFromSettings(targets?: string[]): Promise<proc.BuildCommand | null> {
+    async generateBuildCommandFromSettings(targets?: string[], configuration?: string): Promise<proc.BuildCommand | null> {
         if (!targets || targets.length === 0) {
             return null;
         }
@@ -1991,7 +1994,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         ninja_env['NINJA_STATUS'] = '[%s/%t %p :: %e] ';
         const build_env = await this.getCMakeBuildCommandEnvironment(ninja_env);
 
-        const args = ['--build', this.binaryDir, '--config', this.currentBuildType, '--target', ...targets]
+        const args = ['--build', this.binaryDir, '--config', configuration ?? this.currentBuildType, '--target', ...targets]
             .concat(buildArgs, buildToolArgs);
         const opts = this.expansionOptions;
         const expanded_args_promises = args.map(async (value: string) => expand.expandString(value, { ...opts, envOverride: build_env }));
@@ -2002,20 +2005,24 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return { command: this.cmake.path, args: expanded_args, build_env };
     }
 
-    async getCMakeBuildCommand(targets?: string[]): Promise<proc.BuildCommand | null> {
+    /**
+     * @param configuration Build this configuration instead of the current build type, with the other settings of
+     * the build preset or of the kit and variant.
+     */
+    async getCMakeBuildCommand(targets?: string[], configuration?: string): Promise<proc.BuildCommand | null> {
         if (this.useCMakePresets) {
             if (!this._buildPreset) {
                 log.debug(localize('no.build.preset', 'No build preset selected'));
                 return null;
             }
-            return this.generateBuildCommandFromPreset(this._buildPreset, targets);
+            return this.generateBuildCommandFromPreset(configuration ? { ...this._buildPreset, configuration } : this._buildPreset, targets);
         } else {
-            return this.generateBuildCommandFromSettings(targets);
+            return this.generateBuildCommandFromSettings(targets, configuration);
         }
     }
 
-    private async _doCMakeBuild(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean): Promise<proc.Subprocess | null> {
-        const buildcmd = await this.getCMakeBuildCommand(targets);
+    private async _doCMakeBuild(targets?: string[], consumer?: proc.OutputConsumer, isBuildCommand?: boolean, configuration?: string): Promise<proc.Subprocess | null> {
+        const buildcmd = await this.getCMakeBuildCommand(targets, configuration);
         if (buildcmd) {
             let outputEnc = this.config.outputLogEncoding;
             const isAutoEncoding = outputEnc === 'auto';
@@ -2026,7 +2033,8 @@ export abstract class CMakeDriver implements vscode.Disposable {
                     outputEnc = 'utf8';
                 }
             }
-            const useBuildTask: boolean = this.config.buildTask && isBuildCommand === true;
+            // The build task builds the build preset's configuration, so it can't build another one.
+            const useBuildTask: boolean = this.config.buildTask && isBuildCommand === true && !configuration;
             if (useBuildTask) {
                 const task: CMakeTask | undefined = await CMakeTaskProvider.findBuildTask(this.workspaceFolder, this._buildPreset?.name, targets, this.expansionOptions);
                 if (task) {
