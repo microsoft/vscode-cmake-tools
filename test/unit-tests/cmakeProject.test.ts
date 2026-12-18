@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
+import { CMakeBuildRunner } from '@cmt/cmakeBuildRunner';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { CustomBuildTaskTerminal } from '@cmt/cmakeTaskProvider';
 import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
@@ -1079,6 +1080,64 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
 
         expect(await packaging).to.equal(-1);
         expect(events).to.deep.equal(['build started', 'stopped', 'build finished']);
+    });
+
+    // A project whose builds run as build tasks, with the real stop of the project, the driver and the build runner.
+    function projectWithBuildTasks(terminated: string[]) {
+        const buildRunner = new CMakeBuildRunner();
+        const driver = Object.create(CMakeFileApiDriver.prototype, { cmakeBuildRunner: { value: buildRunner } });
+        const project: any = Object.create(CMakeProject.prototype, {
+            _cmakeDriver: { value: Promise.resolve(driver) },
+            driverOperations: { value: new Set() },
+            isBusy: { value: { set: () => {} } },
+            activeBuild: { value: Promise.resolve({ exitCode: 0 }), writable: true }
+        });
+        // Starts a build task like CMakeDriver.build does. The task ends only when the test ends it, even after a terminate.
+        const startBuildTask = async (name: string) => {
+            let end!: () => void;
+            const exitCode = new Promise<number>(resolve => end = () => resolve(0));
+            await buildRunner.setBuildProcessForTask({ terminate: () => terminated.push(name) } as any, exitCode);
+            project.activeBuild = exitCode.then(code => ({ exitCode: code }));
+            return end;
+        };
+        return { project, startBuildTask };
+    }
+
+    test('A second Cancel while the first one waits for a build task terminates the task again', async () => {
+        const terminated: string[] = [];
+        const { project, startBuildTask } = projectWithBuildTasks(terminated);
+        const endTask = await startBuildTask('task');
+
+        // The task keeps running after the first terminate, so the first Cancel keeps waiting for it.
+        const firstCancel = project.stop();
+        await nextTasks();
+        const secondCancel = project.stop();
+        await nextTasks();
+        const terminatedBeforeEnd = [...terminated];
+        endTask();
+
+        expect(await firstCancel).to.be.true;
+        expect(await secondCancel).to.be.true;
+        expect(terminatedBeforeEnd).to.deep.equal(['task', 'task']);
+    });
+
+    test('A second Cancel while the first one waits stops a build that started meanwhile', async () => {
+        const terminated: string[] = [];
+        const { project, startBuildTask } = projectWithBuildTasks(terminated);
+        const endFirstBuild = await startBuildTask('first build');
+
+        const firstCancel = project.stop();
+        await nextTasks();
+        const endSecondBuild = await startBuildTask('second build');
+        const secondCancel = project.stop();
+        await nextTasks();
+        const terminatedBeforeEnd = [...terminated];
+        endFirstBuild();
+        endSecondBuild();
+
+        expect(await firstCancel).to.be.true;
+        expect(await secondCancel).to.be.true;
+        expect(terminatedBeforeEnd).to.deep.equal(['first build', 'second build']);
     });
 
     test('A switch that waited for the configure before a build comes before the build', async () => {

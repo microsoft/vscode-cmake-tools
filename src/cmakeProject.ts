@@ -2867,7 +2867,7 @@ export class CMakeProject {
                             }
                         });
                         const combinedToken = util.createCombinedCancellationToken(cancel, cancellationToken);
-                        combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stop()));
+                        combinedToken.onCancellationRequested(() => rollbar.invokeAsync(localize('stop.on.cancellation', 'Stop on cancellation'), () => this.stopOnCancellation()));
                         buildLogger.info(localize('starting.build', 'Starting build'));
                         await setContextAndStore(isBuildingKey, true);
                         const rc = await drv!.build(newTargets, consumer, isBuildCommand, configuration, cancellationToken);
@@ -3574,17 +3574,28 @@ export class CMakeProject {
     private stopping?: Promise<boolean>;
 
     /**
-     * Implementation of `cmake.stop`. A stop while another one runs gets the result of that one instead of stopping
-     * again, like the stop that the running build starts when the cancellation of `cpack()` reaches it.
+     * Implementation of `cmake.stop`
      */
     async stop(): Promise<boolean> {
-        if (!this.stopping) {
-            this.stopping = this.stopDriverAndBuild().finally(() => {
+        const stopping = this.stopDriverAndBuild();
+        this.stopping = stopping;
+        // The running build waits for this stop when this cancellation reaches it, instead of stopping again.
+        this.cpackCancellation?.cancel();
+        try {
+            return await stopping;
+        } finally {
+            if (this.stopping === stopping) {
                 this.stopping = undefined;
-            });
-            this.cpackCancellation?.cancel();
+            }
         }
-        return this.stopping;
+    }
+
+    /**
+     * The stop that a running build requests when its cancellation token is canceled. If stop() canceled the token, as
+     * for `cpack()`, the build gets the result of that stop instead of stopping again.
+     */
+    private stopOnCancellation(): Promise<boolean> {
+        return this.stopping ?? this.stop();
     }
 
     private async stopDriverAndBuild(): Promise<boolean> {
