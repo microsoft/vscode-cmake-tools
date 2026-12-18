@@ -1,10 +1,12 @@
 import { expect } from 'chai';
 import { promises as fs } from 'fs';
 import * as path from 'path';
-import { CMakeDriver } from '@cmt/drivers/drivers';
+import * as sinon from 'sinon';
+import { CMakeDriver, CMakeFileApiDriver } from '@cmt/drivers/drivers';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { type ConfigurePreset, type PresetsFile, setExpandedPresets, setOriginalPresetsFile, setPresetsPlusIncluded } from '@cmt/presets/preset';
 import { PresetsParser } from '@cmt/presets/presetsParser';
+import { fs as cmakeFs } from '@cmt/pr';
 
 function createDriver(cachePath = __filename) {
     const reloads: boolean[] = [];
@@ -132,6 +134,52 @@ suite('Configure preset comparison', () => {
         await driver.setConfigurePreset(presetFields('before', false));
 
         expect(reloads).to.have.length(2);
+    });
+
+    test('reconfigures after an overlapping cache hit and miss for equivalent presets', async () => {
+        const folder = await fs.mkdtemp(path.join(__dirname, 'overlapping-presets-'));
+        try {
+            const cachePath = path.join(folder, 'CMakeCache.txt');
+            await fs.writeFile(cachePath, 'CMAKE_GENERATOR:INTERNAL=Ninja\n');
+
+            const initial = { name: 'dev', generator: 'Ninja', binaryDir: folder, __file: { version: 6 } };
+            const hitPreset = { ...initial, __file: { version: 6, configurePresets: [{ name: 'added' }] } };
+            const missPreset = { ...initial, __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
+            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype);
+            await driver.setConfigurePreset(initial);
+            driver['_needsReconfigure'] = false;
+
+            let finishCheck!: () => void;
+            const secondCheck = new Promise<void>(resolve => {
+                finishCheck = resolve;
+            });
+            const realExists = cmakeFs.exists;
+            const exists = sinon.stub(cmakeFs, 'exists').callsFake(realExists);
+            exists.onSecondCall().callsFake(async file => {
+                await secondCheck;
+                return realExists(file);
+            });
+            try {
+                const hit = driver.setConfigurePreset(hitPreset);
+                const miss = driver.setConfigurePreset(missPreset);
+                try {
+                    await hit;
+                    expect(exists.callCount).to.equal(2);
+                    expect(await driver.checkNeedsReconfigure()).to.equal(false);
+                    await fs.unlink(cachePath);
+                } finally {
+                    finishCheck();
+                    await miss;
+                }
+
+                expect(await driver.checkNeedsReconfigure()).to.equal(true);
+                expect(driver['_configurePreset']).to.equal(hitPreset);
+            } finally {
+                exists.restore();
+            }
+        } finally {
+            await fs.rm(folder, { recursive: true, force: true });
+        }
     });
 
     test('reloads a parsed preset for an inherited cache change but not an unrelated include edit', async () => {
