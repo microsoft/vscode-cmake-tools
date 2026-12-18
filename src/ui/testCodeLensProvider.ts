@@ -2,6 +2,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import * as nls from 'vscode-nls';
 import type { CMakeProject } from '@cmt/cmakeProject';
+import { normalizeTestName } from '@cmt/ctestTestName';
 import * as logging from '@cmt/logging';
 import { ProjectController } from '@cmt/projectController';
 import { normalizePath, platformNormalizePath } from '@cmt/util';
@@ -58,25 +59,27 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             }
 
             const codeLenses: vscode.CodeLens[] = [];
-            const showProject = new Set(testLocations.map(location => location.project.key)).size > 1;
+            const showProject = new Set(testLocations.flatMap(location => location.project ? [location.project.key] : [])).size > 1;
             for (const testLoc of testLocations) {
+                const { project, testName } = testLoc;
+                const args = project ? [testName, project.owner] : [testName];
                 const range = new vscode.Range(
                     new vscode.Position(testLoc.line, 0),
                     new vscode.Position(testLoc.line, 0)
                 );
 
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: showProject ? localize('test.codelens.run.project', '$(run) Run ({0})', testLoc.project.label)
+                    title: showProject && project ? localize('test.codelens.run.project', '$(run) Run ({0})', project.label)
                         : localize('test.codelens.run', '$(run) Run'),
                     command: 'cmake.runTestFromCodeLens',
-                    arguments: [testLoc.testName, testLoc.project.owner]
+                    arguments: args
                 }));
 
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: showProject ? localize('test.codelens.debug.project', '$(debug) Debug ({0})', testLoc.project.label)
+                    title: showProject && project ? localize('test.codelens.debug.project', '$(debug) Debug ({0})', project.label)
                         : localize('test.codelens.debug', '$(debug) Debug'),
                     command: 'cmake.debugTestFromCodeLens',
-                    arguments: [testLoc.testName, testLoc.project.owner]
+                    arguments: args
                 }));
             }
 
@@ -113,6 +116,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
         }
 
         const mappedLocations: TestLocation[] = [];
+        const inferredLocations: TestLocation[] = [];
         const parsedProjects: ParsedCodeLensProject[] = [];
         const projects = this.projectController.getAllCMakeProjects().map(project => ({ project, owner: getTestCodeLensOwner(project) }));
         const workspaceNameCounts = new Map<string, number>();
@@ -136,69 +140,72 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                     : folderLabel
             };
             const testsForOutline = project.cTestController.getTestsForOutline(project.codeModelContent);
+            const testNames = project.cTestController.getTestNames() ?? [];
+            const nameCounts = new Map<string, number>();
+            for (const testName of testNames) {
+                nameCounts.set(testName, (nameCounts.get(testName) ?? 0) + 1);
+            }
             for (const testInfo of testsForOutline) {
                 const normalizedSourcePath = testInfo.sourceFilePath
                     ? this.normalizeSourcePath(testInfo.sourceFilePath)
                     : undefined;
 
                 if (normalizedSourcePath === filePath && testInfo.sourceFileLine !== undefined) {
-                    mappedLocations.push({
+                    const owned = nameCounts.get(testInfo.name) === 1 && testInfo.declarationMatch !== 'inferred';
+                    const locations = owned ? mappedLocations : inferredLocations;
+                    locations.push({
                         testName: testInfo.name,
                         line: Math.max(0, testInfo.sourceFileLine - 1),
-                        project: lensProject
+                        project: owned ? lensProject : undefined
                     });
                 }
             }
 
             const sourceDir = this.normalizeOwnershipPath(project.sourceDir);
             const sourcePrefix = sourceDir.endsWith(path.posix.sep) ? sourceDir : `${sourceDir}${path.posix.sep}`;
-            if (!ownershipPath.startsWith(sourcePrefix)) {
+            if (!testNames.length || !ownershipPath.startsWith(sourcePrefix)) {
                 continue;
             }
             const excludedTests = new Set(project.cTestController.getReportedTestSourceFiles()
-                .filter(test => this.normalizeSourcePath(test.file) !== filePath)
+                .filter(test => nameCounts.get(test.name) === 1 && this.normalizeSourcePath(test.file) !== filePath)
                 .map(test => test.name));
-            const targetDocumentRelations = new Map<string, TestDocumentRelation>();
-            const testDocumentRelations = new Map<string, TestDocumentRelation>();
+            const targetCompilesDocument = new Map<string, boolean>();
+            const testCompilesDocument = new Map<string, boolean>();
             for (const testInfo of testsForOutline) {
-                if (testInfo.sourceFileIsDeclaration && testInfo.sourceFilePath && this.normalizeSourcePath(testInfo.sourceFilePath) !== filePath) {
+                if (nameCounts.get(testInfo.name) !== 1) {
+                    continue;
+                }
+                if (testInfo.declarationMatch === 'exact' && testInfo.sourceFilePath && this.normalizeSourcePath(testInfo.sourceFilePath) !== filePath) {
                     excludedTests.add(testInfo.name);
                     continue;
                 }
                 const executableSources = testInfo.executableSources;
                 if (executableSources) {
-                    let relation = targetDocumentRelations.get(testInfo.executablePath);
-                    if (relation === undefined) {
-                        const isDocument = (source: string) =>
-                            this.normalizeOwnershipPath(path.resolve(executableSources.sourceDir, source)) === ownershipPath;
-                        relation = executableSources.compilableSources.some(isDocument) ? 'compiled'
-                            : executableSources.sources.some(isDocument) ? 'listed' : 'unlisted';
-                        targetDocumentRelations.set(testInfo.executablePath, relation);
+                    let compiles = targetCompilesDocument.get(testInfo.executablePath);
+                    if (compiles === undefined) {
+                        compiles = executableSources.compilableSources.some(source =>
+                            this.normalizeOwnershipPath(path.resolve(executableSources.sourceDir, source)) === ownershipPath);
+                        targetCompilesDocument.set(testInfo.executablePath, compiles);
                     }
-                    testDocumentRelations.set(testInfo.name, relation);
+                    testCompilesDocument.set(testInfo.name, compiles);
                 }
             }
-            const testNames = project.cTestController.getTestNames()?.filter(testName => !excludedTests.has(testName)) ?? [];
-            if (testNames.length) {
-                const exactNames = new Set(testNames);
-                const normalizedNames = new Map<string, string | null>();
-                for (const testName of exactNames) {
-                    const normalized = this.normalizeTestName(testName);
-                    normalizedNames.set(normalized, normalizedNames.has(normalized) ? null : testName);
-                }
-                parsedProjects.push({ ...lensProject, sourceDirLength: sourceDir.length, exactNames, normalizedNames, testDocumentRelations });
-            }
+            parsedProjects.push({ ...lensProject, nameCounts, excludedTests, normalizedNames: new Set(testNames.map(normalizeTestName)), testCompilesDocument });
         }
 
-        const parsedLocations = this.findDoctestLocations(document, parsedProjects);
-        const key = (location: TestLocation) => JSON.stringify([location.project.key, location.testName]);
-        const parsedTests = new Set(parsedLocations.map(key));
-        const resolvedLocations = parsedLocations.length > 0
-            ? [
-                ...mappedLocations.filter(location => !parsedTests.has(key(location))),
-                ...parsedLocations
-            ]
-            : mappedLocations;
+        const mappedNames = new Set(mappedLocations.map(location => location.testName));
+        const parsedLocations = this.findDoctestLocations(document, parsedProjects)
+            .filter(location => location.project || !mappedNames.has(location.testName));
+        const ownerKey = (location: TestLocation) => JSON.stringify([location.project?.key, location.testName]);
+        const parsedTests = new Set(parsedLocations.filter(location => location.project).map(ownerKey));
+        const declarationKey = ({ testName, line }: TestLocation) => JSON.stringify([line, normalizeTestName(testName) || testName]);
+        const parsedDeclarations = new Set(parsedLocations.map(declarationKey));
+        const resolvedLocations = [
+            ...mappedLocations.filter(location => !parsedTests.has(ownerKey(location))),
+            // A navigation guess must not replace a declaration (or add a second pair on the same line).
+            ...inferredLocations.filter(location => !parsedDeclarations.has(declarationKey(location))),
+            ...parsedLocations
+        ];
 
         const dedupedLocations = this.deduplicateLocations(resolvedLocations);
         this.testLocationCache.set(ownershipPath, {
@@ -228,31 +235,24 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                 continue;
             }
 
-            const normalized = this.normalizeTestName(testName);
-            const candidates = projects.flatMap(project => {
-                const name = project.exactNames.has(testName) ? testName
-                    : normalized ? project.normalizedNames.get(normalized) : undefined;
-                return name === undefined ? [] : [{ project, name, relation: name === null ? undefined : project.testDocumentRelations.get(name) }];
-            });
-            const compilingOwners = new Set(candidates.filter(candidate => candidate.relation === 'compiled').map(candidate => candidate.project.key));
-            let best: TestLocation | undefined;
-            let bestLength = -1;
-            for (const { project, name, relation } of candidates) {
-                const length = project.sourceDirLength;
+            const line = document.positionAt(match.index).line;
+            const exactMatches = projects.filter(project => project.nameCounts.has(testName));
+            if (exactMatches.length) {
+                const candidates = exactMatches.filter(project => !project.excludedTests.has(testName));
+                const hasCompilingProject = candidates.some(project => project.testCompilesDocument.get(testName) === true);
                 // A declaration can reach an executable through a header or linked library, so a missing
-                // direct source only rules out this candidate when a competing project compiles it.
-                const anotherOwnerCompiles = compilingOwners.size > (compilingOwners.has(project.key) ? 1 : 0);
-                if (length < bestLength || (relation === 'unlisted' && anotherOwnerCompiles)) {
-                    continue;
+                // compile only rules out this candidate when a competing project compiles the document.
+                const eligible = candidates.filter(project => !hasCompilingProject || project.testCompilesDocument.get(testName) !== false);
+                if (eligible.length) {
+                    const project = eligible.length === 1 && eligible[0].nameCounts.get(testName) === 1 ? eligible[0] : undefined;
+                    locations.push({ testName, line, project });
                 }
-                // Do not guess among equally specific projects or names that normalize alike.
-                best = length > bestLength && name !== null
-                    ? { testName: name, line: document.positionAt(match.index).line, project }
-                    : undefined;
-                bestLength = length;
-            }
-            if (best) {
-                locations.push(best);
+            } else {
+                const normalized = normalizeTestName(testName);
+                if (normalized && projects.some(project => project.normalizedNames.has(normalized))) {
+                    // Like name-only links on main, retain the literal spelling; do not pick a test or project.
+                    locations.push({ testName, line });
+                }
             }
         }
 
@@ -262,7 +262,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
     private deduplicateLocations(locations: TestLocation[]): TestLocation[] {
         const deduped = new Map<string, TestLocation>();
         for (const location of locations) {
-            const key = JSON.stringify([location.project.key, location.testName, location.line]);
+            const key = JSON.stringify([location.project?.key, location.testName, location.line]);
             if (!deduped.has(key)) {
                 deduped.set(key, location);
             }
@@ -281,16 +281,6 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             ? this.normalizeSourcePath(filePath) : platformNormalizePath(filePath);
     }
 
-    private normalizeTestName(testName: string): string {
-        return testName
-            .toLowerCase()
-            .replace(/^\s*scenario:\s*/, '')
-            .replace(/\[[^\]]*\]/g, ' ')
-            .replace(/[^\p{L}\p{N}]+/gu, ' ')
-            .trim()
-            .replace(/\s+/g, ' ');
-    }
-
     dispose() {
         this.onDidChangeCodeLensesEmitter.dispose();
     }
@@ -299,7 +289,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 interface TestLocation {
     testName: string;
     line: number;
-    project: CodeLensProject;
+    project?: CodeLensProject;
 }
 
 interface CodeLensProject {
@@ -309,13 +299,11 @@ interface CodeLensProject {
 }
 
 interface ParsedCodeLensProject extends CodeLensProject {
-    sourceDirLength: number;
-    exactNames: ReadonlySet<string>;
-    normalizedNames: ReadonlyMap<string, string | null>;
-    testDocumentRelations: ReadonlyMap<string, TestDocumentRelation>;
+    nameCounts: ReadonlyMap<string, number>;
+    excludedTests: ReadonlySet<string>;
+    normalizedNames: ReadonlySet<string>;
+    testCompilesDocument: ReadonlyMap<string, boolean>;
 }
-
-type TestDocumentRelation = 'compiled' | 'listed' | 'unlisted';
 
 interface CachedLocations {
     documentVersion: number;

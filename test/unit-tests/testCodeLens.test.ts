@@ -28,20 +28,20 @@ suite('CTest CodeLens routing', () => {
         debugCTest: sinon.stub().resolves(null)
     });
 
-    function makeDiscoveredProject(folder: string, sourceDir: string, testFile: string, reportedLocation = true, hasCommand = true) {
+    function makeDiscoveredProject(folder: string, sourceDir: string, testFile: string, reportedLocation = true, hasCommand = true, names = [testName]) {
         const cTestController = new CTestDriver({} as DirectoryContext);
         cTestController.tests = {
             kind: 'ctestInfo',
             version: { major: 1, minor: 0 },
             backtraceGraph: { commands: [], files: [testFile], nodes: [{ file: 0, line: 2 }] },
-            tests: [{
-                name: testName,
+            tests: names.map(name => ({
+                name,
                 command: hasCommand ? [path.join(sourceDir, 'test-program')] : undefined,
                 backtrace: 0,
                 properties: reportedLocation ? [{ name: 'DEF_SOURCE_LINE', value: `${testFile}:2` }] : []
-            }]
+            }))
         };
-        return Object.assign(makeProject(folder, sourceDir, true, [testName]), { cTestController });
+        return Object.assign(makeProject(folder, sourceDir, true, names), { cTestController });
     }
 
     function makeHarness(projects: ReturnType<typeof makeProject>[]) {
@@ -141,11 +141,12 @@ suite('CTest CodeLens routing', () => {
             }
         });
 
-        test(`${mode}: parsed doctest dispatch uses the unique registered decorated name`, async () => {
+        test(`${mode}: parsed doctest links keep the literal name when only a decorated name matches`, async () => {
             const decorated = 'Scenario: verify login [component]';
             const a = makeProject('folder-a', sourceA, usePresets, [decorated]);
             const b = makeProject('folder-b', sourceB, usePresets, [decorated]);
             const harness = makeHarness([a, b]);
+            const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
             try {
                 const lenses = harness.getLenses(fileB, '\nTEST_CASE("verify login") {}');
                 expect(lenses).to.have.lengthOf(2);
@@ -153,10 +154,11 @@ suite('CTest CodeLens routing', () => {
                 for (const lens of lenses) {
                     await harness.invoke(lens);
                 }
-                expect(b.runTest.calledOnceWithExactly(decorated)).to.equal(true);
-                expect(b.debugCTest.calledOnceWithExactly(decorated)).to.equal(true);
-                expect(a.runTest.called || a.debugCTest.called).to.equal(false);
+                expect(lenses.map(lens => lens.command!.arguments![0])).to.deep.equal(['verify login', 'verify login']);
+                expect(a.runTest.called || a.debugCTest.called || b.runTest.called || b.debugCTest.called).to.equal(false);
+                expect(message.callCount).to.equal(2);
             } finally {
+                message.restore();
                 harness.dispose();
             }
         });
@@ -166,6 +168,7 @@ suite('CTest CodeLens routing', () => {
         ['測試登入', '測試登出'],
         ['Login 測試登入', 'Login 測試登出'],
         ['café', 'cafè'],
+        ['cafe\u0301', 'cafe\u0300'],
         ['!!!', '???']
     ]) {
         test(`parsed doctest distinguishes "${registered}" from "${unrelated}"`, async () => {
@@ -188,16 +191,47 @@ suite('CTest CodeLens routing', () => {
         });
     }
 
-    test('parsed doctest actions are suppressed when ownership or the registered name is ambiguous', () => {
+    test('ambiguous normalized names keep the literal links without dispatching either test', async () => {
         const source = path.join(root, 'shared');
         const file = path.join(source, 'test.cpp');
         const a = makeProject('folder-a', source, true, ['Scenario: verify login [a]']);
         const b = makeProject('folder-b', source, false, ['Scenario: verify login [b]']);
         for (const projects of [[a, b], [makeProject('folder-a', source, true, ['Scenario: verify login [a]', 'Scenario: verify login [b]'])]]) {
             const harness = makeHarness(projects);
+            const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
             try {
-                expect(harness.getLenses(file, 'TEST_CASE("verify login") {}')).to.have.lengthOf(0);
+                const lenses = harness.getLenses(file, 'TEST_CASE("verify login") {}');
+                expect(lenses.map(lens => lens.command!.arguments)).to.deep.equal([['verify login'], ['verify login']]);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(projects.some(project => project.runTest.called || project.debugCTest.called)).to.equal(false);
+                expect(message.callCount).to.equal(2);
             } finally {
+                message.restore();
+                harness.dispose();
+            }
+        }
+    });
+
+    test('an exact parsed name with several possible owners cannot dispatch to either one', async () => {
+        const parent = path.join(root, 'repo');
+        const child = path.join(parent, 'sub');
+        const a = makeProject('parent', parent, true, [testName]);
+        const b = makeProject('child', child, false, [testName]);
+        for (const projects of [[a, b], [makeProject('child', child, false, [testName, testName])]]) {
+            const harness = makeHarness(projects);
+            const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
+            try {
+                const lenses = harness.getLenses(path.join(child, 'test.cpp'), `TEST_CASE("${testName}") {}`);
+                expect(lenses.map(lens => lens.command!.arguments)).to.deep.equal([[testName], [testName]]);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(projects.some(project => project.runTest.called || project.debugCTest.called)).to.equal(false);
+                expect(message.callCount).to.equal(2);
+            } finally {
+                message.restore();
                 harness.dispose();
             }
         }
@@ -265,8 +299,8 @@ suite('CTest CodeLens routing', () => {
 
         teardown(() => fs.rmSync(parentSource, { recursive: true, force: true }));
 
-        function projectWithSources(folder: string, sourceDir: string, sources: string[], headerOnlySources: string[] = [], library?: CodeModelTarget) {
-            const project = makeDiscoveredProject(folder, sourceDir, path.join(sourceDir, 'CMakeLists.txt'), false);
+        function projectWithSources(folder: string, sourceDir: string, sources: string[], headerOnlySources: string[] = [], library?: CodeModelTarget, names = [testName]) {
+            const project = makeDiscoveredProject(folder, sourceDir, path.join(sourceDir, 'CMakeLists.txt'), false, true, names);
             const executable: CodeModelTarget = {
                 name: 'test-program',
                 type: 'EXECUTABLE',
@@ -291,13 +325,19 @@ suite('CTest CodeLens routing', () => {
             return { ...project, codeModelContent };
         }
 
+        const wrappedDeclaration = '#define CASE(name) TEST_CASE(name)\nCASE("shared-test") {}';
         for (const [scenario, childDeclaration, headerOnlySources] of [
             ['declares the same test in another compiled source', declaration, ['test.cpp']],
-            ['does not list the document among its executable sources', '#define CASE(name) TEST_CASE(name)\nCASE("shared-test") {}', []]
+            ['does not list the document among its executable sources', wrappedDeclaration, []],
+            ['only lists the document without compiling it', wrappedDeclaration, ['test.cpp']]
         ] as const) {
             test(`a parsed doctest cannot dispatch to a nested project that ${scenario}`, async () => {
+                if (childDeclaration === wrappedDeclaration) {
+                    fs.writeFileSync(file, ''); // Source ownership is known even before the declaration is saved.
+                }
                 fs.writeFileSync(path.join(childSource, 'other.cpp'), childDeclaration);
-                const parent = projectWithSources('parent', parentSource, [path.join('sub', 'test.cpp')]);
+                fs.writeFileSync(path.join(parentSource, 'main.cpp'), '// Test entry point.\n');
+                const parent = projectWithSources('parent', parentSource, ['main.cpp', path.join('sub', 'test.cpp')]);
                 const child = projectWithSources('child', childSource, ['other.cpp'], [...headerOnlySources]);
                 const harness = makeHarness([child, parent]);
                 try {
@@ -319,6 +359,82 @@ suite('CTest CodeLens routing', () => {
                 }
             });
         }
+
+        test('a normalized declaration collision cannot hide the linked library test', async () => {
+            const names = ['login [fast]', 'login [slow]'];
+            const declarations = names.map(name => `TEST_CASE("${name}") {}`);
+            const libraryFile = path.join(childSource, 'library.cpp');
+            fs.writeFileSync(file, declarations[0]);
+            fs.writeFileSync(libraryFile, declarations[1]);
+            const library: CodeModelTarget = {
+                name: 'test-library',
+                type: 'STATIC_LIBRARY',
+                sourceDirectory: childSource,
+                artifacts: [path.join(childSource, 'test-library')],
+                fileGroups: [{ language: 'CXX', isGenerated: false, sources: ['library.cpp'] }]
+            };
+            const project = projectWithSources('child', childSource, ['test.cpp'], [], library, names);
+            const harness = makeHarness([project]);
+            try {
+                const lenses = harness.getLenses(libraryFile, declarations[1]);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(lenses.map(lens => lens.command!.arguments![0])).to.deep.equal([names[1], names[1]]);
+                expect(project.runTest.calledOnceWithExactly(names[1])).to.equal(true);
+                expect(project.debugCTest.calledOnceWithExactly(names[1])).to.equal(true);
+                expect(harness.getLenses(file, declarations[0]).map(lens => lens.command!.arguments![0])).to.deep.equal([names[0], names[0]]);
+            } finally {
+                harness.dispose();
+                project.cTestController.dispose();
+            }
+        });
+
+        test('a duplicate exact declaration cannot hide the test in another source', async () => {
+            fs.writeFileSync(path.join(childSource, 'other.cpp'), declaration);
+            const project = projectWithSources('child', childSource, ['other.cpp', 'test.cpp']);
+            const harness = makeHarness([project]);
+            try {
+                const lenses = harness.getLenses(file, declaration);
+                expect(lenses).to.have.lengthOf(2);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(project.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(project.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+            } finally {
+                harness.dispose();
+                project.cTestController.dispose();
+            }
+        });
+
+        test('declaration navigation distinguishes accents without substituting a decorated test name', async () => {
+            const declared = 'TEST_CASE("café") {}';
+            const unrelated = 'TEST_CASE("cafè") {}';
+            const otherFile = path.join(childSource, 'other.cpp');
+            fs.writeFileSync(file, declared);
+            fs.writeFileSync(otherFile, unrelated);
+            const project = projectWithSources('child', childSource, ['other.cpp', 'test.cpp'], [], undefined, ['Scenario: café [tag]']);
+            const harness = makeHarness([project]);
+            const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
+            try {
+                const lenses = harness.getLenses(file, declared);
+                expect({
+                    navigation: project.cTestController.getTestsForOutline(project.codeModelContent)[0].sourceFilePath,
+                    names: lenses.map(lens => lens.command!.arguments![0]),
+                    unrelatedLinks: harness.getLenses(otherFile, unrelated).length
+                }).to.deep.equal({ navigation: file, names: ['café', 'café'], unrelatedLinks: 0 });
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(project.runTest.called || project.debugCTest.called).to.equal(false);
+                expect(message.callCount).to.equal(2);
+            } finally {
+                message.restore();
+                harness.dispose();
+                project.cTestController.dispose();
+            }
+        });
 
         test('an outline location guessed from the first source does not suppress parsed doctest links', async () => {
             fs.writeFileSync(file, ''); // The declaration has been typed but not yet saved.
