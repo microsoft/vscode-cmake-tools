@@ -125,6 +125,23 @@ However, if you are using presets, this task will be generated in `tasks.json` f
 
 **Note**: When running this task, the test settings defined in `CMakeUserPresets.json`/`CMakePresets.json` will be used.
 
+# Refresh tests with CMake Tools tasks
+Run **Tasks: Configure Task** and select the **CMake: Refresh Tests** template to add a task that runs **CMake: Refresh Tests** for the task's project. The task builds the project's default target first, then discovers CTest tests and updates the Test Explorer if integration is enabled.
+
+```json
+    {
+        "type": "cmake",
+        "label": "CMake: Refresh Tests",
+        "command": "refreshTests"
+    }
+```
+
+The task uses the project's active presets or kit and variant. Omit `preset` from this task; an explicit `preset` is an error. You can use `dependsOn` to run another task before refreshing tests.
+
+The task exits with `0` when discovery succeeds, including when there are no tests or no `CTestTestfile.cmake`. Discovery still runs when Test Explorer integration is disabled. A discovery failure returns CTest's positive exit code. A CMake Tools failure, such as a failed or canceled build, unavailable or terminated CTest, or a task `preset`, returns `-1`.
+
+Terminating the task stops waiting for the refresh, but a build it already started keeps running.
+
 # Install/Clean/Clean-rebuild with CMake Tools tasks
 Similarly, you can create a Install/Clean/Clean-rebuild task from the VS Code command pallette by running the **Tasks: Configure task** command.
 

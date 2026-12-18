@@ -1,6 +1,7 @@
 import { expect } from '@test/util';
+import * as sinon from 'sinon';
 import * as vscode from 'vscode';
-import { activeProjectBelongsToFolder } from '@cmt/cmakeTaskProvider';
+import { activeProjectBelongsToFolder, CMakeTaskProvider, CommandType, CustomBuildTaskTerminal } from '@cmt/cmakeTaskProvider';
 
 function projectStub(workspaceFolderPath: string): any {
     return {
@@ -22,6 +23,45 @@ suite('CMake task provider active-project selection (#4512)', () => {
         const activeProject = projectStub(folder);
 
         expect(activeProjectBelongsToFolder(activeProject, workspaceFolderStub(folder))).to.be.true;
+    });
+
+    suite('Refresh Tests task provider', () => {
+        test('leaves preset out of the generated template in presets mode', async () => {
+            const folder = vscode.workspace.workspaceFolders![0];
+            const task = await CMakeTaskProvider.provideTask('refreshTests' as CommandType, folder, true, undefined, 'unused');
+            expect(task.definition).not.to.have.own.property('preset');
+        });
+
+        test('closing the terminal reports failure, not a later discovery success', async () => {
+            const terminal = new CustomBuildTaskTerminal('refreshTests', []);
+            let started!: () => void;
+            let finish!: (code: number) => void;
+            const discoveryStarted = new Promise<void>(resolve => {
+                started = resolve;
+            });
+            const discovery = new Promise<number>(resolve => {
+                finish = resolve;
+            });
+            sinon.stub(terminal as any, 'getProject').resolves({
+                useCMakePresets: false,
+                refreshTests: () => {
+                    started();
+                    return discovery;
+                }
+            });
+            const codes: number[] = [];
+            const listener = terminal.onDidClose(code => codes.push(code));
+            try {
+                const run = terminal.open(undefined);
+                expect(await Promise.race([discoveryStarted.then(() => true), run.then(() => false)])).to.eq(true);
+                await terminal.close();
+                finish(0);
+                await run;
+                expect(codes).to.deep.equal([-1]);
+            } finally {
+                listener.dispose();
+            }
+        });
     });
 
     test('falls back when the active project belongs to a different workspace folder', () => {
