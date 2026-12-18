@@ -1,7 +1,10 @@
 import { expect } from 'chai';
+import { promises as fs } from 'fs';
 import * as path from 'path';
 import { CMakeDriver } from '@cmt/drivers/drivers';
-import type { ConfigurePreset, PresetsFile } from '@cmt/presets/preset';
+import { CMakeProject } from '@cmt/cmakeProject';
+import { type ConfigurePreset, type PresetsFile, setExpandedPresets, setOriginalPresetsFile, setPresetsPlusIncluded } from '@cmt/presets/preset';
+import { PresetsParser } from '@cmt/presets/presetsParser';
 
 function createDriver(cachePath = __filename) {
     const reloads: boolean[] = [];
@@ -105,20 +108,22 @@ suite('Configure preset comparison', () => {
         expect(reloads).to.have.length(1);
     });
 
-    test('does not replace a different preset selected during the cache check', async () => {
-        const previous = { name: 'dev', binaryDir: path.join('out', 'dev'), __file: { version: 6 } };
-        const current = { ...previous, __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
-        const next = { name: 'release', binaryDir: path.join('out', 'release') };
-        const { driver, reloads } = createDriver();
+    for (const [cacheState, cachePath] of [['present', __filename], ['missing', path.join(__filename, 'CMakeCache.txt')]]) {
+        test(`keeps the preset selected during the cache check with cache ${cacheState}`, async () => {
+            const previous = { name: 'dev', binaryDir: path.join('out', 'dev'), __file: { version: 6 } };
+            const current = { ...previous, __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
+            const next = { name: 'release', binaryDir: path.join('out', 'release') };
+            const { driver, reloads } = createDriver(cachePath);
 
-        await driver.setConfigurePreset(previous);
-        // The cache check yields, while the test driver's reload callback applies the different preset synchronously.
-        const pendingSkip = driver.setConfigurePreset(current);
-        await Promise.all([pendingSkip, driver.setConfigurePreset(next)]);
+            await driver.setConfigurePreset(previous);
+            // The cache check yields, while the test driver's reload callback applies the different preset synchronously.
+            const pendingReapply = driver.setConfigurePreset(current);
+            await Promise.all([pendingReapply, driver.setConfigurePreset(next)]);
 
-        expect(driver['_configurePreset']).to.equal(next);
-        expect(reloads).to.have.length(2);
-    });
+            expect(driver['_configurePreset']).to.equal(next);
+            expect(reloads).to.have.length(2);
+        });
+    }
 
     test('reloads an unchanged preset if its cache is missing', async () => {
         const { driver, reloads } = createDriver(path.join(__filename, 'CMakeCache.txt'));
@@ -127,6 +132,68 @@ suite('Configure preset comparison', () => {
         await driver.setConfigurePreset(presetFields('before', false));
 
         expect(reloads).to.have.length(2);
+    });
+
+    test('reloads a parsed preset for an inherited cache change but not an unrelated include edit', async () => {
+        const folder = await fs.mkdtemp(path.join(__dirname, 'include-presets-'));
+        try {
+            const binaryDir = path.join(folder, 'build');
+            const cachePath = path.join(binaryDir, 'CMakeCache.txt');
+            await fs.mkdir(binaryDir);
+            await fs.writeFile(cachePath, 'CMAKE_GENERATOR:INTERNAL=Ninja\n');
+
+            const writePresets = (file: string, contents: PresetsFile) => fs.writeFile(path.join(folder, file), JSON.stringify(contents));
+            const writeIncludedPreset = (file: string, name: string, mode: string) => writePresets(file, {
+                version: 4,
+                configurePresets: [{ name, hidden: true, cacheVariables: { MODE: mode } }]
+            });
+            await writePresets('CMakePresets.json', {
+                version: 4,
+                include: ['parent.json', 'unrelated.json'],
+                configurePresets: [{ name: 'dev', inherits: 'parent', generator: 'Ninja', binaryDir }]
+            });
+            await writeIncludedPreset('parent.json', 'parent', 'before-${presetName}');
+            await writeIncludedPreset('unrelated.json', 'unrelated', 'unused');
+
+            const fail = async (file: string) => {
+                throw new Error(`Could not load presets from ${file}`);
+            };
+            const noop = () => {};
+            const parser = new PresetsParser(folder, folder, folder, fail, fail, noop, noop, noop);
+            const project = { folderPath: folder, _sourceDir: folder, sourceDir: folder };
+            const parseAndExpand = async () => {
+                await parser.resetPresetsFiles(new Map(), false, false);
+                const expanded = await CMakeProject.prototype.expandConfigPresetbyName.call(project, 'dev');
+                if (!expanded?.__file) {
+                    throw new Error('Expected an expanded dev preset with its defining file');
+                }
+                return expanded;
+            };
+
+            const { driver, reloads } = createDriver(cachePath);
+            const initial = await parseAndExpand();
+            expect(initial.cacheVariables?.MODE).to.equal('before-dev');
+            await driver.setConfigurePreset(initial);
+
+            await writeIncludedPreset('unrelated.json', 'unrelated', 'still-unused');
+            const unrelatedEdit = await parseAndExpand();
+            const unrelated = unrelatedEdit.__file?.configurePresets?.find(preset => preset.name === 'unrelated');
+            expect(unrelated?.cacheVariables?.MODE).to.equal('still-unused');
+            await driver.setConfigurePreset(unrelatedEdit);
+            expect(reloads).to.have.length(1);
+
+            await writeIncludedPreset('parent.json', 'parent', 'after-${presetName}');
+            const parentEdit = await parseAndExpand();
+            expect(parentEdit.cacheVariables?.MODE).to.equal('after-dev');
+            await driver.setConfigurePreset(parentEdit);
+            expect(reloads).to.have.length(2);
+            expect(driver['_configurePreset']?.cacheVariables?.MODE).to.equal('after-dev');
+        } finally {
+            setExpandedPresets(folder, undefined);
+            setPresetsPlusIncluded(folder, undefined);
+            setOriginalPresetsFile(folder, undefined);
+            await fs.rm(folder, { recursive: true, force: true });
+        }
     });
 
     const before = presetFields('before', false);
