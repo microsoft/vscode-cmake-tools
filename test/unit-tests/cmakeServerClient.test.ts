@@ -206,6 +206,120 @@ suite('CMakeServerClient', () => {
         expect(disposalError).to.be.undefined;
     });
 
+    function deferred() {
+        let resolve!: () => void;
+        const promise = new Promise<void>(r => resolve = r);
+        return { promise, resolve };
+    }
+
+    for (const [command, step, timing] of [
+        ['cleanConfigure', '_cleanPriorConfiguration', 'during deletion'],
+        ['fullCleanConfigure', '_cleanBuildDirectory', 'during deletion'],
+        ['fullCleanConfigure', '_startNewClient', 'before the successor starts']
+    ] as const) {
+        test(`${command} canceled ${timing} does not start another server`, async () => {
+            const config = ConfigurationReader.create();
+            const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
+            const configure = sinon.stub().resolves();
+            const kill = sinon.spy();
+            const start = sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => {
+                let killed = false;
+                let ended = false;
+                return {
+                    get ended() {
+                        return ended;
+                    },
+                    getGlobalSettings: async () => ({ generator: generator.name }),
+                    configure: async () => {
+                        if (killed) {
+                            ended = true;
+                            throw new ServerError({ type: 'error', errorMessage: 'cmake-server ended', cookie: '', inReplyTo: 'configure' });
+                        }
+                        await configure();
+                    },
+                    compute: async () => {},
+                    shutdownServer: () => {
+                        kill();
+                        killed = true;
+                    },
+                    shutdownAsync: async () => {}
+                } as unknown as CMakeServerClient;
+            });
+            let driver: CMakeServerDriver | undefined;
+            try {
+                driver = await createDriver(config, binaryDir, 'Ninja');
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+                start.resetHistory();
+                configure.resetHistory();
+
+                const entered = deferred();
+                const release = deferred();
+                const runStep = (driver as any)[step].bind(driver);
+                const pause = sinon.stub(driver as any, step).callsFake(async () => {
+                    entered.resolve();
+                    await release.promise;
+                    return runStep();
+                });
+                const running = driver[command](ConfigureTrigger.runTests, []);
+                await entered.promise;
+                const stopping = driver.onStop();
+                release.resolve();
+                const [result] = await Promise.all([running, stopping]);
+                pause.restore();
+
+                expect({ exitCode: result.exitCode, starts: start.callCount, configures: configure.callCount, stops: kill.callCount })
+                    .to.deep.equal({ exitCode: -1, starts: 0, configures: 0, stops: 0 });
+                expect(driver.configInProgress()).to.equal(false);
+                expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+                expect(start.callCount).to.equal(1);
+                expect(configure.callCount).to.equal(1);
+            } finally {
+                await driver?.asyncDispose();
+                config.dispose();
+                fs.rmSync(binaryDir, { recursive: true, force: true });
+            }
+        });
+    }
+
+    test('Canceling after the new clean-configure server starts still stops it', async () => {
+        const config = ConfigurationReader.create();
+        const binaryDir = path.join(sourceDir, `build-server-${randomUUID()}`);
+        const requestStarted = deferred();
+        const requestStopped = deferred();
+        const kill = sinon.spy(() => requestStopped.resolve());
+        let blockConfigure = false;
+        sinon.stub(CMakeServerClient, 'start').callsFake(async ({ generator }) => ({
+            get ended() {
+                return kill.called;
+            },
+            getGlobalSettings: async () => ({ generator: generator.name }),
+            configure: async () => {
+                if (blockConfigure) {
+                    requestStarted.resolve();
+                    await requestStopped.promise;
+                    throw new ServerError({ type: 'error', errorMessage: 'cmake-server ended', cookie: '', inReplyTo: 'configure' });
+                }
+            },
+            compute: async () => {}, shutdownServer: kill, shutdownAsync: async () => {}
+        } as unknown as CMakeServerClient));
+        let driver: CMakeServerDriver | undefined;
+        try {
+            driver = await createDriver(config, binaryDir, 'Ninja');
+            expect((await driver.configure(ConfigureTrigger.runTests, [])).exitCode).to.equal(0);
+            blockConfigure = true;
+            const running = driver.fullCleanConfigure(ConfigureTrigger.runTests, []);
+            await requestStarted.promise;
+            await driver.onStop();
+            expect((await running).exitCode).not.to.equal(0);
+            expect(kill.calledOnce).to.equal(true);
+            expect(driver.configInProgress()).to.equal(false);
+        } finally {
+            await driver?.asyncDispose();
+            config.dispose();
+            fs.rmSync(binaryDir, { recursive: true, force: true });
+        }
+    });
+
     function driverWith(client: any, newClient: any): any {
         return Object.create(CMakeServerDriver.prototype, {
             _cmsClient: { value: Promise.resolve(client), writable: true },

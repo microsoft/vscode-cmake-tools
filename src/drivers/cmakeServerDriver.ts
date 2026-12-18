@@ -7,6 +7,7 @@ import {
     CMakeDriver,
     CMakePreconditionProblemSolver,
     CMakeServerClient,
+    ConfigureResult,
     ExecutableTarget,
     GlobalSettingsContent,
     ProgressMessage,
@@ -25,7 +26,8 @@ import { errorToString } from '@cmt/util';
 import * as nls from 'vscode-nls';
 import { BuildPreset, ConfigurePreset, TestPreset, PackagePreset, WorkflowPreset } from '@cmt/presets/preset';
 import { CodeModelConfiguration, CodeModelContent, CodeModelFileGroup, CodeModelProject, CodeModelTarget } from '@cmt/drivers/codeModel';
-import { ConfigureTrigger } from '@cmt/cmakeProject';
+import { ConfigureCancelInformation, ConfigureTrigger } from '@cmt/cmakeProject';
+import { DebuggerInformation } from '@cmt/debug/cmakeDebugger/debuggerConfigureDriver';
 import { onConfigureSettingsChange } from '@cmt/ui/util';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
@@ -51,6 +53,7 @@ export class CMakeServerDriver extends CMakeDriver {
 
     private _cmsClient: Promise<CMakeServerClient | null> = Promise.resolve(null);
     private _clientChangeInProgress: Promise<void> = Promise.resolve();
+    private _cleanConfigureCancellation?: ConfigureCancelInformation;
     private _globalSettings!: GlobalSettingsContent;
     private _cacheEntries = new Map<string, cache.CacheEntry>();
     private _cmakeInputFileSet = InputFileSet.createEmpty();
@@ -162,6 +165,28 @@ export class CMakeServerDriver extends CMakeDriver {
         }
     }
 
+    cleanConfigure(trigger: ConfigureTrigger, args: string[], consumer?: proc.OutputConsumer, cancelInformation: ConfigureCancelInformation = { canceled: false }, debuggerInformation?: DebuggerInformation): Promise<ConfigureResult> {
+        return this.withCleanConfigureCancellation(cancelInformation, () => super.cleanConfigure(trigger, args, consumer, cancelInformation, debuggerInformation));
+    }
+
+    fullCleanConfigure(trigger: ConfigureTrigger, args: string[], consumer?: proc.OutputConsumer, cancelInformation: ConfigureCancelInformation = { canceled: false }): Promise<ConfigureResult> {
+        return this.withCleanConfigureCancellation(cancelInformation, () => super.fullCleanConfigure(trigger, args, consumer, cancelInformation));
+    }
+
+    private async withCleanConfigureCancellation(cancelInformation: ConfigureCancelInformation, configure: () => Promise<ConfigureResult>): Promise<ConfigureResult> {
+        if (this.configOrBuildInProgress()) {
+            return configure();
+        }
+        this._cleanConfigureCancellation = cancelInformation;
+        try {
+            return await configure();
+        } finally {
+            if (this._cleanConfigureCancellation === cancelInformation) {
+                this._cleanConfigureCancellation = undefined;
+            }
+        }
+    }
+
     protected async doPreCleanConfigure(): Promise<void> {
         await this.cleanForConfigure(() => this._cleanPriorConfiguration());
     }
@@ -183,7 +208,10 @@ export class CMakeServerDriver extends CMakeDriver {
 
     protected async doConfigure(args: string[], _trigger?: ConfigureTrigger, consumer?: proc.OutputConsumer, showCommandOnly?: boolean, _defaultConfigurePresetName?: string, configurePreset?: ConfigurePreset | null, _options?: proc.ExecutionOptions) {
         await this._clientChangeInProgress;
-        const cl = await this.getClient();
+        const cl = this._cleanConfigureCancellation?.canceled ? null : await this.getClient();
+        if (!cl || this._cleanConfigureCancellation?.canceled) {
+            return -1;
+        }
         const sub = this.onMessage(msg => {
             if (consumer) {
                 for (const line of msg.split('\n')) {
@@ -422,7 +450,7 @@ export class CMakeServerDriver extends CMakeDriver {
         this._globalSettings = await client.getGlobalSettings();
     }
 
-    private async _doRestartClient(): Promise<CMakeServerClient> {
+    private async _doRestartClient(): Promise<CMakeServerClient | null> {
         const old_client = await this._cmsClient;
         if (old_client) {
             await old_client.shutdownAsync();
@@ -435,12 +463,16 @@ export class CMakeServerDriver extends CMakeDriver {
             throw new NoGeneratorError();
         }
 
+        const environment = await this.getConfigureEnvironment();
+        if (this._cleanConfigureCancellation?.canceled) {
+            return null;
+        }
         return CMakeServerClient.start({
             tmpdir: path.join(this.workspaceFolder!, '.vscode'),
             binaryDir: this.binaryDir,
             sourceDir: this.sourceDir,
             cmakePath: this.cmake.path,
-            environment: await this.getConfigureEnvironment(),
+            environment,
             onDirty: async () => {
                 // cmake-server has dirty check issues, so we implement our own dirty
                 // checking. Maybe in the future this can be useful for auto-configuring
@@ -463,6 +495,10 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     async onStop(): Promise<void> {
+        if (this._cleanConfigureCancellation) {
+            this._cleanConfigureCancellation.canceled = true;
+            this._hadConfigurationChanged = true;
+        }
         const stopped = this._cmsClient;
         const client = await stopped;
         if (client) {
