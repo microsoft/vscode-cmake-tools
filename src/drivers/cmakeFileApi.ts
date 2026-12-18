@@ -281,7 +281,11 @@ export async function createQueryFileForApi(apiPath: string): Promise<string> {
     return queryFilePath;
 }
 
-export async function loadIndexFile(replyPath: string): Promise<Index.IndexFile | null> {
+/**
+ * Loads the current reply index of the reply folder. CMake gives a new index file a name that sorts after the old one,
+ * so the name also tells which of two replies of a build directory is newer.
+ */
+export async function loadIndexFile(replyPath: string): Promise<{ name: string; index: Index.IndexFile } | null> {
     log.debug(`Read reply folder: ${replyPath}`);
     if (!await fs.exists(replyPath)) {
         return null;
@@ -300,12 +304,12 @@ export async function loadIndexFile(replyPath: string): Promise<Index.IndexFile 
         }
         return null;
     }
-    const indexFilePath = path.join(replyPath, indexFiles[indexFiles.length - 1]);
-    const fileContent = await tryReadFile(indexFilePath);
+    const name = indexFiles[indexFiles.length - 1];
+    const fileContent = await tryReadFile(path.join(replyPath, name));
     if (!fileContent) {
         return null;
     }
-    return JSON.parse(fileContent.toString()) as Index.IndexFile;
+    return { name, index: JSON.parse(fileContent.toString()) as Index.IndexFile };
 }
 
 export async function loadCacheContent(filename: string): Promise<Map<string, cache.CacheEntry>> {

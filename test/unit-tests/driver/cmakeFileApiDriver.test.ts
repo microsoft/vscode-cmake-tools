@@ -4,10 +4,10 @@ import * as fileApi from '@cmt/drivers/cmakeFileApi';
 import { CMakeFileApiDriver, CMakePreconditionProblemSolver } from '@cmt/drivers/drivers';
 import { CMakeGenerator, Kit } from '@cmt/kits/kit';
 import { expect } from 'chai';
+import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
-import * as vscode from 'vscode';
 
 import { makeCodeModelDriverTestsuite } from '@test/unit-tests/driver/driver-codemodel-tests';
 import { makeDriverTestsuite } from '@test/unit-tests/driver/driver-test';
@@ -25,99 +25,184 @@ makeDriverTestsuite('FileAPI', cmakeFileApiDriverFactory, driverSupportsCMake);
 makeCodeModelDriverTestsuite('FileAPI', cmakeFileApiDriverFactory, driverSupportsCMake);
 
 suite('CMake FileAPI driver code model updates', () => {
-    teardown(() => sinon.restore());
-
-    // Only the members that reading the code model uses.
-    function readingDriver(binaryDir: string): CMakeFileApiDriver {
-        return Object.create(CMakeFileApiDriver.prototype, {
-            _binaryDir: { value: binaryDir, writable: true },
-            _codeModelChanged: { value: new vscode.EventEmitter() },
-            toolchainWarningProvided: { value: true, writable: true },
-            codeModelReads: { value: 0, writable: true },
-            publishedCodeModelRead: { value: 0, writable: true }
-        });
-    }
-
-    // Two reads of the same build directory: the older one waits in loadCMakeFiles until the newer one has ended.
-    async function overlappingReads(newerReplyExists: boolean) {
-        const older = { configurations: [{ name: 'older' }] };
-        const newer = { configurations: [{ name: 'newer' }] };
-        const index = {
-            cmake: { generator: { name: 'Ninja' } },
-            objects: [{ kind: 'cache', jsonFile: 'cache.json' }, { kind: 'codemodel', jsonFile: 'codemodel.json' }, { kind: 'cmakeFiles', jsonFile: 'cmakeFiles.json' }]
-        } as any;
-        const indexFiles = sinon.stub(fileApi, 'loadIndexFile');
-        indexFiles.onFirstCall().resolves(index);
-        indexFiles.onSecondCall().resolves(newerReplyExists ? index : null);
-        sinon.stub(fileApi, 'loadCacheContent').resolves(new Map());
-        sinon.stub(fileApi, 'loadConfigurationTargetMap').resolves(new Map());
-        const codeModels = [older, newer];
-        sinon.stub(fileApi, 'loadExtCodeModelContent').callsFake(async () => codeModels.shift() as any);
-        let resumeOlder!: (files: string[]) => void;
-        const olderAtCMakeFiles = new Promise<void>(paused => {
-            const cmakeFiles = sinon.stub(fileApi, 'loadCMakeFiles');
-            cmakeFiles.onFirstCall().callsFake(() => {
-                paused();
-                return new Promise<string[]>(resume => resumeOlder = resume);
-            });
-            cmakeFiles.onSecondCall().resolves(['newer.cmake']);
-        });
-        const driver = readingDriver(path.join(os.tmpdir(), 'build'));
-        const published: any[] = [];
-        driver.onCodeModelChanged(codeModel => published.push(codeModel));
-
-        const olderRead = (driver as any).updateCodeModel();
-        await olderAtCMakeFiles;
-        await (driver as any).updateCodeModel();
-        // A target that only the newer code model has can be selected here.
-        resumeOlder(['older.cmake']);
-        await olderRead;
-        return { driver, published, older, newer };
-    }
-
-    test('A read that started before the newest published one is dropped, even if it ends later', async () => {
-        const { driver, published, newer } = await overlappingReads(true);
-
-        expect(published).to.deep.equal([newer]);
-        expect(driver.codeModelContent).to.equal(newer);
-        expect(driver.cmakeFiles).to.deep.equal(['newer.cmake']);
+    let root: string;
+    let drivers: CMakeFileApiDriver[];
+    setup(() => {
+        root = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-replies-'));
+        drivers = [];
+    });
+    teardown(() => {
+        sinon.restore();
+        drivers.forEach(driver => driver.dispose());
+        fs.rmSync(root, { recursive: true, force: true });
     });
 
-    test('A read is still published if the read that started after it found no reply', async () => {
-        const { driver, published, older } = await overlappingReads(false);
+    // Index files are named like CMake names them, so that a newer reply sorts last.
+    const olderReply = '2026-01-01T10-00-00-0000';
+    const newerReply = '2026-01-01T10-00-01-0000';
+    // The reply objects are named after their reply, which the stubbed loaders return as the code model and CMake files.
+    const replyOf = (file: string) => path.basename(file).replace(/^[A-Za-z]+-/, '').replace(/\.json$/, '');
 
-        expect(published).to.deep.equal([older]);
-        expect(driver.codeModelContent).to.equal(older);
-        expect(driver.cmakeFiles).to.deep.equal(['older.cmake']);
+    // A build directory whose File API reply the test writes, like a configure: the new index replaces the old one.
+    function buildTree(name: string) {
+        const binaryDir = path.join(root, name);
+        const replyDir = path.join(binaryDir, '.cmake', 'api', 'v1', 'reply');
+        fs.mkdirSync(replyDir, { recursive: true });
+        const removeReplies = () => fs.readdirSync(replyDir).forEach(file => fs.rmSync(path.join(replyDir, file)));
+        const writeReply = (reply: string) => {
+            removeReplies();
+            fs.writeFileSync(path.join(replyDir, `index-${reply}.json`), JSON.stringify({
+                cmake: { generator: { name: 'Ninja' } },
+                objects: ['cache', 'codemodel', 'cmakeFiles'].map(kind => ({ kind, jsonFile: `${kind}-${reply}.json` }))
+            }));
+        };
+        return { binaryDir, writeReply, removeReplies };
+    }
+
+    function stubReplyObjects() {
+        sinon.stub(fileApi, 'loadCacheContent').resolves(new Map());
+        sinon.stub(fileApi, 'loadConfigurationTargetMap').resolves(new Map());
+        return {
+            codeModel: sinon.stub(fileApi, 'loadExtCodeModelContent').callsFake(async (_replyPath: string, file: string) => ({ configurations: [{ name: replyOf(file) }] }) as any),
+            cmakeFiles: sinon.stub(fileApi, 'loadCMakeFiles').callsFake(async (file: string) => [replyOf(file)])
+        };
+    }
+
+    // Pauses a read at the point where the test calls wait() until the test calls open().
+    function pause() {
+        let reached!: () => void;
+        let open!: () => void;
+        const isReached = new Promise<void>(resolve => reached = resolve);
+        const isOpen = new Promise<void>(resolve => open = resolve);
+        return { reached: isReached, open, wait: async () => {
+            reached();
+            await isOpen;
+        } };
+    }
+
+    function driverFor(binaryDir: string) {
+        const driver: CMakeFileApiDriver = new (CMakeFileApiDriver as any)({}, ConfigurationReader.create(), root, false, root, async () => false);
+        (driver as any)._binaryDir = binaryDir;
+        drivers.push(driver);
+        const published: string[] = [];
+        driver.onCodeModelChanged(codeModel => published.push((codeModel?.configurations[0] as any)?.name));
+        return { driver, published, read: (dir?: string): Promise<boolean> => (driver as any).updateCodeModel(dir) };
+    }
+
+    test('An older reply does not replace a newer one of the same build directory, even if its read ends later', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const older = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await older.wait();
+            return [replyOf(file)];
+        });
+        const tree = buildTree('build');
+        const { driver, published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply(olderReply);
+        const olderRead = read();
+        await older.reached;
+        tree.writeReply(newerReply);
+        await read();
+        // A target that only the newer code model has can be selected here.
+        older.open();
+        await olderRead;
+
+        expect(published).to.deep.equal([newerReply]);
+        expect(driver.cmakeFiles).to.deep.equal([newerReply]);
+    });
+
+    test('A reply is still published if a later read of its build directory finds no reply', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const older = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await older.wait();
+            return [replyOf(file)];
+        });
+        const tree = buildTree('build');
+        const { published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply(olderReply);
+        const olderRead = read();
+        await older.reached;
+        tree.removeReplies();
+        expect(await read()).to.equal(false);
+        older.open();
+        await olderRead;
+
+        expect(published).to.deep.equal([olderReply]);
+    });
+
+    test('A read that finds a newer reply is published, even if it started before the read that published the older one', async () => {
+        stubReplyObjects();
+        const delayed = pause();
+        const indexFiles = sinon.stub(fileApi, 'loadIndexFile').callThrough();
+        indexFiles.onFirstCall().callsFake(async (replyPath: string) => {
+            // Delayed before it picks the newest index file of the reply folder.
+            await delayed.wait();
+            return indexFiles.wrappedMethod(replyPath);
+        });
+        const tree = buildTree('build');
+        const { driver, published, read } = driverFor(tree.binaryDir);
+
+        tree.writeReply(olderReply);
+        const delayedRead = read();
+        await delayed.reached;
+        await read();
+        tree.writeReply(newerReply);
+        delayed.open();
+        await delayedRead;
+
+        expect(published).to.deep.equal([olderReply, newerReply]);
+        expect(driver.cmakeFiles).to.deep.equal([newerReply]);
+    });
+
+    test('A reply of another build directory does not keep the reply of the active one from being published', async () => {
+        const { cmakeFiles } = stubReplyObjects();
+        const active = pause();
+        cmakeFiles.onFirstCall().callsFake(async (file: string) => {
+            await active.wait();
+            return [replyOf(file)];
+        });
+        const activeTree = buildTree('build-a');
+        const otherTree = buildTree('build-b');
+        const { driver, published, read } = driverFor(activeTree.binaryDir);
+        activeTree.writeReply(olderReply);
+        // The other build directory has a later reply.
+        otherTree.writeReply(newerReply);
+
+        const activeRead = read();
+        await active.reached;
+        // Like a configure task for another preset, which builds into another build directory.
+        await read(otherTree.binaryDir);
+        active.open();
+        await activeRead;
+
+        expect(published).to.deep.equal([newerReply, olderReply]);
+        expect(driver.codeModelBinaryDir).to.equal(activeTree.binaryDir);
     });
 
     test('A code model is published with the build directory it was read from, even if the active one changed meanwhile', async () => {
-        let resumeRead!: (content: any) => void;
-        const readStarted = new Promise<void>(started => {
-            sinon.stub(fileApi, 'loadExtCodeModelContent').callsFake(() => {
-                started();
-                return new Promise(resolve => resumeRead = resolve);
-            });
+        const { codeModel } = stubReplyObjects();
+        const reading = pause();
+        codeModel.onFirstCall().callsFake(async (_replyPath: string, file: string) => {
+            await reading.wait();
+            return { configurations: [{ name: replyOf(file) }] } as any;
         });
-        sinon.stub(fileApi, 'loadIndexFile').resolves({
-            cmake: { generator: { name: 'Ninja' } },
-            objects: [{ kind: 'cache', jsonFile: 'cache.json' }, { kind: 'codemodel', jsonFile: 'codemodel.json' }]
-        } as any);
-        sinon.stub(fileApi, 'loadCacheContent').resolves(new Map());
-        sinon.stub(fileApi, 'loadConfigurationTargetMap').resolves(new Map());
-        const buildB = path.join(os.tmpdir(), 'build-b');
-        const buildA = path.join(os.tmpdir(), 'build-a');
-        const driver = readingDriver(buildB);
-        const published: string[] = [];
-        driver.onCodeModelChanged(() => published.push(driver.codeModelBinaryDir));
+        const treeB = buildTree('build-b');
+        const treeA = buildTree('build-a');
+        treeB.writeReply(olderReply);
+        const { driver, read } = driverFor(treeB.binaryDir);
+        const publishedDirs: string[] = [];
+        driver.onCodeModelChanged(() => publishedDirs.push(driver.codeModelBinaryDir));
 
-        const update = (driver as any).updateCodeModel();
-        await readStarted;
+        const update = read();
+        await reading.reached;
         // Like selecting a configure preset with another build directory while the reply of build-b is read.
-        (driver as any)._binaryDir = buildA;
-        resumeRead({ configurations: [] });
+        (driver as any)._binaryDir = treeA.binaryDir;
+        reading.open();
         await update;
 
-        expect(published).to.deep.equal([buildB]);
+        expect(publishedDirs).to.deep.equal([treeB.binaryDir]);
     });
 });
