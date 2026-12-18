@@ -173,7 +173,7 @@ suite('Kits test', () => {
             process.env.PATH = [path.join(paths.windows.SystemRoot!, 'System32'), inheritedPath, retainedPath].join(path.delimiter);
             await fs.mkdir_p(path.dirname(devBat));
             await fs.writeFile(devBat, `set "PATH=${developerPath};${retainedPath}"\r\nset "INCLUDE=developer"\r\n`);
-            const scriptPaths = [setupPath, developerPath.toUpperCase(), secondSetupPath, setupPath.toUpperCase(), '%PATH%'];
+            const scriptPaths = [setupPath, '', developerPath.toUpperCase(), '   ', secondSetupPath, setupPath.toUpperCase(), '%PATH%'];
             await fs.writeFile(setupBat, `set "PATH=${scriptPaths.join(path.delimiter)}"\r\nset "INCLUDE=setup"\r\n`);
             sandbox.stub(visualStudio, 'vsInstallations').resolves([{
                 instanceId: kit.visualStudio,

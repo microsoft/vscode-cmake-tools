@@ -1156,6 +1156,9 @@ export async function effectiveKitEnvironment(kit: Kit, opts?: expand.ExpansionO
             const mergedPaths = [vs_vars.PATH];
             const seen = new Set([inheritedPath, vs_vars.PATH].flatMap(value => value.split(path.delimiter).map(util.platformNormalizePath)));
             for (const entry of shell_vars.PATH.split(path.delimiter)) {
+                if (!entry.trim()) {
+                    continue;
+                }
                 const normalized = util.platformNormalizePath(entry);
                 if (normalized && !seen.has(normalized)) {
                     seen.add(normalized);
