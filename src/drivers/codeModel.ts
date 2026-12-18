@@ -30,6 +30,21 @@ export interface BacktraceGraph {
 }
 
 /**
+ * The names of the targets in a code model, across all of its configurations.
+ */
+export function codeModelTargetNames(codeModel: CodeModelContent | null): Set<string> {
+    const names = new Set<string>();
+    for (const configuration of codeModel?.configurations ?? []) {
+        for (const project of configuration.projects ?? []) {
+            for (const target of project.targets ?? []) {
+                names.add(target.name);
+            }
+        }
+    }
+    return names;
+}
+
+/**
  * Type given when updating the configuration data stored in the file index.
  */
 export interface CodeModelParams {

@@ -124,6 +124,59 @@ suite('Build using Presets', () => {
         expect(result['cookie']).to.eq('passed-cookie');
     }).timeout(100000);
 
+    test('Configure clears a default build target that it removed', async () => {
+        const config = vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri);
+        try {
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=ON']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, 'optionalTarget');
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('optionalTarget');
+
+            // Like renaming or deleting the target in CMakeLists.txt.
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=OFF']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('[Targets In Preset]');
+            expect(await vscode.commands.executeCommand('cmake.build')).to.be.eq(0);
+        } finally {
+            await config.update('configureArgs', undefined);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+        }
+    }).timeout(100000);
+
+    test('A configure task for another build directory keeps the default build target', async () => {
+        const config = vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri);
+        try {
+            await config.update('configureArgs', ['-DCMT_OPTIONAL_TARGET=ON']);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            expect(await vscode.commands.executeCommand('cmake.configure')).to.be.eq(0);
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, 'optionalTarget');
+
+            // The task in tasks.json configures a preset without the target into another build directory.
+            const task = (await vscode.tasks.fetchTasks({ type: 'cmake' })).find(t => t.name === 'Configure another build directory');
+            expect(task, 'configure task from tasks.json').to.not.be.undefined;
+            const ended = new Promise<void>(resolve => {
+                const listener = vscode.tasks.onDidEndTask(e => {
+                    if (e.execution.task.name === task!.name) {
+                        listener.dispose();
+                        resolve();
+                    }
+                });
+            });
+            await vscode.tasks.executeTask(task!);
+            await ended;
+            expect(await fs.exists(path.join(testEnv.projectFolder.buildDirectory.location, 'other-tree', 'CMakeCache.txt'))).to.be.true;
+
+            expect(await vscode.commands.executeCommand('cmake.buildTargetName')).to.eq('optionalTarget');
+            expect(await vscode.commands.executeCommand('cmake.build')).to.be.eq(0);
+        } finally {
+            await config.update('configureArgs', undefined);
+            await vscode.commands.executeCommand('cmake.getSettingsChangePromise');
+            await vscode.commands.executeCommand('cmake.setDefaultTarget', undefined, 'runTestTarget');
+        }
+    }).timeout(100000);
+
     test('Test preset switch',
         async function (this: Mocha.Context) {
             await vscode.commands.executeCommand('cmake.build');

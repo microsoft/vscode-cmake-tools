@@ -48,6 +48,12 @@ add_custom_target(runTestTarget DEPENDS TestBuildProcess
     COMMENT "Run test target"
 )
 
+# Lets a test remove a build target by configuring again with CMT_OPTIONAL_TARGET=OFF, or configure another build
+# directory without it.
+if(CMT_OPTIONAL_TARGET AND NOT CMT_SKIP_OPTIONAL_TARGET)
+    add_custom_target(optionalTarget COMMAND ${CMAKE_COMMAND} -E echo optionalTarget)
+endif()
+
 find_program(LCOV lcov)
 set(LCOV_BASE lcov-base.info)
 set(LCOV_TEST lcov-test.info)

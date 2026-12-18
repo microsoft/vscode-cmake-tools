@@ -348,7 +348,9 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
     private toolchainWarningProvided: boolean = false;
     private async updateCodeModel(binaryDir?: string): Promise<boolean> {
-        const initialReplyPath = this.getCMakeReplyPath(binaryDir);
+        // The active build directory can change while the reply is read, so take it now and set it with the code model.
+        const replyBinaryDir = binaryDir ?? this.binaryDir;
+        const initialReplyPath = this.getCMakeReplyPath(replyBinaryDir);
         const reply_path = process.platform === "linux" ? initialReplyPath.replace('~', process.env.HOME || "./") : initialReplyPath;
         const indexFile = await loadIndexFile(reply_path);
         if (indexFile) {
@@ -369,6 +371,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
             }
             this._target_map = await loadConfigurationTargetMap(reply_path, codemodel_obj.jsonFile);
             this._codeModelContent = await loadExtCodeModelContent(reply_path, codemodel_obj.jsonFile);
+            this._codeModelBinaryDir = replyBinaryDir;
+            this._codeModelReply = { path: reply_path, index: indexFile };
 
             // load toolchains
             const toolchains_obj = indexFile.objects.find((value: Index.ObjectKind) => value.kind === 'toolchains');
@@ -404,6 +408,18 @@ export class CMakeFileApiDriver extends CMakeDriver {
     private _codeModelContent: codeModel.CodeModelContent | null = null;
     get codeModelContent() {
         return this._codeModelContent;
+    }
+
+    private _codeModelBinaryDir?: string;
+    get codeModelBinaryDir(): string {
+        return this._codeModelBinaryDir ?? this.binaryDir;
+    }
+
+    private _codeModelReply?: { path: string; index: Index.IndexFile };
+    async isCodeModelReplyCurrent(): Promise<boolean> {
+        // Taken before the reply is read again, so it is the reply of the code model that was just published.
+        const reply = this._codeModelReply;
+        return !!reply && JSON.stringify(await loadIndexFile(reply.path)) === JSON.stringify(reply.index);
     }
 
     get cmakeCacheEntries(): Map<string, CacheEntry> {
