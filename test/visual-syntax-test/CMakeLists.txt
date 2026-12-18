@@ -540,3 +540,9 @@ if(msvc OR linux)
 endif()
 if(MSVC OR LINUX)
 endif()
+
+# Issue #5235: these target properties are still highlighted as properties in property commands.
+set_target_properties(t PROPERTIES Fortran_FORMAT FREE Fortran_MODULE_DIRECTORY mod COMPILE_PDB_OUTPUT_DIRECTORY pdb)
+set_target_properties(t PROPERTIES LINK_DEPENDS_NO_SHARED ON LINK_INTERFACE_LIBRARIES "")
+set_property(TARGET t PROPERTY LINK_INTERFACE_LIBRARIES "")
+get_target_property(fmt t Fortran_FORMAT)

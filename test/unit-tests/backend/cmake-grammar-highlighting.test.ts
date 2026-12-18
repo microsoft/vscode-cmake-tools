@@ -253,6 +253,26 @@ suite('[CMake grammar highlighting]', () => {
         }
     });
 
+    test('target properties that knownVariables used to match are highlighted in property commands (#5235)', () => {
+        const grammar = loadGrammar();
+        const knownVariables = toJavaScriptRegex(grammar.repository.knownVariables);
+        const rules: [string, RegExp][] = [
+            ['scopedSetTargetPropertiesCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedSetTargetPropertiesCommand, 'support.type.property.cmake'))],
+            ['scopedPropertyCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedPropertyCommand, 'support.type.property.cmake'))]
+        ];
+
+        // Before #5235 these names were only highlighted because knownVariables made the CMAKE_ prefix optional.
+        for (const name of ['Fortran_FORMAT', 'Fortran_MODULE_DIRECTORY', 'COMPILE_PDB_OUTPUT_DIRECTORY',
+            'LINK_DEPENDS_NO_SHARED', 'LINK_INTERFACE_LIBRARIES']) {
+            const wholeName = (expression: RegExp) => new RegExp(`^(?:${expression.source})$`, expression.flags);
+            expect(name, `${name} is no longer a built-in variable`).to.not.match(wholeName(knownVariables));
+            for (const [rule, expression] of rules) {
+                expect(name, `${name} in ${rule}`).to.match(wholeName(expression));
+                expect(` ${name} `, `${name} as an argument in ${rule}`).to.match(expression);
+            }
+        }
+    });
+
     test('control-flow command names are only highlighted when invoked (#4436)', () => {
         const grammar = loadGrammar();
         const cases: [string, string, string][] = [
