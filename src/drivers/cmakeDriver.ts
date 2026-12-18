@@ -704,7 +704,14 @@ export abstract class CMakeDriver implements vscode.Disposable {
             // and the CMake cache still exists on disk.
             // This avoids unnecessary reconfigures when reapplyPresets() is called
             // but preset files on disk are identical (see #4502).
-            if (this._configurePreset && lodash.isEqual(configurePreset, this._configurePreset) && await fs.exists(this.cachePath)) {
+            // __file points back to the merged include graph, whose effects are
+            // already reflected in the expanded preset.
+            const previousPreset = this._configurePreset;
+            const unchanged = previousPreset && (
+                configurePreset === previousPreset ||
+                lodash.isEqual(lodash.omit(configurePreset, '__file'), lodash.omit(previousPreset, '__file'))
+            );
+            if (unchanged && await fs.exists(this.cachePath)) {
                 return;
             }
 
