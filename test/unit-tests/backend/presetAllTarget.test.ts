@@ -14,6 +14,8 @@ suite('generateBuildCommandFromPreset all target normalization', () => {
         driver.config = {
             buildArgs: [],
             buildToolArgs: [],
+            buildEnvironment: {},
+            environment: {},
             numJobsForPreset: undefined
         };
         driver.getCMakeBuildCommandEnvironment = async (env: Record<string, string>) => env;
