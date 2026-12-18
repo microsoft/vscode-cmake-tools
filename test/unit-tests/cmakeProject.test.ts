@@ -50,6 +50,10 @@ suite('CMakeProject configure before build', () => {
         expect(await configureCallCount(false, false, true)).to.equal(1);
     });
 
+    test('Does not reconfigure when the cache is present and the driver is up to date', async () => {
+        expect(await configureCallCount(true, false, false)).to.equal(0);
+    });
+
     test('Skips reconfiguration when the cache is present and skip-if-present is enabled', async () => {
         expect(await configureCallCount(true, true, true)).to.equal(0);
     });
