@@ -6,16 +6,17 @@ import { CPackDriver } from '@cmt/cpack';
 import { CMakePreconditionProblems } from '@cmt/drivers/cmakeDriver';
 
 suite('CMake: Run CPack with the configurations of a package preset', () => {
-    // A project with the members that cpack and stop use, which records the configuration of each build.
+    // A project with the members that cpack and stop use, which records the configuration of each build. Without a driver,
+    // like right after the folder was opened, stop() finds no driver to stop.
     function packagingProject(driver: any, buildPresetConfiguration: string | undefined, builds: (string | undefined)[], runCPack: (...args: any[]) => Promise<number> = async () => 0,
-        afterBuild?: (project: CMakeProject, configuration?: string) => Promise<void>): CMakeProject {
+        afterBuild?: (project: CMakeProject, configuration?: string) => Promise<void>, hasDriver: boolean = true): CMakeProject {
         return Object.create(CMakeProject.prototype, {
             isBusy: { value: { set: () => {} } },
             buildPreset: { value: { name: 'build', configuration: buildPresetConfiguration } },
             getCMakeDriverInstance: { value: async () => driver },
-            _cmakeDriver: { value: Promise.resolve(driver) },
+            _cmakeDriver: { value: Promise.resolve(hasDriver ? driver : null) },
             driverOperations: { value: new Set() },
-            driverStops: { value: 0, writable: true },
+            stopRequests: { value: 0, writable: true },
             activeBuild: { value: Promise.resolve({ exitCode: 0 }), writable: true },
             build: {
                 value: async function (this: CMakeProject, _targets?: string[], _showCommandOnly?: boolean, _isBuildCommand?: boolean, _token?: vscode.CancellationToken, _isAutomatic?: boolean, configuration?: string) {
@@ -99,6 +100,25 @@ suite('CMake: Run CPack with the configurations of a package preset', () => {
     test('A cancel during the last build keeps CPack from starting', async () => {
         expect(await cancelDuringBuildOf('RelWithDebInfo')).to.deep.equal({ result: -1, builds: [undefined, 'Release', 'RelWithDebInfo'], packaged: false, stopped: true });
     });
+
+    const kitsDriver = { ...multiConfigDriver([]), useCMakePresets: false, packagePreset: undefined };
+    for (const [mode, driver] of [['presets', multiConfigDriver(['Debug', 'Release'])], ['kits', kitsDriver]] as const) {
+        test(`A cancel before the project has a driver keeps the other builds and CPack from starting (${mode})`, async () => {
+            const builds: (string | undefined)[] = [];
+            let packaged = false;
+            const project = packagingProject(driver, 'Debug', builds, async (_driver, _preset, _consumer, canceled?: () => boolean) => {
+                packaged = !canceled?.();
+                return packaged ? 0 : -1;
+            }, async (p, configuration) => {
+                if (configuration === undefined) {
+                    // Like `CMake: Cancel Build for All Projects` while the first build hasn't found the driver yet.
+                    await p.isConfigureOrBuildRunning() && await p.stop();
+                }
+            }, false);
+
+            expect({ result: await project.cpack(), builds, packaged }).to.deep.equal({ result: -1, builds: [undefined], packaged: false });
+        });
+    }
 
     test('A second Run CPack while the first one runs is rejected, and a cancel still stops the first one', async () => {
         const problems: CMakePreconditionProblems[] = [];

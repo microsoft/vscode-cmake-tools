@@ -1182,7 +1182,7 @@ suite('CMakeProject useCMakePresets change while the CMake driver is in use', ()
     test('A cancel during the build before Run CPack keeps CPack from starting', async () => {
         const events: string[] = [];
         const project = projectWithDriver(runningDriver(events, true), 'never', events, {
-            driverStops: { value: 0, writable: true },
+            stopRequests: { value: 0, writable: true },
             cPackageController: {
                 value: {
                     runCPack: async (_driver: any, _preset: any, _consumer: any, canceled?: () => boolean) => {

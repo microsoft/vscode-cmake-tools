@@ -179,8 +179,9 @@ export class CMakeProject {
     // current driver, which are the ones that stop() can cancel.
     private readonly driverOperations = new Set<{ drv: CMakeDriver }>();
     private recheckDriverOperations?: () => void;
-    // How many times stop() or cancelConfiguration() stopped a driver, so that Run CPack can tell that it was canceled.
-    private driverStops = 0;
+    // How many times stop() or cancelConfiguration() was called, also before the project had a driver, so that Run CPack
+    // can tell that it was canceled.
+    private stopRequests = 0;
     private readonly replacedDrivers = new WeakSet<CMakeDriver>();
     private disposed = false;
     private disposables: vscode.Disposable[] = [];
@@ -1659,7 +1660,6 @@ export class CMakeProject {
      */
     private async stopDriver(drv: CMakeDriver): Promise<void> {
         const stopped = this.getDriverOperations(drv);
-        this.driverStops++;
         await drv.stopCurrentProcess();
         setTimeout(() => this.endDriverOperations(stopped), 5000);
     }
@@ -3386,9 +3386,9 @@ export class CMakeProject {
         this.cpackRunning = true;
         try {
             this.isBusy.set(true);
-            // A cancel stops the driver. After that, neither another build nor CPack starts.
-            const driverStops = this.driverStops;
-            const canceled = () => this.driverStops !== driverStops;
+            // A cancel stops the project, even before it has a driver. After that, neither another build nor CPack starts.
+            const stopRequests = this.stopRequests;
+            const canceled = () => this.stopRequests !== stopRequests;
             const drv = await this.preTest(fromWorkflow);
             // A workflow builds the configurations it packages in its own build steps.
             if (!fromWorkflow) {
@@ -3574,6 +3574,7 @@ export class CMakeProject {
      * Implementation of `cmake.stop`
      */
     async stop(): Promise<boolean> {
+        this.stopRequests++;
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;
@@ -3587,6 +3588,7 @@ export class CMakeProject {
     }
 
     async cancelConfiguration(): Promise<boolean> {
+        this.stopRequests++;
         const drv = await this.cmakeDriver;
         if (!drv) {
             return false;
