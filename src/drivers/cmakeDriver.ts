@@ -190,6 +190,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return Promise.resolve();
     }
 
+    protected doPreFullCleanConfigure(): Promise<void> {
+        return this._cleanBuildDirectory();
+    }
+
     protected doPreBuild(): Promise<boolean> {
         return Promise.resolve(true);
     }
@@ -912,15 +916,37 @@ export abstract class CMakeDriver implements vscode.Disposable {
 
         // Use the "best generator" logic only if the user did not define a particular
         // generator to be used via the `cmake.generator` setting.
-        if (this.config.generator) {
-            this._generator = {
-                name: this.normalizeGeneratorName(this.config.generator),
-                platform: this.config.platform || undefined,
-                toolset: this.config.toolset || undefined
-            };
-        } else {
-            this._generator = await this.findBestGenerator(preferredGenerators);
+        this._explicitKitsGenerator = this.getExplicitKitsGenerator();
+        this._generator = this._explicitKitsGenerator ?? await this.findBestGenerator(preferredGenerators);
+    }
+
+    private getExplicitKitsGenerator(): CMakeGenerator | undefined {
+        const { generator, platform, toolset } = this.config;
+        return generator ? {
+            name: this.normalizeGeneratorName(generator),
+            platform: platform || undefined,
+            toolset: toolset || undefined
+        } : undefined;
+    }
+
+    private refreshExplicitKitsGenerator(): void {
+        if (this.useCMakePresets) {
+            return;
         }
+        const generator = this._generator;
+        const explicit = this.getExplicitKitsGenerator();
+        if (!generator || !explicit || generator.name !== explicit.name) {
+            return;
+        }
+
+        // Keep cache-derived values unless the user set or cleared the corresponding setting.
+        const previous = this._explicitKitsGenerator;
+        this._generator = {
+            ...generator,
+            platform: explicit.platform ?? (previous?.platform ? undefined : generator.platform),
+            toolset: explicit.toolset ?? (previous?.toolset ? undefined : generator.toolset)
+        };
+        this._explicitKitsGenerator = explicit;
     }
 
     protected abstract doSetConfigurePreset(needsClean: boolean, cb: () => Promise<void>): Promise<void>;
@@ -935,6 +961,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return this._generator;
     }
     protected _generator: CMakeGenerator | null = null;
+    private _explicitKitsGenerator: CMakeGenerator | undefined;
     /**
      * The CMAKE_BUILD_TYPE to use
      */
@@ -1239,8 +1266,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        await this.doPreCleanConfigure();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation, debuggerInformation);
     }
@@ -1259,8 +1290,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        await this._cleanBuildDirectory();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreFullCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation);
     }
