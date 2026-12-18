@@ -29,33 +29,4 @@ suite('Variant manager', () => {
             config.dispose();
         }
     });
-
-    test('Reports a variant change when reloaded variants change the variant in use, and only then', async () => {
-        const folder = vscode.workspace.workspaceFolders![0];
-        const state = new StateManager(new DefaultExtensionContext(), folder);
-        await state.setActiveVariantSettings('project', new Map([['buildType', 'debug']]), false);
-        const config = ConfigurationReader.create(folder);
-        const debug = { short: 'Debug', buildType: 'Debug' };
-        const release = { short: 'Release', buildType: 'Release' };
-        config.updatePartial({ defaultVariants: { buildType: { default: 'debug', choices: { debug, release } } } }, false);
-        const variants = new VariantManager(folder, state, config, false);
-        let changes = 0;
-        variants.onActiveVariantChanged(() => changes++);
-        const reload = () => (variants as any)._reloadVariantsFile() as Promise<void>;
-        try {
-            await variants.initialize('project');
-            config.updatePartial({ defaultVariants: { buildType: { default: 'debug', description: 'Debug or Release', choices: { debug, release } } } }, false);
-            await reload();
-            expect(changes).to.eq(0);
-
-            config.updatePartial({ defaultVariants: { buildType: { default: 'release', choices: { release } } } }, false);
-            await reload();
-            expect(changes).to.eq(1);
-            expect(variants.activeKeywordSetting?.get('buildType')).to.eq('release');
-            expect(variants.activeVariantOptions.buildType).to.eq('Release');
-        } finally {
-            variants.dispose();
-            config.dispose();
-        }
-    });
 });

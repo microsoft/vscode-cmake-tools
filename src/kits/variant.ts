@@ -302,12 +302,7 @@ export class VariantManager implements vscode.Disposable {
             log.info(localize('loaded.new.variants.set', 'Loaded new set of variants'));
         }
 
-        const previousVariant = this.initialized ? this.activeVariantSnapshot : undefined;
         this._variants = processVariantFileData(new_variants);
-        // Let the project pass the new options to the CMake driver when the variant in use changes
-        if (previousVariant !== undefined && previousVariant !== this.activeVariantSnapshot) {
-            this._activeVariantChanged.fire();
-        }
     }
 
     get haveVariant(): boolean {
@@ -449,12 +444,6 @@ export class VariantManager implements vscode.Disposable {
             }
         }
         return kws;
-    }
-
-    // The `${variant:...}` keywords and the options of the variant in use, to tell whether a reload changed them
-    private get activeVariantSnapshot(): string {
-        const keywords = this.activeKeywordSetting;
-        return JSON.stringify(keywords ? [Array.from(keywords.entries()), this.variantConfigurationOptionsForKWs(keywords)] : null);
     }
 
     transformChoiceCombinationToKeywordSettings(choiceCombination: { settingKey: string; settingValue: string }[]): Map<string, string> {
