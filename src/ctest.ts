@@ -1272,6 +1272,16 @@ export class CTestDriver implements vscode.Disposable {
         return map;
     }
 
+    private getReportedTestSourceLocation(test: CTestInfo['tests'][0]): { file: string; line: number } | undefined {
+        const value = test.properties?.find(property => property.name === 'DEF_SOURCE_LINE')?.value;
+        const match = typeof value === 'string' ? /(.*):(\d+)/.exec(value) : undefined;
+        if (!match?.[1] || !match[2]) {
+            return undefined;
+        }
+        const line = parseInt(match[2], 10);
+        return isNaN(line) ? undefined : { file: match[1], line };
+    }
+
     /**
      * Resolves the source file and line number for a single CTest test entry.
      * Uses a 4-step priority:
@@ -1288,22 +1298,8 @@ export class CTestDriver implements vscode.Disposable {
         backtraceGraph: CTestInfo['backtraceGraph'] | undefined,
         declarationCache: TestCaseDeclarationCache
     ): { file?: string; line?: number } {
-        let file: string | undefined;
-        let line: number | undefined;
-
         // 1. Use DEF_SOURCE_LINE CMake test property
-        const defSourceLineProperty = test.properties?.filter(p => p.name === "DEF_SOURCE_LINE")[0];
-        if (defSourceLineProperty && defSourceLineProperty.value && typeof defSourceLineProperty.value === 'string') {
-            const match = defSourceLineProperty.value.match(/(.*):(\d+)/);
-            if (match && match[1] && match[2]) {
-                file = match[1];
-                line = parseInt(match[2]);
-                if (isNaN(line)) {
-                    line = undefined;
-                    file = undefined;
-                }
-            }
-        }
+        let { file, line }: { file?: string; line?: number } = this.getReportedTestSourceLocation(test) ?? {};
 
         // 2. Look for the test's declaration in the sources of its executable
         if (!file) {
@@ -1611,6 +1607,17 @@ export class CTestDriver implements vscode.Disposable {
         };
         projectRoot.children.forEach(child => collectLeafNames(child));
         return names.length > 0 ? names : this.getTestNames();
+    }
+
+    /**
+     * Source files reported by CTest, including tests that do not yet have a command.
+     * Excludes locations inferred for navigation from the code model or backtrace.
+     */
+    getReportedTestSourceFiles(): { name: string; file: string }[] {
+        return this.tests?.tests.flatMap(test => {
+            const location = this.getReportedTestSourceLocation(test);
+            return location ? [{ name: test.name, file: location.file }] : [];
+        }) ?? [];
     }
 
     /**

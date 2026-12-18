@@ -104,9 +104,10 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
      */
     private getTestLocationsForDocument(document: vscode.TextDocument): TestLocation[] {
         const filePath = this.normalizeSourcePath(document.uri.fsPath);
+        const ownershipPath = this.normalizeOwnershipPath(document.uri.fsPath);
         const now = Date.now();
 
-        const cached = this.testLocationCache.get(filePath);
+        const cached = this.testLocationCache.get(ownershipPath);
         if (cached && cached.documentVersion === document.version && (now - cached.timestamp) < this.CACHE_VALIDITY_MS) {
             return cached.locations;
         }
@@ -134,21 +135,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                     ? localize('test.codelens.project.label', '{0}: {1}', folderLabel, path.relative(uri.fsPath, project.sourceDir) || '.')
                     : folderLabel
             };
-            const testsForOutline = project.cTestController.getTestsForOutline(project.codeModelContent);
-            const testNames = project.cTestController.getTestNames() ?? [];
-            const sourceDir = this.normalizeSourcePath(project.sourceDir);
-            const sourcePrefix = sourceDir.endsWith(path.posix.sep) ? sourceDir : `${sourceDir}${path.posix.sep}`;
-            if (testNames.length && filePath.startsWith(sourcePrefix)) {
-                const exactNames = new Set(testNames);
-                const normalizedNames = new Map<string, string | null>();
-                for (const testName of exactNames) {
-                    const normalized = this.normalizeTestName(testName);
-                    normalizedNames.set(normalized, normalizedNames.has(normalized) ? null : testName);
-                }
-                parsedProjects.push({ ...lensProject, exactNames, normalizedNames });
-            }
-
-            for (const testInfo of testsForOutline) {
+            for (const testInfo of project.cTestController.getTestsForOutline(project.codeModelContent)) {
                 const normalizedSourcePath = testInfo.sourceFilePath
                     ? this.normalizeSourcePath(testInfo.sourceFilePath)
                     : undefined;
@@ -160,6 +147,25 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                         project: lensProject
                     });
                 }
+            }
+
+            const sourceDir = this.normalizeOwnershipPath(project.sourceDir);
+            const sourcePrefix = sourceDir.endsWith(path.posix.sep) ? sourceDir : `${sourceDir}${path.posix.sep}`;
+            if (!ownershipPath.startsWith(sourcePrefix)) {
+                continue;
+            }
+            const testsReportedElsewhere = new Set(project.cTestController.getReportedTestSourceFiles()
+                .filter(test => this.normalizeSourcePath(test.file) !== filePath)
+                .map(test => test.name));
+            const testNames = project.cTestController.getTestNames()?.filter(testName => !testsReportedElsewhere.has(testName)) ?? [];
+            if (testNames.length) {
+                const exactNames = new Set(testNames);
+                const normalizedNames = new Map<string, string | null>();
+                for (const testName of exactNames) {
+                    const normalized = this.normalizeTestName(testName);
+                    normalizedNames.set(normalized, normalizedNames.has(normalized) ? null : testName);
+                }
+                parsedProjects.push({ ...lensProject, sourceDirLength: sourceDir.length, exactNames, normalizedNames });
             }
         }
 
@@ -174,7 +180,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             : mappedLocations;
 
         const dedupedLocations = this.deduplicateLocations(resolvedLocations);
-        this.testLocationCache.set(filePath, {
+        this.testLocationCache.set(ownershipPath, {
             documentVersion: document.version,
             timestamp: now,
             locations: dedupedLocations
@@ -205,7 +211,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             let best: TestLocation | undefined;
             let bestLength = -1;
             for (const project of projects) {
-                const length = project.owner.sourceDir.length;
+                const length = project.sourceDirLength;
                 if (length < bestLength) {
                     continue;
                 }
@@ -243,6 +249,11 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
         return normalized.toLowerCase();
     }
 
+    private normalizeOwnershipPath(filePath: string): string {
+        return process.platform === 'win32' || process.platform === 'darwin'
+            ? this.normalizeSourcePath(filePath) : platformNormalizePath(filePath);
+    }
+
     private normalizeTestName(testName: string): string {
         return testName
             .toLowerCase()
@@ -271,6 +282,7 @@ interface CodeLensProject {
 }
 
 interface ParsedCodeLensProject extends CodeLensProject {
+    sourceDirLength: number;
     exactNames: ReadonlySet<string>;
     normalizedNames: ReadonlyMap<string, string | null>;
 }

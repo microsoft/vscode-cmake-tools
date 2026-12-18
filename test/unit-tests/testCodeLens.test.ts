@@ -1,6 +1,8 @@
+import { CTestDriver } from '@cmt/ctest';
 import { ExtensionManager } from '@cmt/extension';
 import { ProjectController } from '@cmt/projectController';
 import { TestCodeLensProvider } from '@cmt/ui/testCodeLensProvider';
+import type { DirectoryContext } from '@cmt/workspace';
 import { expect } from 'chai';
 import * as os from 'os';
 import * as path from 'path';
@@ -17,11 +19,28 @@ suite('CTest CodeLens routing', () => {
         cTestController: {
             onTestsChanged: () => ({ dispose() {} }),
             getTestNames: () => names,
+            getReportedTestSourceFiles: () => testFile ? [{ name: testName, file: testFile }] : [],
             getTestsForOutline: () => testFile ? [{ name: testName, sourceFilePath: testFile, sourceFileLine: 2 }] : []
         },
         runTest: sinon.stub().resolves({ exitCode: 0 }),
         debugCTest: sinon.stub().resolves(null)
     });
+
+    function makeDiscoveredProject(folder: string, sourceDir: string, testFile: string, reportedLocation = true, hasCommand = true) {
+        const cTestController = new CTestDriver({} as DirectoryContext);
+        cTestController.tests = {
+            kind: 'ctestInfo',
+            version: { major: 1, minor: 0 },
+            backtraceGraph: { commands: [], files: [testFile], nodes: [{ file: 0, line: 2 }] },
+            tests: [{
+                name: testName,
+                command: hasCommand ? [path.join(sourceDir, 'test-program')] : undefined,
+                backtrace: 0,
+                properties: reportedLocation ? [{ name: 'DEF_SOURCE_LINE', value: `${testFile}:2` }] : []
+            }]
+        };
+        return Object.assign(makeProject(folder, sourceDir, true, [testName]), { cTestController });
+    }
 
     function makeHarness(projects: ReturnType<typeof makeProject>[]) {
         const controller = { getAllCMakeProjects: () => projects } as unknown as ProjectController;
@@ -156,8 +175,80 @@ suite('CTest CodeLens routing', () => {
         }
     });
 
-    for (const [platform, expectedLenses] of [['darwin', 2], ['win32', 2], ['linux', 2]] as const) {
-        test(`discovered and parsed locations match differently cased editor paths on ${platform} as expected`, () => {
+    for (const hasCommand of [true, false]) {
+        test(`a parsed doctest cannot dispatch to a nested project whose test was reported in another file${hasCommand ? '' : ' before its executable was built'}`, async () => {
+            const parentSource = path.join(root, 'repo');
+            const childSource = path.join(parentSource, 'sub');
+            const file = path.join(childSource, 'test.cpp');
+            const parent = makeDiscoveredProject('parent', parentSource, file);
+            const child = makeDiscoveredProject('child', childSource, path.join(childSource, 'other.cpp'), true, hasCommand);
+            const harness = makeHarness([child, parent]);
+            try {
+                const lenses = harness.getLenses(file, `TEST_CASE("${testName}") {}`);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect({
+                    links: lenses.length,
+                    parentRuns: parent.runTest.callCount,
+                    parentDebugs: parent.debugCTest.callCount,
+                    childRuns: child.runTest.callCount,
+                    childDebugs: child.debugCTest.callCount
+                }).to.deep.equal({ links: 2, parentRuns: 1, parentDebugs: 1, childRuns: 0, childDebugs: 0 });
+            } finally {
+                harness.dispose();
+                child.cTestController.dispose();
+                parent.cTestController.dispose();
+            }
+        });
+    }
+
+    test('an outline location inferred from a CMake backtrace does not suppress parsed doctest links', async () => {
+        const source = path.join(root, 'repo');
+        const project = makeDiscoveredProject('folder-a', source, path.join(source, 'CMakeLists.txt'), false);
+        const harness = makeHarness([project]);
+        try {
+            const lenses = harness.getLenses(path.join(source, 'test.cpp'), `TEST_CASE("${testName}") {}`);
+            expect(lenses).to.have.lengthOf(2);
+            for (const lens of lenses) {
+                await harness.invoke(lens);
+            }
+            expect(project.runTest.calledOnceWithExactly(testName)).to.equal(true);
+            expect(project.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+        } finally {
+            harness.dispose();
+            project.cTestController.dispose();
+        }
+    });
+
+    test('Linux parsed doctests route to the exact case of each source directory without sharing cached owners', async () => {
+        const rootPath = vscode.Uri.file(root).fsPath;
+        const upper = makeProject('first', path.join(rootPath, 'Source'), true, [testName]);
+        const lower = makeProject('second', path.join(rootPath, 'source'), true, [testName]);
+        const harness = makeHarness([upper, lower]);
+        const platformStub = sinon.stub(process, 'platform').value('linux');
+        try {
+            for (const [owner, other] of [[upper, lower], [lower, upper]]) {
+                const file = path.join(owner.sourceDir, 'test.cpp');
+                const lenses = harness.getLenses(file, `TEST_CASE("${testName}") {}`);
+                expect(lenses, file).to.have.lengthOf(2);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(owner.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(owner.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(other.runTest.called || other.debugCTest.called).to.equal(false);
+                owner.runTest.resetHistory();
+                owner.debugCTest.resetHistory();
+            }
+        } finally {
+            platformStub.restore();
+            harness.dispose();
+        }
+    });
+
+    for (const [platform, expectedParsedLenses] of [['darwin', 2], ['win32', 2], ['linux', 0]] as const) {
+        test(`discovered document matching and parsed project ownership use their respective case rules on ${platform}`, () => {
             const rootPath = vscode.Uri.file(root).fsPath;
             const source = path.join(rootPath, 'folder-a', 'Source');
             const exact = path.join(source, 'test.cpp');
@@ -166,8 +257,8 @@ suite('CTest CodeLens routing', () => {
             const parsed = makeHarness([makeProject('folder-a', source, true, [testName])]);
             const platformStub = sinon.stub(process, 'platform').value(platform);
             try {
-                expect(discovered.getLenses(differentCase), 'discovered source').to.have.lengthOf(expectedLenses);
-                expect(parsed.getLenses(differentCase, `TEST_CASE("${testName}") {}`), 'parsed source').to.have.lengthOf(expectedLenses);
+                expect(discovered.getLenses(differentCase), 'discovered source').to.have.lengthOf(2);
+                expect(parsed.getLenses(differentCase, `TEST_CASE("${testName}") {}`), 'parsed source').to.have.lengthOf(expectedParsedLenses);
                 expect(discovered.getLenses(exact)).to.have.lengthOf(2);
             } finally {
                 platformStub.restore();
