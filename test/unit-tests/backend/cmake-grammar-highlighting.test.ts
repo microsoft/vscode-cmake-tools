@@ -222,6 +222,57 @@ suite('[CMake grammar highlighting]', () => {
         expect('foobar').to.not.match(expression);
     });
 
+    test('built-in variable names are case-sensitive and keep their CMAKE_ prefix (#5235)', () => {
+        const grammar = loadGrammar();
+        const knownVariables = grammar.repository.knownVariables;
+        expect(knownVariables, 'expected a knownVariables rule').to.not.equal(undefined);
+
+        // CMake variable names are case-sensitive: `msvc` or `build_type` are user variables, not `MSVC` or
+        // `CMAKE_BUILD_TYPE`, and CMake defines no `BUILD_TYPE` or `INSTALL_PREFIX` variable.
+        expect(knownVariables.match, 'knownVariables must not ignore case').to.not.contain('(?i:');
+        expect(knownVariables.match, 'the CMAKE_ prefix must not be optional').to.not.contain('(CMAKE_)?');
+
+        const expression = toJavaScriptRegex(knownVariables);
+        const wholeName = new RegExp(`^(?:${expression.source})$`, expression.flags);
+        for (const name of ['MSVC', 'LINUX', 'APPLE', 'WIN32', 'UNIX', 'CMAKE_BUILD_TYPE', 'CMAKE_INSTALL_PREFIX',
+            'CMAKE_MODULE_PATH', 'CMAKE_ARCHIVE_OUTPUT_DIRECTORY', 'CMAKE_DEBUG_POSTFIX', 'CMAKE_RELEASE_POSTFIX',
+            'CMAKE_Fortran_FORMAT', 'CMAKE_GNUtoMS', 'CMAKE_CXX_COMPILER_VERSION', 'MyProject_SOURCE_DIR',
+            'EXECUTABLE_OUTPUT_PATH', 'PROJECT_NAME']) {
+            expect(name, name).to.match(wholeName);
+        }
+        for (const name of ['msvc', 'linux', 'apple', 'win32', 'unix', 'Msvc', 'build_type', 'install_prefix',
+            'cmake_build_type', 'Cmake_Build_Type', 'BUILD_TYPE', 'INSTALL_PREFIX', 'MODULE_PATH', 'project_name',
+            'myproject_source_dir', 'ARCHIVE_OUTPUT_DIRECTORY', 'DEBUG_POSTFIX']) {
+            expect(name, name).to.not.match(wholeName);
+        }
+
+        // Without the prefix these are target property names, which the property rule still highlights.
+        const properties = toJavaScriptRegex(grammar.repository.properties);
+        for (const name of ['ARCHIVE_OUTPUT_DIRECTORY', 'DEBUG_POSTFIX']) {
+            expect(name, name).to.match(properties);
+        }
+    });
+
+    test('target properties that knownVariables used to match are highlighted in property commands (#5235)', () => {
+        const grammar = loadGrammar();
+        const knownVariables = toJavaScriptRegex(grammar.repository.knownVariables);
+        const rules: [string, RegExp][] = [
+            ['scopedSetTargetPropertiesCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedSetTargetPropertiesCommand, 'support.type.property.cmake'))],
+            ['scopedPropertyCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedPropertyCommand, 'support.type.property.cmake'))]
+        ];
+
+        // Before #5235 these names were only highlighted because knownVariables made the CMAKE_ prefix optional.
+        for (const name of ['Fortran_FORMAT', 'Fortran_MODULE_DIRECTORY', 'COMPILE_PDB_OUTPUT_DIRECTORY',
+            'LINK_DEPENDS_NO_SHARED', 'LINK_INTERFACE_LIBRARIES']) {
+            const wholeName = (expression: RegExp) => new RegExp(`^(?:${expression.source})$`, expression.flags);
+            expect(name, `${name} is no longer a built-in variable`).to.not.match(wholeName(knownVariables));
+            for (const [rule, expression] of rules) {
+                expect(name, `${name} in ${rule}`).to.match(wholeName(expression));
+                expect(` ${name} `, `${name} as an argument in ${rule}`).to.match(expression);
+            }
+        }
+    });
+
     test('control-flow command names are only highlighted when invoked (#4436)', () => {
         const grammar = loadGrammar();
         const cases: [string, string, string][] = [

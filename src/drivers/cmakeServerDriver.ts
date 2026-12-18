@@ -218,10 +218,10 @@ export class CMakeServerDriver extends CMakeDriver {
     }
 
     protected async doPostBuild(): Promise<boolean> {
-        // If cmake-server ended, a new one knows nothing about this project until the next configure.
+        // After a stop or exit, a replacement server has no project data until the next configure.
         const client = await this._cmsClient;
         try {
-            if (!client?.ended) {
+            if (client && !client.ended) {
                 await this._refreshPostConfigure();
             }
         } catch (e) {

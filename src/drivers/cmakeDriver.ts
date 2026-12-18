@@ -1803,6 +1803,8 @@ export abstract class CMakeDriver implements vscode.Disposable {
             await this.preconditionHandler(CMakePreconditionProblems.BuildIsAlreadyRunning);
             return -1;
         }
+        // Only stop requests made after this build starts should skip its post-build steps.
+        const stopRequestCount = this.stopRequestCount;
         this.cmakeBuildRunner.setBuildInProgress(true);
 
         const pre_build_ok = await this.doPreBuild();
@@ -1853,14 +1855,14 @@ export abstract class CMakeDriver implements vscode.Disposable {
             this.cmakeBuildRunner.setBuildInProgress(false);
             return -1;
         }
-        if (!this.m_stop_process) {
+        if (stopRequestCount === this.stopRequestCount) {
             const post_build_ok = await this.doPostBuild();
             if (!post_build_ok) {
                 this.cmakeBuildRunner.setBuildInProgress(false);
                 return -1;
             }
         }
-        if (!this.m_stop_process) {
+        if (stopRequestCount === this.stopRequestCount) {
             await this._refreshExpansions();
         }
 
@@ -2067,12 +2069,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
      */
     async onStop(): Promise<void> {}
 
-    private m_stop_process = false;
+    private stopRequestCount = 0;
     /**
      * Stops the currently running process at user request
      */
     async stopCurrentProcess(): Promise<void> {
-        this.m_stop_process = true;
+        this.stopRequestCount++;
         if (this.configureProcess && this.configureProcess.child) {
             await util.termProc(this.configureProcess.child);
             this.configureProcess = null;

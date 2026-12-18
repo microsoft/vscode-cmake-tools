@@ -1,9 +1,10 @@
-import { CMakeExecutable } from '@cmt/cmakeExecutable';
+import { CMakeExecutable, getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { ConfigurationReader } from '@cmt/config';
 import * as fileApi from '@cmt/drivers/cmakeFileApi';
 import { CMakeFileApiDriver, CMakePreconditionProblemSolver } from '@cmt/drivers/drivers';
-import { CMakeGenerator, Kit } from '@cmt/kits/kit';
+import { CMakeGenerator, Kit, SpecialKits } from '@cmt/kits/kit';
+import { ExecutionResult } from '@cmt/proc';
 import { expect } from 'chai';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -213,5 +214,48 @@ suite('Clearing a default build target that a configure removed', () => {
         await settled();
 
         expect(selected.target).to.equal('app');
+    });
+});
+
+suite('CMake FileAPI build cancellation', () => {
+    test('Runs post-build steps again after cancelling a build', async function () {
+        const cmake = await getCMakeExecutableInformation(process.env.CMAKE_EXECUTABLE || 'cmake');
+        if (!driverSupportsCMake(cmake)) {
+            this.skip();
+        }
+
+        const config = ConfigurationReader.create();
+        const workspaceFolder = path.resolve(__dirname, '../../../../test/unit-tests/driver/workspace/test_project');
+        const kit: Kit = { name: SpecialKits.Unspecified, isTrusted: true };
+        const driver = await cmakeFileApiDriverFactory(cmake, config, kit, workspaceFolder, async () => true, [{ name: 'Ninja' }]);
+        try {
+            let markStarted!: () => void;
+            const started = new Promise<void>(resolve => markStarted = resolve);
+            let finishCancelledBuild!: (result: ExecutionResult) => void;
+            const cancelledResult = new Promise<ExecutionResult>(resolve => finishCancelledBuild = resolve);
+            const runBuild = sinon.stub(driver, 'executeCommand');
+            runBuild.onFirstCall().callsFake(() => {
+                markStarted();
+                return { child: undefined, result: cancelledResult };
+            });
+            runBuild.onSecondCall().returns({
+                child: undefined,
+                result: Promise.resolve({ retc: 0, stdout: '', stderr: '' })
+            });
+            const postBuild = sinon.stub(driver, 'doPostBuild').resolves(true);
+
+            const cancelledBuild = driver.build([driver.allTargetName]);
+            await started;
+            await driver.stopCurrentProcess();
+            finishCancelledBuild({ retc: null, stdout: '', stderr: '' });
+            expect(await cancelledBuild).to.equal(null);
+            sinon.assert.notCalled(postBuild);
+
+            expect(await driver.build([driver.allTargetName])).to.equal(0);
+            sinon.assert.calledOnce(postBuild);
+        } finally {
+            await driver.asyncDispose();
+            config.dispose();
+        }
     });
 });
