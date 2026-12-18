@@ -2039,7 +2039,7 @@ export class ExtensionManager implements vscode.Disposable {
     }
 
     async stopAll() {
-        // Leave the other projects alone: after a stop, a driver no longer refreshes the code model after a build.
+        // Only cancel projects with a configure or build in progress.
         const stopped = await Promise.all(this.projectController.getAllCMakeProjects().map(async project => await project.isConfigureOrBuildRunning() && project.stop()));
         return stopped.includes(true);
     }
