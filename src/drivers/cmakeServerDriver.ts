@@ -174,8 +174,9 @@ export class CMakeServerDriver extends CMakeDriver {
     protected async doConfigure(args: string[], _trigger?: ConfigureTrigger, consumer?: proc.OutputConsumer, showCommandOnly?: boolean, _defaultConfigurePresetName?: string, configurePreset?: ConfigurePreset | null, _options?: proc.ExecutionOptions) {
         await this._clientChangeInProgress;
         const cl = await this.getClient();
-        // The build directory can change while cmake-server configures, for example with a variant change.
-        const binaryDir = this.binaryDir;
+        // A variant change can move the build directory and start another cmake-server while this one starts or configures,
+        // so the result belongs to the build directory of this cmake-server.
+        const binaryDir = cl.binaryDir;
         const sub = this.onMessage(msg => {
             if (consumer) {
                 for (const line of msg.split('\n')) {

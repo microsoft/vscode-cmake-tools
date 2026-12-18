@@ -1,6 +1,6 @@
 import { CMakeExecutable, getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
 import { ConfigurationReader } from '@cmt/config';
-import { CMakePreconditionProblemSolver, CMakeServerClient, CMakeServerDriver, ConfigureFailure, ServerError } from '@cmt/drivers/drivers';
+import { ClientInit, CMakePreconditionProblemSolver, CMakeServerClient, CMakeServerDriver, ConfigureFailure, ServerError } from '@cmt/drivers/drivers';
 import { CMakeGenerator, Kit, SpecialKits } from '@cmt/kits/kit';
 import { VariantOption } from '@cmt/kits/variant';
 import { makeCodeModelDriverTestsuite } from '@test/unit-tests/driver/driver-codemodel-tests';
@@ -70,15 +70,17 @@ suite('CMake Server driver configure results', () => {
     const debug: VariantOption = { key: 'debug', short: 'Debug', buildType: 'Debug' };
     const release: VariantOption = { key: 'release', short: 'Release', buildType: 'Release' };
     const serverEnded = () => new ServerError({ type: 'error', cookie: '', inReplyTo: '', errorMessage: 'cmake-server ended' });
+    const configureError = () => new ServerError({ type: 'error', cookie: '', inReplyTo: 'configure', errorMessage: 'CMake Error' });
     let sandbox: sinon.SinonSandbox;
     let config: ConfigurationReader;
     let configure: sinon.SinonStub;
+    let start: sinon.SinonStub;
     let driver: CMakeServerDriver | null = null;
 
-    setup(() => {
-        sandbox = sinon.createSandbox();
-        configure = sandbox.stub();
-        const client = {
+    /** A cmake-server for a build directory. All of them share the configure request stub. */
+    function fakeClient(binaryDir: string) {
+        return {
+            binaryDir,
             ended: false,
             configure,
             compute: sandbox.stub().resolves(),
@@ -86,9 +88,15 @@ suite('CMake Server driver configure results', () => {
             getGlobalSettings: sandbox.stub().resolves({ generator: 'Ninja' }),
             getCMakeCacheContent: sandbox.stub().resolves({ cache: [] }),
             codemodel: sandbox.stub().resolves({ configurations: [] }),
-            shutdownAsync: sandbox.stub().resolves()
-        } as unknown as CMakeServerClient;
-        sandbox.stub(CMakeServerClient, 'start').resolves(client);
+            shutdownAsync: async () => {}
+        };
+    }
+    const startClient = async (params: ClientInit) => fakeClient(params.binaryDir) as unknown as CMakeServerClient;
+
+    setup(() => {
+        sandbox = sinon.createSandbox();
+        configure = sandbox.stub();
+        start = sandbox.stub(CMakeServerClient, 'start').callsFake(startClient);
         config = ConfigurationReader.create();
         // A variant change moves this build directory, and the driver starts a new cmake-server for it.
         config.updatePartial({ generator: 'Ninja', buildDirectory: '${workspaceFolder}/build/${buildType}' }, false);
@@ -107,6 +115,23 @@ suite('CMake Server driver configure results', () => {
         const kit: Kit = { name: SpecialKits.Unspecified, isTrusted: true };
         return CMakeServerDriver.create(await getCMakeExecutableInformation(''), config, workspaceFolder, false, false, kit,
             null, null, null, null, null, workspaceFolder, async () => true, []);
+    }
+
+    /** Fails the last configures of the Debug and the Release build directories. */
+    async function failBothBuildDirectories(drv: CMakeServerDriver) {
+        configure.rejects(configureError());
+        expect(await drv['doConfigure']([])).to.equal(1);
+        await drv.setVariant(release, null);
+        expect(await drv['doConfigure']([])).to.equal(1);
+        await drv.setVariant(debug, null);
+    }
+
+    /** Lets other work run until the condition holds. */
+    async function until(condition: () => boolean) {
+        for (let turn = 0; turn < 1000 && !condition(); turn++) {
+            await new Promise(resolve => setImmediate(resolve));
+        }
+        expect(condition()).to.be.true;
     }
 
     /** Configures the Debug build directory and switches to the Release one while cmake-server configures. */
@@ -135,16 +160,72 @@ suite('CMake Server driver configure results', () => {
 
     test('A configure that succeeds while the build type changes is recorded for the build directory it configured', async () => {
         driver = await startDriver();
-        // The last configures of both build directories failed.
-        configure.rejects(serverEnded());
-        expect(await driver['doConfigure']([])).to.equal(1);
-        await driver.setVariant(release, null);
-        expect(await driver['doConfigure']([])).to.equal(1);
-        await driver.setVariant(debug, null);
+        await failBothBuildDirectories(driver);
 
         expect(await configureWhileTheBuildTypeChanges(driver, true)).to.equal(0);
         expect(await driver.checkLastConfigureFailed(), 'Release').to.be.true;
         await driver.setVariant(debug, null);
         expect(await driver.checkLastConfigureFailed(), 'Debug').to.be.false;
     });
+
+    for (const outcome of ['succeeds', 'fails', 'is canceled'] as const) {
+        test(`A configure that ${outcome} after a build type change during the cmake-server handshake is recorded for the build directory of that cmake-server`, async () => {
+            driver = await startDriver();
+            const drv = driver;
+            if (outcome === 'succeeds') {
+                await failBothBuildDirectories(drv);
+            }
+            // After a stop, the next configure starts a new cmake-server for the Debug build directory. Its handshake waits
+            // for the test, and shutting it down ends a configure request that is still running, as when cmake-server exits.
+            await drv.stopCurrentProcess();
+            let markHandshake!: () => void;
+            const handshaking = new Promise<void>(resolve => markHandshake = resolve);
+            let finishHandshake!: () => void;
+            let markShutdown!: () => void;
+            const shuttingDown = new Promise<void>(resolve => markShutdown = resolve);
+            let finishShutdown!: () => void;
+            let endConfigure!: (error?: Error) => void;
+            let markSent!: () => void;
+            const sent = new Promise<void>(resolve => markSent = resolve);
+            start.callsFake((params: ClientInit) => {
+                start.callsFake(startClient);
+                markHandshake();
+                const client = fakeClient(params.binaryDir);
+                client.shutdownAsync = () => new Promise<void>(resolve => {
+                    markShutdown();
+                    finishShutdown = () => {
+                        client.ended = true;
+                        endConfigure(serverEnded());
+                        resolve();
+                    };
+                });
+                return new Promise<CMakeServerClient>(resolve => finishHandshake = () => resolve(client as unknown as CMakeServerClient));
+            });
+            configure.callsFake(() => {
+                markSent();
+                return new Promise<void>((resolve, reject) => endConfigure = error => error ? reject(error) : resolve());
+            });
+
+            const configuring: Promise<number> = drv['doConfigure']([]);
+            await handshaking;
+            const debugDirectory = drv.binaryDir;
+            const switching = drv.setVariant(release, null);
+            await until(() => drv.binaryDir !== debugDirectory);
+            finishHandshake();
+            await sent;
+            if (outcome === 'succeeds') {
+                endConfigure();
+            } else if (outcome === 'fails') {
+                endConfigure(configureError());
+            }
+            await shuttingDown;
+            finishShutdown();
+            await switching;
+            expect(await configuring).to.equal(outcome === 'succeeds' ? 0 : 1);
+
+            expect(await drv.checkLastConfigureFailed(), 'Release').to.equal(outcome === 'succeeds');
+            await drv.setVariant(debug, null);
+            expect(await drv.checkLastConfigureFailed(), 'Debug').to.equal(outcome !== 'succeeds');
+        });
+    }
 });
