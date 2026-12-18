@@ -31,6 +31,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix being unable to switch the build target back to "[Targets In Preset]" after selecting a specific target when using CMake Presets. The default build target picker now offers "[Targets In Preset]" in presets mode; choosing it clears the pinned target so builds follow the preset-defined targets (or the default target) again, instead of requiring the persisted state to be edited by hand. [#3587](https://github.com/microsoft/vscode-cmake-tools/issues/3587)
 
 ## 1.25.10
 
