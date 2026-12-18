@@ -1,0 +1,158 @@
+import { ExtensionManager } from '@cmt/extension';
+import { ProjectController } from '@cmt/projectController';
+import { TestCodeLensProvider } from '@cmt/ui/testCodeLensProvider';
+import { expect } from 'chai';
+import * as os from 'os';
+import * as path from 'path';
+import * as sinon from 'sinon';
+import * as vscode from 'vscode';
+
+suite('CTest CodeLens routing', () => {
+    const root = path.join(os.tmpdir(), 'ctest-code-lens');
+    const testName = 'shared-test';
+    const makeProject = (folder: string, sourceDir: string, useCMakePresets: boolean, names: string[], testFile?: string) => ({
+        sourceDir,
+        useCMakePresets,
+        workspaceFolder: { name: folder, uri: vscode.Uri.file(path.join(root, folder)) },
+        cTestController: {
+            onTestsChanged: () => ({ dispose() {} }),
+            getTestNames: () => names,
+            getTestsForOutline: () => testFile ? [{ name: testName, sourceFilePath: testFile, sourceFileLine: 2 }] : []
+        },
+        runTest: sinon.stub().resolves({ exitCode: 0 }),
+        debugCTest: sinon.stub().resolves(null)
+    });
+
+    function makeHarness(projects: ReturnType<typeof makeProject>[]) {
+        const controller = { getAllCMakeProjects: () => projects } as unknown as ProjectController;
+        const provider = new TestCodeLensProvider(controller);
+        const manager: ExtensionManager = Object.create(ExtensionManager.prototype, {
+            projectController: { value: controller },
+            getActiveProject: { value: () => projects[0] }
+        });
+        const cancellation = new vscode.CancellationTokenSource();
+        return {
+            getLenses: (file: string, text = '') => provider.provideCodeLenses({
+                uri: vscode.Uri.file(file),
+                languageId: 'cpp',
+                version: 1,
+                getText: () => text,
+                positionAt: (index: number) => new vscode.Position(text.slice(0, index).split('\n').length - 1, 0)
+            } as vscode.TextDocument, cancellation.token),
+            invoke: async (lens: vscode.CodeLens) => {
+                const { command, arguments: args } = lens.command!;
+                if (command === 'cmake.runTestFromCodeLens') {
+                    await manager.runTestFromCodeLens(...args as Parameters<ExtensionManager['runTestFromCodeLens']>);
+                } else {
+                    expect(command).to.equal('cmake.debugTestFromCodeLens');
+                    await manager.debugTestFromCodeLens(...args as Parameters<ExtensionManager['debugTestFromCodeLens']>);
+                }
+            },
+            dispose: () => {
+                provider.dispose();
+                cancellation.dispose();
+            }
+        };
+    }
+
+    for (const usePresets of [true, false]) {
+        const mode = usePresets ? 'presets' : 'kits';
+        const sourceA = path.join(root, 'folder-a', 'src');
+        const sourceB = path.join(root, 'folder-b', 'src');
+        const fileB = path.join(sourceB, 'test.cpp');
+
+        test(`${mode}: discovered Run and Debug use the project that supplied the location`, async () => {
+            const a = makeProject('folder-a', sourceA, usePresets, [testName], path.join(sourceA, 'test.cpp'));
+            const b = makeProject('folder-b', sourceB, usePresets, [testName], fileB);
+            const harness = makeHarness([a, b]);
+            try {
+                const lenses = harness.getLenses(fileB);
+                expect(lenses).to.have.lengthOf(2);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(b.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(b.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(a.runTest.called || a.debugCTest.called).to.equal(false);
+            } finally {
+                harness.dispose();
+            }
+        });
+
+        test(`${mode}: a stale lens never dispatches to a same-named test in another project`, async () => {
+            const a = makeProject('folder-a', sourceA, usePresets, [testName]);
+            const b = makeProject('folder-b', sourceB, usePresets, [testName], fileB);
+            const projects = [a, b];
+            const harness = makeHarness(projects);
+            const message = sinon.stub(vscode.window, 'showErrorMessage').resolves();
+            try {
+                const lenses = harness.getLenses(fileB);
+                expect(lenses).to.have.lengthOf(2);
+                projects.pop();
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(a.runTest.called || a.debugCTest.called || b.runTest.called || b.debugCTest.called).to.equal(false);
+                expect(message.callCount).to.equal(2);
+            } finally {
+                message.restore();
+                harness.dispose();
+            }
+        });
+
+        test(`${mode}: discovered lenses distinguish workspace folders with the same source directory`, async () => {
+            const a = makeProject('folder-a', sourceB, usePresets, [testName], fileB);
+            const b = makeProject('folder-b', sourceB, usePresets, [testName], fileB);
+            const harness = makeHarness([a, b]);
+            try {
+                const lenses = harness.getLenses(fileB);
+                expect(lenses).to.have.lengthOf(4);
+                const bLenses = lenses.filter(lens => lens.command!.title.includes('folder-b'));
+                expect(bLenses).to.have.lengthOf(2);
+                for (const lens of bLenses) {
+                    await harness.invoke(lens);
+                }
+                expect(b.runTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(b.debugCTest.calledOnceWithExactly(testName)).to.equal(true);
+                expect(a.runTest.called || a.debugCTest.called).to.equal(false);
+            } finally {
+                harness.dispose();
+            }
+        });
+
+        test(`${mode}: parsed doctest dispatch uses the unique registered decorated name`, async () => {
+            const decorated = 'Scenario: verify login [component]';
+            const a = makeProject('folder-a', sourceA, usePresets, [decorated]);
+            const b = makeProject('folder-b', sourceB, usePresets, [decorated]);
+            const harness = makeHarness([a, b]);
+            try {
+                const lenses = harness.getLenses(fileB, '\nTEST_CASE("verify login") {}');
+                expect(lenses).to.have.lengthOf(2);
+                expect(lenses[0].range.start.line).to.equal(1);
+                for (const lens of lenses) {
+                    await harness.invoke(lens);
+                }
+                expect(b.runTest.calledOnceWithExactly(decorated)).to.equal(true);
+                expect(b.debugCTest.calledOnceWithExactly(decorated)).to.equal(true);
+                expect(a.runTest.called || a.debugCTest.called).to.equal(false);
+            } finally {
+                harness.dispose();
+            }
+        });
+    }
+
+    test('parsed doctest actions are suppressed when ownership or the registered name is ambiguous', () => {
+        const source = path.join(root, 'shared');
+        const file = path.join(source, 'test.cpp');
+        const a = makeProject('folder-a', source, true, ['Scenario: verify login [a]']);
+        const b = makeProject('folder-b', source, false, ['Scenario: verify login [b]']);
+        for (const projects of [[a, b], [makeProject('folder-a', source, true, ['Scenario: verify login [a]', 'Scenario: verify login [b]'])]]) {
+            const harness = makeHarness(projects);
+            try {
+                expect(harness.getLenses(file, 'TEST_CASE("verify login") {}')).to.have.lengthOf(0);
+            } finally {
+                harness.dispose();
+            }
+        }
+    });
+});

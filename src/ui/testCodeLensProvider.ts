@@ -1,11 +1,22 @@
 import * as vscode from 'vscode';
 import * as nls from 'vscode-nls';
+import type { CMakeProject } from '@cmt/cmakeProject';
 import * as logging from '@cmt/logging';
 import { ProjectController } from '@cmt/projectController';
+import { isFileInsideFolder, platformNormalizePath } from '@cmt/util';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
 const log = logging.createLogger('testCodeLensProvider');
+
+export interface TestCodeLensOwner {
+    workspaceFolderUri: string;
+    sourceDir: string;
+}
+
+export function getTestCodeLensOwner(project: CMakeProject): TestCodeLensOwner {
+    return { workspaceFolderUri: project.workspaceFolder.uri.toString(), sourceDir: platformNormalizePath(project.sourceDir) };
+}
 
 /**
  * Provides CodeLens entries for running and debugging tests directly from the editor.
@@ -46,6 +57,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
             }
 
             const codeLenses: vscode.CodeLens[] = [];
+            const showProject = new Set(testLocations.map(location => location.project.key)).size > 1;
             for (const testLoc of testLocations) {
                 const range = new vscode.Range(
                     new vscode.Position(testLoc.line, 0),
@@ -53,15 +65,17 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                 );
 
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: localize('test.codelens.run', '$(run) Run'),
+                    title: showProject ? localize('test.codelens.run.project', '$(run) Run ({0})', testLoc.project.label)
+                        : localize('test.codelens.run', '$(run) Run'),
                     command: 'cmake.runTestFromCodeLens',
-                    arguments: [testLoc.testName]
+                    arguments: [testLoc.testName, testLoc.project.owner]
                 }));
 
                 codeLenses.push(new vscode.CodeLens(range, {
-                    title: localize('test.codelens.debug', '$(debug) Debug'),
+                    title: showProject ? localize('test.codelens.debug.project', '$(debug) Debug ({0})', testLoc.project.label)
+                        : localize('test.codelens.debug', '$(debug) Debug'),
                     command: 'cmake.debugTestFromCodeLens',
-                    arguments: [testLoc.testName]
+                    arguments: [testLoc.testName, testLoc.project.owner]
                 }));
             }
 
@@ -88,7 +102,7 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
      * from the current document when source mapping is unavailable.
      */
     private getTestLocationsForDocument(document: vscode.TextDocument): TestLocation[] {
-        const filePath = this.normalizePath(document.uri.fsPath);
+        const filePath = platformNormalizePath(document.uri.fsPath);
         const now = Date.now();
 
         const cached = this.testLocationCache.get(filePath);
@@ -97,36 +111,55 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
         }
 
         const mappedLocations: TestLocation[] = [];
-        const knownTestNames = new Set<string>();
-        const normalizedKnownTestNames = new Set<string>();
-
-        for (const project of this.projectController.getAllCMakeProjects()) {
+        const parsedProjects: ParsedCodeLensProject[] = [];
+        const projects = this.projectController.getAllCMakeProjects();
+        const workspaceNameCounts = new Map<string, number>();
+        for (const project of projects) {
+            const name = project.workspaceFolder.name;
+            workspaceNameCounts.set(name, (workspaceNameCounts.get(name) ?? 0) + 1);
+        }
+        for (const project of projects) {
+            const owner = getTestCodeLensOwner(project);
+            const name = project.workspaceFolder.name;
+            const lensProject = {
+                owner,
+                key: JSON.stringify([owner.workspaceFolderUri, owner.sourceDir]),
+                label: workspaceNameCounts.get(name) === 1 ? name
+                    : localize('test.codelens.project.label', '{0}: {1}', owner.workspaceFolderUri, owner.sourceDir)
+            };
             const testsForOutline = project.cTestController.getTestsForOutline(project.codeModelContent);
-            for (const testName of project.cTestController.getTestNames() || []) {
-                knownTestNames.add(testName);
-                normalizedKnownTestNames.add(this.normalizeTestName(testName));
+            const testNames = project.cTestController.getTestNames() ?? [];
+            if (testNames.length && isFileInsideFolder(document.uri, owner.sourceDir)) {
+                const exactNames = new Set(testNames);
+                const normalizedNames = new Map<string, string | null>();
+                for (const testName of exactNames) {
+                    const normalized = this.normalizeTestName(testName);
+                    normalizedNames.set(normalized, normalizedNames.has(normalized) ? null : testName);
+                }
+                parsedProjects.push({ ...lensProject, exactNames, normalizedNames });
             }
 
             for (const testInfo of testsForOutline) {
                 const normalizedSourcePath = testInfo.sourceFilePath
-                    ? this.normalizePath(testInfo.sourceFilePath)
+                    ? platformNormalizePath(testInfo.sourceFilePath)
                     : undefined;
 
                 if (normalizedSourcePath === filePath && testInfo.sourceFileLine !== undefined) {
                     mappedLocations.push({
                         testName: testInfo.name,
                         line: Math.max(0, testInfo.sourceFileLine - 1),
-                        executablePath: testInfo.executablePath
+                        project: lensProject
                     });
                 }
             }
         }
 
-        const parsedLocations = this.findDoctestLocations(document, knownTestNames, normalizedKnownTestNames);
-        const parsedNames = new Set(parsedLocations.map(location => location.testName));
+        const parsedLocations = this.findDoctestLocations(document, parsedProjects);
+        const key = (location: TestLocation) => JSON.stringify([location.project.key, location.testName]);
+        const parsedTests = new Set(parsedLocations.map(key));
         const resolvedLocations = parsedLocations.length > 0
             ? [
-                ...mappedLocations.filter(location => !parsedNames.has(location.testName)),
+                ...mappedLocations.filter(location => !parsedTests.has(key(location))),
                 ...parsedLocations
             ]
             : mappedLocations;
@@ -144,7 +177,10 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
     /**
      * Fallback for cases where ctest source metadata is missing.
      */
-    private findDoctestLocations(document: vscode.TextDocument, knownTestNames: Set<string>, normalizedKnownTestNames: Set<string>): TestLocation[] {
+    private findDoctestLocations(document: vscode.TextDocument, projects: readonly ParsedCodeLensProject[]): TestLocation[] {
+        if (!projects.length) {
+            return [];
+        }
         const text = document.getText();
         const locations: TestLocation[] = [];
         const doctestRegex = /\bTEST_CASE\s*\(\s*"([^"]+)"/g;
@@ -156,18 +192,26 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
                 continue;
             }
 
-            // If tests are already discovered, only show known test names.
-            if (knownTestNames.size > 0
-                && !knownTestNames.has(testName)
-                && !normalizedKnownTestNames.has(this.normalizeTestName(testName))) {
-                continue;
+            const normalized = this.normalizeTestName(testName);
+            let best: TestLocation | undefined;
+            let bestLength = -1;
+            for (const project of projects) {
+                const length = project.owner.sourceDir.length;
+                if (length < bestLength) {
+                    continue;
+                }
+                const name = project.exactNames.has(testName) ? testName : project.normalizedNames.get(normalized);
+                if (name !== undefined) {
+                    // Do not guess among equally specific projects or names that normalize alike.
+                    best = length > bestLength && name !== null
+                        ? { testName: name, line: document.positionAt(match.index).line, project }
+                        : undefined;
+                    bestLength = length;
+                }
             }
-
-            locations.push({
-                testName,
-                line: document.positionAt(match.index).line,
-                executablePath: ''
-            });
+            if (best) {
+                locations.push(best);
+            }
         }
 
         return locations;
@@ -176,20 +220,13 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
     private deduplicateLocations(locations: TestLocation[]): TestLocation[] {
         const deduped = new Map<string, TestLocation>();
         for (const location of locations) {
-            const key = `${location.testName}:${location.line}`;
+            const key = JSON.stringify([location.project.key, location.testName, location.line]);
             if (!deduped.has(key)) {
                 deduped.set(key, location);
             }
         }
 
         return Array.from(deduped.values()).sort((a, b) => a.line - b.line);
-    }
-
-    /**
-     * Normalize path for cross-platform comparison.
-     */
-    private normalizePath(filePath: string): string {
-        return filePath.toLowerCase().replace(/\\/g, '/');
     }
 
     private normalizeTestName(testName: string): string {
@@ -210,7 +247,18 @@ export class TestCodeLensProvider implements vscode.CodeLensProvider {
 interface TestLocation {
     testName: string;
     line: number;
-    executablePath: string;
+    project: CodeLensProject;
+}
+
+interface CodeLensProject {
+    owner: TestCodeLensOwner;
+    key: string;
+    label: string;
+}
+
+interface ParsedCodeLensProject extends CodeLensProject {
+    exactNames: ReadonlySet<string>;
+    normalizedNames: ReadonlyMap<string, string | null>;
 }
 
 interface CachedLocations {

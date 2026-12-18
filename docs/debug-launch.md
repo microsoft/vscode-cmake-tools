@@ -319,6 +319,8 @@ the `args` field, `cmake.testWorkingDirectory` for the `cwd` field, and `cmake.t
 
 `cmake.testEnvironment` resolves to the environment variables set via the CTest `ENVIRONMENT` test property (e.g., from `set_tests_properties(... PROPERTIES ENVIRONMENT "A=B;C=D")`). It is replaced with an array of `{ "name": "...", "value": "..." }` objects suitable for launch.json.
 
+The Run and Debug CodeLens links in a source file use the project that owns the test. If more than one project discovers tests in the same file, the links include the project names.
+
 A couple of examples:
 
 ### gdb
