@@ -13,12 +13,21 @@ import * as vscode from 'vscode';
 export class StateManager {
     constructor(readonly extensionContext: vscode.ExtensionContext, readonly folder: vscode.WorkspaceFolder) {}
 
+    /**
+     * Folder selections are keyed by the folder path. Local windows keep them in `globalState`. In remote windows
+     * (containers, SSH, WSL, Codespaces), different remotes can open folders at the same path, and their folder URIs
+     * reach the extension as `file:` URIs, so they use the window's own `workspaceState` instead.
+     */
+    private get memento(): vscode.Memento {
+        return vscode.env.remoteName === undefined ? this.extensionContext.globalState : this.extensionContext.workspaceState;
+    }
+
     private _get<T>(key: string, folderName: string, isMultiProject: boolean): T | undefined {
-        return isMultiProject ? this.extensionContext.globalState.get<T>(this.folder.uri.fsPath + `${folderName} ` + key) : this.extensionContext.globalState.get<T>(this.folder.uri.fsPath + key);
+        return isMultiProject ? this.memento.get<T>(this.folder.uri.fsPath + `${folderName} ` + key) : this.memento.get<T>(this.folder.uri.fsPath + key);
     }
 
     private _update(key: string, value: any, folderName: string, isMultiProject: boolean): Thenable<void> {
-        return  isMultiProject ? this.extensionContext.globalState.update(this.folder.uri.fsPath + `${folderName} `  + key, value) : this.extensionContext.globalState.update(this.folder.uri.fsPath + key, value);
+        return  isMultiProject ? this.memento.update(this.folder.uri.fsPath + `${folderName} `  + key, value) : this.memento.update(this.folder.uri.fsPath + key, value);
     }
 
     /**

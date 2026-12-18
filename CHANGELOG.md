@@ -31,6 +31,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix remote windows, such as dev containers, sharing the selected build target, launch target, kit, variant and presets with other windows of the same VS Code profile that open a folder at the same path. Remote windows now save these selections for their own workspace, so they may need to be selected again once in each remote workspace after updating. [#3437](https://github.com/microsoft/vscode-cmake-tools/issues/3437)
 
 ## 1.25.10
 
