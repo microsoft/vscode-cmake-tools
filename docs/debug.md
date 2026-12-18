@@ -64,7 +64,7 @@ Listed below are the settings that are available for each configuration based on
   * required
     * `scriptPath` - The path to the CMake script to debug.
   * optional
-    * `scriptArgs` - Arguments for the CMake script to debug.
+    * `scriptArgs` - Arguments for the CMake script to debug. The debugger options are appended after the script arguments unless the list contains a standalone `--`. In that case, the options go immediately before the first `--`, shifting the `CMAKE_ARGV<n>` indices of `--` and the arguments after it, but not the arguments before it.
     * `cmakeArgs` - Arguments for CMake itself, such as `-DCMAKE_BUILD_TYPE=Debug`. These are placed before `-P` on the command line, which CMake requires for options like `-D` to take effect in script mode.
     * `scriptEnv` - Environment for the CMake script to use.
     * `pipeName` - Name of the pipe (on Windows) or domain socket (on Unix) to use for debugger communication.
