@@ -69,9 +69,6 @@
     "onLanguage:cmake",
     "onLanguage:cmake-cache"
   ],
-  "extensionPack": [
-    "ms-vscode.cpp-devtools"
-  ],
   "main": "./dist/main",
   "contributes": {
     "icons": {
@@ -1035,6 +1032,13 @@
             "type": "string",
             "description": "%cmake-tools.taskDefinitions.properties.preset.description%"
           },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "%cmake-tools.taskDefinitions.properties.args.description%"
+          },
           "options": {
             "type": "object",
             "description": "%cmake-tools.taskDefinitions.properties.options.description%",
@@ -1083,6 +1087,14 @@
                             },
                             "default": [],
                             "description": "%cmake-tools.debugger.scriptArgs.description%"
+                        },
+                        "cmakeArgs": {
+                            "type": "array",
+                            "items": {
+                                "type": "string"
+                            },
+                            "default": [],
+                            "description": "%cmake-tools.debugger.cmakeArgs.description%"
                         },
                         "scriptEnv": {
                             "type": "array",
@@ -1151,6 +1163,14 @@
                                     },
                                     "default": [],
                                     "description": "%cmake-tools.debugger.scriptArgs.description%"
+                                },
+                                "cmakeArgs": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "string"
+                                    },
+                                    "default": [],
+                                    "description": "%cmake-tools.debugger.cmakeArgs.description%"
                                 },
                                 "scriptEnv": {
                                     "type": "array",
@@ -3242,6 +3262,12 @@
           ],
           "scope": "window"
         },
+        "cmake.logBuildOutputBySeverity": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "%cmake-tools.configuration.cmake.logBuildOutputBySeverity.markdownDescription%",
+          "scope": "window"
+        },
         "cmake.touchbar.visibility": {
           "type": "string",
           "default": "default",
@@ -4466,6 +4492,11 @@
       }
     ]
   },
+  "capabilities": {
+    "agentsWindow": {
+      "supported": true
+    }
+  },
   "_moduleAliases": {
     "@cmt": "out/src/",
     "@test": "out/test/"
@@ -4496,7 +4527,7 @@
     "endToEndTestsSingleRootCTest-only": "node ./out/test/end-to-end-tests/single-root-ctest/runTest.js",
     "endToEndTestsMultiRoot": "yarn run pretest && node ./out/test/end-to-end-tests/multi-root-UI/runTest.js",
     "endToEndTestsMultiRoot-only": "node ./out/test/end-to-end-tests/multi-root-UI/runTest.js",
-    "backendTests": "node ./node_modules/mocha/bin/_mocha -u tdd --timeout 60000 --colors -r ts-node/register -r tsconfig-paths/register -r test/unit-tests/backend/setup-vscode-mock.ts ./test/unit-tests/backend/**/*.test.ts",
+    "backendTests": "node --test ./tools/decode-uri-component-cjs/test.cjs && node ./node_modules/mocha/bin/_mocha -u tdd --timeout 60000 --colors -r ts-node/register -r tsconfig-paths/register -r test/unit-tests/backend/setup-vscode-mock.ts ./test/unit-tests/backend/**/*.test.ts",
     "build-product-icon-font": "yarn --cwd ./tools/product-icon-font-generator/ install && yarn --cwd ./tools/product-icon-font-generator/ build && node ./tools/product-icon-font-generator/dist/index.js --source-directory ./res/product-icons/ --output-directory ./res/ --woff2",
     "generate-docs": "node tools/generate-settings-docs.js"
   },
@@ -4506,12 +4537,12 @@
     "@types/chai": "^4.2.15",
     "@types/chai-as-promised": "^7.1.3",
     "@types/chai-string": "^1.4.2",
+    "@types/glob": "^7.2.0",
     "@types/js-yaml": "^4.0.0",
     "@types/json5": "~0.0.30",
     "@types/lodash": "4.14.202",
     "@types/mocha": "^10.0.10",
     "@types/node": "^20.14.2",
-    "@types/rimraf": "^3.0.0",
     "@types/sinon": "~9.0.10",
     "@types/tmp": "^0.2.0",
     "@types/vscode": "1.88.0",
@@ -4560,10 +4591,10 @@
     "iconv-lite": "^0.6.2",
     "js-yaml": "^4.3.2",
     "json5": "^2.2.2",
+    "minimatch": "^11.0.10",
     "minimist": "^1.2.6",
     "open": "^7.4.1",
     "p-limit": "^3.1.0",
-    "rimraf": "^3.0.2",
     "string.prototype.matchall": "^4.0.10",
     "tmp": "^0.2.7",
     "vscode-cpptools": "^7.1.1",
@@ -4582,16 +4613,18 @@
     "hosted-git-info": "^3.0.8",
     "**/minimist": "^1.2.5",
     "nanoid": "^3.1.31",
-    "postcss": "^8.2.10",
+    "postcss": "^8.5.23",
     "yargs-parser": "^20.2.4",
     "xml2js": "^0.5.0",
     "**/mocha/minimatch": "^3.1.5",
+    "**/mocha/glob": "^14.0.3",
+    "**/@vscode/vsce/glob": "^14.0.3",
+    "decode-uri-component": "file:tools/decode-uri-component-cjs",
     "**/braces": "^3.0.3",
     "js-yaml": "^4.3.2",
     "tmp": "^0.2.7",
     "jws": "^4.0.1",
-    "serialize-javascript": "^7.0.4",
-    "**/minimatch/brace-expansion": "^1.1.16"
+    "serialize-javascript": "^7.1.3"
   },
   "packageManager": "yarn@1.22.22"
 }

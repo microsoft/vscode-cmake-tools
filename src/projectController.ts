@@ -377,6 +377,7 @@ export class ProjectController implements vscode.Disposable {
 
     private async acknowledgeFolder(folder: vscode.WorkspaceFolder, workspaceContext: DirectoryContext): Promise<CMakeProject[]> {
         this.beforeAcknowledgeFolderEmitter.fire(folder);
+        const useCMakePresetsBeforeLoading = workspaceContext.config.useCMakePresets;
         const projects: CMakeProject[] = await ProjectController.createCMakeProjectsForWorkspaceFolder(workspaceContext, this);
         const config: ConfigurationReader | undefined = workspaceContext.config;
         if (config) {
@@ -385,6 +386,19 @@ export class ProjectController implements vscode.Disposable {
             this.installPrefixSub.set(folder, config.onChange('installPrefix', async () => this.refreshDriverSettings(config, folder)));
             this.useCMakePresetsSub.set(folder, config.onChange('useCMakePresets', async (useCMakePresets: string) => this.doUseCMakePresetsChange(folder, useCMakePresets)));
             this.hideDebugButtonSub.set(folder, config.onChange('options', async (options: OptionConfig) => this.doStatusChange(folder, options)));
+            // "Use kits and variants" for a version 1 presets file can change the setting while the projects are being
+            // loaded, before the subscription above. Let the projects that were loaded before that follow it.
+            if (config.useCMakePresets !== useCMakePresetsBeforeLoading) {
+                // The subscription above looks the projects up here if the setting changes again meanwhile.
+                this.folderToProjectsMap.set(folder, projects);
+                for (const project of projects) {
+                    try {
+                        await project.doUseCMakePresetsChange();
+                    } catch (e) {
+                        rollbar.exception(localize('updating.use.cmake.presets', 'Updating use of CMake Presets'), e as Error);
+                    }
+                }
+            }
         }
         return projects;
     }
@@ -515,9 +529,10 @@ export class ProjectController implements vscode.Disposable {
     private async doUseCMakePresetsChange(folder: vscode.WorkspaceFolder, useCMakePresets: string): Promise<void> {
         const projects: CMakeProject[] | undefined = this.getProjectsForWorkspaceFolder(folder);
         if (projects) {
-            for (const project of projects) {
-                await project.doUseCMakePresetsChange(useCMakePresets);
-            }
+            // Not one after the other, because each project waits for its own running configure or build.
+            const changes = Promise.all(projects.map(project => project.doUseCMakePresetsChange(useCMakePresets)));
+            // Which commands are available also depends on the setting itself, so don't wait for the projects with that.
+            await Promise.all([changes, this.activeProject && this.updateUsePresetsState(this.activeProject)]);
         }
         if (this.activeProject) {
             await this.updateUsePresetsState(this.activeProject);

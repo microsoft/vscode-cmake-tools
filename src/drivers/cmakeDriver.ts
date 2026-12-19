@@ -190,6 +190,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return Promise.resolve();
     }
 
+    protected doPreFullCleanConfigure(): Promise<void> {
+        return this._cleanBuildDirectory();
+    }
+
     protected doPreBuild(): Promise<boolean> {
         return Promise.resolve(true);
     }
@@ -898,15 +902,37 @@ export abstract class CMakeDriver implements vscode.Disposable {
 
         // Use the "best generator" logic only if the user did not define a particular
         // generator to be used via the `cmake.generator` setting.
-        if (this.config.generator) {
-            this._generator = {
-                name: this.config.generator,
-                platform: this.config.platform || undefined,
-                toolset: this.config.toolset || undefined
-            };
-        } else {
-            this._generator = await this.findBestGenerator(preferredGenerators);
+        this._explicitKitsGenerator = this.getExplicitKitsGenerator();
+        this._generator = this._explicitKitsGenerator ?? await this.findBestGenerator(preferredGenerators);
+    }
+
+    private getExplicitKitsGenerator(): CMakeGenerator | undefined {
+        const { generator, platform, toolset } = this.config;
+        return generator ? {
+            name: this.normalizeGeneratorName(generator),
+            platform: platform || undefined,
+            toolset: toolset || undefined
+        } : undefined;
+    }
+
+    private refreshExplicitKitsGenerator(): void {
+        if (this.useCMakePresets) {
+            return;
         }
+        const generator = this._generator;
+        const explicit = this.getExplicitKitsGenerator();
+        if (!generator || !explicit || generator.name !== explicit.name) {
+            return;
+        }
+
+        // Keep cache-derived values unless the user set or cleared the corresponding setting.
+        const previous = this._explicitKitsGenerator;
+        this._generator = {
+            ...generator,
+            platform: explicit.platform ?? (previous?.platform ? undefined : generator.platform),
+            toolset: explicit.toolset ?? (previous?.toolset ? undefined : generator.toolset)
+        };
+        this._explicitKitsGenerator = explicit;
     }
 
     protected abstract doSetConfigurePreset(needsClean: boolean, cb: () => Promise<void>): Promise<void>;
@@ -921,6 +947,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return this._generator;
     }
     protected _generator: CMakeGenerator | null = null;
+    private _explicitKitsGenerator: CMakeGenerator | undefined;
     /**
      * The CMAKE_BUILD_TYPE to use
      */
@@ -1130,13 +1157,25 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
 
     /**
+     * CMake generator names are case-sensitive; map a name to the canonical casing
+     * of a known generator (e.g. "ninja" -> "Ninja"). Unknown names are returned unchanged.
+     */
+    normalizeGeneratorName(name: string): string {
+        const lowerName = name.toLowerCase();
+        // Xcode is only usable on macOS, so it is not part of cmakeGenerators; include it here for casing only.
+        return [...this.cmakeGenerators, 'Xcode'].find(g => g.toLowerCase() === lowerName) ?? name;
+    }
+
+    /**
      * Picks the best generator to use on the current system
      */
     async findBestGenerator(preferredGenerators: CMakeGenerator[]): Promise<CMakeGenerator | null> {
         log.debug(localize('trying.to.detect.generator', 'Trying to detect generator supported by system'));
         const platform = process.platform;
 
-        for (const gen of preferredGenerators) {
+        for (const preferredGen of preferredGenerators) {
+            const canonicalName = this.normalizeGeneratorName(preferredGen.name);
+            const gen: CMakeGenerator = canonicalName === preferredGen.name ? preferredGen : { ...preferredGen, name: canonicalName };
             const gen_name = gen.name;
             const generator_present = await (async (): Promise<boolean> => {
                 if (gen_name === 'Ninja' || gen_name === 'Ninja Multi-Config') {
@@ -1213,8 +1252,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        await this.doPreCleanConfigure();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation, debuggerInformation);
     }
@@ -1233,8 +1276,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
             return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
         }
         this.isConfigInProgress = true;
-        await this._cleanBuildDirectory();
-        this.isConfigInProgress = false;
+        try {
+            this.refreshExplicitKitsGenerator();
+            await this.doPreFullCleanConfigure();
+        } finally {
+            this.isConfigInProgress = false;
+        }
 
         return this.configure(trigger, extra_args, consumer, cancelInformation);
     }
@@ -1774,6 +1821,8 @@ export abstract class CMakeDriver implements vscode.Disposable {
             await this.preconditionHandler(CMakePreconditionProblems.BuildIsAlreadyRunning);
             return -1;
         }
+        // Only stop requests made after this build starts should skip its post-build steps.
+        const stopRequestCount = this.stopRequestCount;
         this.cmakeBuildRunner.setBuildInProgress(true);
 
         const pre_build_ok = await this.doPreBuild();
@@ -1824,14 +1873,14 @@ export abstract class CMakeDriver implements vscode.Disposable {
             this.cmakeBuildRunner.setBuildInProgress(false);
             return -1;
         }
-        if (!this.m_stop_process) {
+        if (stopRequestCount === this.stopRequestCount) {
             const post_build_ok = await this.doPostBuild();
             if (!post_build_ok) {
                 this.cmakeBuildRunner.setBuildInProgress(false);
                 return -1;
             }
         }
-        if (!this.m_stop_process) {
+        if (stopRequestCount === this.stopRequestCount) {
             await this._refreshExpansions();
         }
 
@@ -2038,12 +2087,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
      */
     async onStop(): Promise<void> {}
 
-    private m_stop_process = false;
+    private stopRequestCount = 0;
     /**
      * Stops the currently running process at user request
      */
     async stopCurrentProcess(): Promise<void> {
-        this.m_stop_process = true;
+        this.stopRequestCount++;
         if (this.configureProcess && this.configureProcess.child) {
             await util.termProc(this.configureProcess.child);
             this.configureProcess = null;

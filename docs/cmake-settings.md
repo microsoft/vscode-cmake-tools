@@ -52,7 +52,7 @@ Options that support substitution, in the table below, allow variable references
 | `cmake.emscriptenSearchDirs` | List of paths to search for Emscripten. | `[]` | no |
 | `cmake.enableAutomaticKitScan` | Enable automatic kit scanning. | `true` | no |
 | `cmake.removeStaleKitsOnScan` | If `true`, a full **Scan for Kits** run removes compiler-based kits from `cmake-tools-kits.json` when they are no longer rediscovered. This is useful after compiler upgrades that leave older versions installed outside `PATH`. Set `"keep": true` in a kit entry to preserve it. This setting does not affect **Scan recursively for kits in specific directories**. | `false` | no |
-| `cmake.enabledOutputParsers` | List of enabled output parsers. | `["cmake", "gcc", "gnuld", "msvc", "ghs", "diab", "iwyu"]` | no |
+| `cmake.enabledOutputParsers` | List of enabled output parsers. | `["cmake", "gcc", "gnuld", "msvc", "ghs", "diab"]` | no |
 | `cmake.additionalBuildProblemMatchers` | Array of user-defined problem matchers for build output. Each entry has `name`, `regexp`, and optional capture group indices (`file`, `line`, `column`, `severity`, `message`, `code`). See [Additional Build Problem Matchers](#additional-build-problem-matchers) below. | `[]` | no |
 | `cmake.enableLanguageServices` | If `true`, enable CMake language services. | `true` | no |
 | `cmake.languageServerOnlyMode` | If `true`, keep CMake language services enabled while disabling CMake project, build, test, and kit integration. | `false` | no |
@@ -202,7 +202,7 @@ The following placeholders are available in launch.json debug configurations use
 
 The `cmake.additionalBuildProblemMatchers` setting lets you define custom problem matchers that are applied to build output. This is useful when you integrate tools like **clang-tidy**, **PCLint Plus**, **cppcheck**, or custom scripts into your CMake build via `add_custom_command` or `add_custom_target`. Diagnostics from these tools will appear in the VS Code **Problems** pane alongside the standard compiler errors.
 
-Custom matchers run **after** the built-in parsers (`gcc`, `msvc`, `gnuld`, etc.), so they will not interfere with standard compiler diagnostics.
+Custom matchers only see a line that no enabled built-in parser (`gcc`, `msvc`, `gnuld`, etc.) claims. To let a custom matcher handle such output, remove every parser that claims it from `cmake.enabledOutputParsers`.
 
 Each matcher entry has the following properties:
 
@@ -222,6 +222,7 @@ Each matcher entry has the following properties:
 | `cmake.ctest.testSuiteDelimiterMaxOccurrence` | Maximum number of times the delimiter may be used to split the name of the test. `0` means no limit. | `0` | no |
 | `cmake.useFolderPropertyInBuildTargetDropdown` | Controls if the default build target dropdown is grouped by the CMake folder groups. | `false` | no |
 | `cmake.showTimestampsInOutput` | Show timestamps and log levels in the CMake output channel. Useful for tracking build durations. | `false` | no |
+| `cmake.logBuildOutputBySeverity` | When enabled, build output on the `CMake/Build` channel is logged at a level that reflects its severity: compiler/linker errors and failed build summaries are logged as `error`, warnings as `warning`, and routine build output as `debug`. This lets `#cmake.loggingLevel#` filter out routine build output while keeping errors and warnings visible (for example, setting `cmake.loggingLevel` to `error` shows only build errors). When disabled (the default), all build standard output and build summaries are logged as `info`, while standard error is logged as `error`. Note: only the final line of a multi-line diagnostic is elevated. | `false` | no |
 ### Examples
 
 **clang-tidy** (`/path/file.cpp:10:5: warning: some message [check-name]`):

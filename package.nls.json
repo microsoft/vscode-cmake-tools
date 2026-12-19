@@ -186,7 +186,7 @@
         ]
     },
     "cmake-tools.configuration.cmake.additionalBuildProblemMatchers.markdownDescription": {
-        "message": "Additional problem matchers for build output. Use this to surface diagnostics from tools like clang-tidy, PCLint Plus, cppcheck, or custom scripts integrated via `add_custom_command`/`add_custom_target` in CMake.\n\nEach entry defines a `name` (used as the diagnostic source label), a `regexp`, and capture group indices for `file`, `line`, `column`, `severity`, `message`, and `code`.\n\nFor example, to match clang-tidy output like `/path/file.cpp:10:5: warning: some message [check-name]`:\n```json\n[\n  {\n    \"name\": \"clang-tidy\",\n    \"regexp\": \"^(.+?):(\\\\d+):(\\\\d+):\\\\s+(warning|error|note):\\\\s+(.+?)\\\\s*(?:\\\\[(.+)\\\\])?$\",\n    \"file\": 1,\n    \"line\": 2,\n    \"column\": 3,\n    \"severity\": 4,\n    \"message\": 5,\n    \"code\": 6\n  }\n]\n```\n\nCustom matchers run **after** the built-in parsers (`gcc`, `msvc`, etc.) so they do not steal lines from built-in compilers.",
+        "message": "Additional problem matchers for build output. Use this to surface diagnostics from tools like clang-tidy, PCLint Plus, cppcheck, or custom scripts integrated via `add_custom_command`/`add_custom_target` in CMake.\n\nEach entry defines a `name` (used as the diagnostic source label), a `regexp`, and capture group indices for `file`, `line`, `column`, `severity`, `message`, and `code`.\n\nFor example, to match clang-tidy output like `/path/file.cpp:10:5: warning: some message [check-name]`:\n```json\n[\n  {\n    \"name\": \"clang-tidy\",\n    \"regexp\": \"^(.+?):(\\\\d+):(\\\\d+):\\\\s+(warning|error|note):\\\\s+(.+?)\\\\s*(?:\\\\[(.+)\\\\])?$\",\n    \"file\": 1,\n    \"line\": 2,\n    \"column\": 3,\n    \"severity\": 4,\n    \"message\": 5,\n    \"code\": 6\n  }\n]\n```\n\nCustom matchers only see a line that no enabled built-in parser (`gcc`, `msvc`, `gnuld`, etc.) claims. To let a custom matcher handle such output, remove every parser that claims it from `#cmake.enabledOutputParsers#`.",
         "comment": [
             "Markdown text between `` should not be translated or localized (they represent literal text) and the capitalization, spacing, and punctuation (including the ``) should not be altered."
         ]
@@ -241,6 +241,7 @@
     "cmake-tools.configuration.cmake.debugConfig.console.externalTerminal.description": "Console applications will be launched in an external terminal window. The window will be reused in relaunch scenarios and will not automatically disappear when the application exits.",
     "cmake-tools.configuration.cmake.debugConfig.console.newExternalWindow.description": "Console applications will be launched in their own external console window which will end when the application stops. Non-console applications will run without a terminal, and stdout/stderr will be ignored.",
     "cmake-tools.configuration.cmake.debugConfig.logging.description": "Tell what types of messages should be logged to the console.",
+    "cmake-tools.configuration.cmake.logBuildOutputBySeverity.markdownDescription": "When enabled, build output on the `CMake/Build` channel is logged at a level that reflects its severity: compiler/linker errors and failed build summaries are logged as `error`, warnings as `warning`, and routine build output as `debug`. This lets `#cmake.loggingLevel#` filter out routine build output while keeping errors and warnings visible (for example, setting `cmake.loggingLevel` to `error` shows only build errors). When disabled (the default), all build standard output and build summaries are logged as `info`, while standard error is logged as `error`. Note: only the final line of a multi-line diagnostic is elevated.",
     "cmake-tools.configuration.cmake.debugConfig.visualizerFile.description": ".natvis file to be used when debugging.",
     "cmake-tools.configuration.cmake.debugConfig.args.description": "Arguments to pass to program command line.",
     "cmake-tools.configuration.cmake.debugConfig.cwd.description": "Set the working directory for the program.",
@@ -402,6 +403,7 @@
     "cmake-tools.debugger.dapLog.description": "Where the debugger DAP log should be logged.",
     "cmake-tools.debugger.scriptPath.description": "The path to the script to debug.",
     "cmake-tools.debugger.scriptArgs.description": "Arguments for the script to debug.",
+    "cmake-tools.debugger.cmakeArgs.description": "Arguments for CMake itself, such as `-D` variable definitions. These are placed before `-P` so that CMake applies them in script mode.",
     "cmake-tools.debugger.scriptEnv.description": "Environment for the script to use.",
     "cmake-tools.debugger.name": "Name",
     "cmake-tools.debugger.value": "Value",
@@ -419,6 +421,7 @@
     "cmake-tools.taskDefinitions.properties.command.description": "CMake command",
     "cmake-tools.taskDefinitions.properties.targets.description": "CMake build targets",
     "cmake-tools.taskDefinitions.properties.preset.description": "CMake preset name. This is a configuration, build or test preset, based on the CMake command",
+    "cmake-tools.taskDefinitions.properties.args.description": "Additional arguments for build, install, clean, and clean-rebuild tasks. Arguments before `--` are passed to `cmake --build`; arguments after `--` are passed to the underlying build tool. For clean-rebuild tasks, the arguments are applied to both the clean and build phases.",
     "cmake-tools.taskDefinitions.properties.options.description": "Additional command options",
     "cmake-tools.taskDefinitions.properties.options.cwd.description": "The current working directory of the executed program or script. If omitted Code's current workspace root is used.",
     "cmake-tools.taskDefinitions.properties.options.environment.markdownDescription": {

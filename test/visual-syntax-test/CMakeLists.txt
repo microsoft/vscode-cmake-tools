@@ -288,6 +288,8 @@ ExternalProject_Add_Step(foobar docs
   ALWAYS            TRUE
   EXCLUDE_FROM_MAIN TRUE
 )
+# ExternalProject_Get_Property() keys are case-insensitive, unlike other keywords
+ExternalProject_Get_Property(foobar binary_dir stamp_dir SOURCE_DIR)
 
 # Return
 function(early_return)
@@ -482,3 +484,65 @@ set_target_properties(MyLib PROPERTIES
   COMPILE_DEFINITIONS_DEBUG "DEBUG=1"
   LINK_FLAGS_RELEASE "/OPT:REF"
 )
+
+# Issue #4436: CMake keywords and property names are case-sensitive, so lowercase
+# arguments such as include, string or name must stay ordinary arguments, and
+# control-flow command names are only highlighted when they are invoked with ( .
+target_include_directories(mylib PUBLIC
+  include
+  src
+)
+set(MY_DIRS include file name string)
+list(APPEND MY_DIRS include)
+my_function(
+  return
+  else
+  endif
+)
+
+# Issue #5083: add_library()/add_executable() target names must not be mistaken for
+# commands or properties, target-type keywords should be highlighted as keywords, and
+# source files whose basename collides with a keyword must stay a single argument.
+add_library(Log SHARED Log.cpp)
+add_library(source SHARED source.cpp)
+add_executable(test-exe main.cpp)
+add_library(MyLib STATIC interface.cpp object.cpp module.cpp alias.cpp global.cpp)
+add_executable(MyTool imported.cpp shared.cpp static.cpp version.cpp)
+add_library(HeaderOnly INTERFACE)
+add_library(AliasLib ALIAS MyLib)
+add_executable(WinApp WIN32 main.cpp)
+add_library(
+  MultiLine
+  STATIC
+  a.cpp
+)
+
+# Issue #5083: set_target_properties() PROPERTIES keyword and property names
+set_target_properties(exe1 PROPERTIES EXPORT_FILE_NAME "exports.h" DEBUG_POSTFIX _d)
+set_target_properties(exe1 PROPERTIES OUTPUT_NAME proj RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set_target_properties(t PROPERTIES OUTPUT_NAME version.exe FOLDER libs/bin)
+
+# Issue #5083 follow-up: generic top-level keyword lists must not split filenames or
+# paths whose basename collides with a command/property keyword outside the special
+# add_library()/set_target_properties() command rules.
+target_sources(mylib PRIVATE test.cpp Log.cpp)
+my_function(test.cpp Log.cpp type.cpp value.h)
+install(FILES test.cpp Log.cpp DESTINATION bin)
+
+# Issue #5235: CMake variable names are case-sensitive, so only the names CMake defines,
+# in their exact case, are highlighted as built-in variables. build_type, install_prefix,
+# BUILD_TYPE, msvc and linux are ordinary user variables, while MSVC, LINUX and
+# CMAKE_BUILD_TYPE stay highlighted.
+set(build_type Release)
+message(STATUS "${build_type} ${install_prefix} ${BUILD_TYPE}")
+message(STATUS "${CMAKE_BUILD_TYPE} ${CMAKE_INSTALL_PREFIX}")
+if(msvc OR linux)
+endif()
+if(MSVC OR LINUX)
+endif()
+
+# Issue #5235: these target properties are still highlighted as properties in property commands.
+set_target_properties(t PROPERTIES Fortran_FORMAT FREE Fortran_MODULE_DIRECTORY mod COMPILE_PDB_OUTPUT_DIRECTORY pdb)
+set_target_properties(t PROPERTIES LINK_DEPENDS_NO_SHARED ON LINK_INTERFACE_LIBRARIES "")
+set_property(TARGET t PROPERTY LINK_INTERFACE_LIBRARIES "")
+get_target_property(fmt t Fortran_FORMAT)
