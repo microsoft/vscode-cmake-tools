@@ -362,7 +362,9 @@ export class CMakeProject {
                 workspaceFolder,
                 this.sourceDir,
                 true,
-                true
+                true,
+                undefined,
+                preset.getSettingsEnvironments(this.workspaceContext.config).configure
             );
         }
 
@@ -468,7 +470,9 @@ export class CMakeProject {
                 presetInherits,
                 buildPreset,
                 lightNormalizePath(this.folderPath || '.'),
-                this.sourceDir);
+                this.sourceDir,
+                undefined,
+                preset.getSettingsEnvironments(this.workspaceContext.config).build);
         }
 
         if (!expandedBuildPreset) {
@@ -559,7 +563,9 @@ export class CMakeProject {
                 presetInherits,
                 testPreset,
                 lightNormalizePath(this.folderPath || '.'),
-                this.sourceDir);
+                this.sourceDir,
+                undefined,
+                preset.getSettingsEnvironments(this.workspaceContext.config).test);
         }
         if (!expandedTestPreset) {
             log.error(localize('failed.resolve.test.preset', 'Failed to resolve test preset: {0}', testPreset));
@@ -653,7 +659,9 @@ export class CMakeProject {
                 presetInherits,
                 packagePreset,
                 lightNormalizePath(this.folderPath || '.'),
-                this.sourceDir);
+                this.sourceDir,
+                undefined,
+                preset.getSettingsEnvironments(this.workspaceContext.config).package);
         }
         if (!expandedPackagePreset) {
             log.error(localize('failed.resolve.package.preset', 'Failed to resolve package preset: {0}', packagePreset));
@@ -738,7 +746,10 @@ export class CMakeProject {
             lightNormalizePath(this.folderPath || '.'),
             this.sourceDir,
             true,
-            this.configurePreset?.name);
+            this.configurePreset?.name,
+            undefined,
+            undefined,
+            preset.getSettingsEnvironments(this.workspaceContext.config).configure);
         if (!expandedWorkflowPreset) {
             log.error(localize('failed.resolve.workflow.preset', 'Failed to resolve workflow preset: {0}', workflowPreset));
             return undefined;

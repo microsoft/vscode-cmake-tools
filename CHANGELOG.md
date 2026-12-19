@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix `$env{}` and `$penv{}` macros in CMake presets ignoring environment variables set in `cmake.environment`, `cmake.configureEnvironment`, `cmake.buildEnvironment`, `cmake.testEnvironment`, or `cmake.cpackEnvironment`. Presets now see these variables as if they were set in the environment that CMake is run from, so fields such as `cacheVariables`, `binaryDir`, or `condition` can use them. [#4384](https://github.com/microsoft/vscode-cmake-tools/issues/4384) [@krishmittal1301](https://github.com/krishmittal1301)
 
 ## 1.25.10
 
