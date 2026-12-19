@@ -9,6 +9,7 @@ Features:
 Improvements:
 - Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
+- Honor `cmake.buildBeforeRun` when running tests with **CMake: Run Tests**, the status bar, a test CodeLens, or a workflow test step. When it is `false`, CTest runs against the existing build, as the Test Explorer already does, and the project is only configured if needed. [#2933](https://github.com/microsoft/vscode-cmake-tools/issues/2933) [@Om-singhaI](https://github.com/Om-singhaI)
 
 Bug Fixes:
 - Fix builds and workflows failing with an empty build preset target list. [#5196](https://github.com/microsoft/vscode-cmake-tools/issues/5196) [@ChaseKnowlden](https://github.com/ChaseKnowlden)
