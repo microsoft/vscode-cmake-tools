@@ -3,7 +3,7 @@ import {
     resolveNormalized, compareSortKeys, quoteArgument,
     CommandInvocation, topLevelInvocations, variableReferenceIdent, findPrecedingVariableAssignment,
     isGlobAssignment, globExpressionsOf, fileMatchesGlobAssignment,
-    isSharedVariable, CMakeListsModifier
+    isInsideConditional, isSharedVariable, CMakeListsModifier
 } from '@cmt/cmakeListsModifier';
 import { platformNormalizePath, platformPathEquivalent, splitPath } from '@cmt/util';
 import { CMakeParser, Token } from '@cmt/cmakeParser';
@@ -451,6 +451,32 @@ suite('cmakeListsModifier pure functions', () => {
         });
     });
 
+    suite('isInsideConditionalBlock', () => {
+        const cases: [string, string][] = [['if', 'endif'], ['foreach', 'endforeach'], ['while', 'endwhile']];
+        for (const [open, close] of cases) {
+            test(`Assignment inside ${open}() is conditional`, () => {
+                const invocations = invocationsOf(`${open}(FALSE)\nset(S a.c)\n${close}()\nadd_executable(demo \${S})`);
+                const assignment = invocations.find(i => i.command === 'set')!;
+                expect(isInsideConditional(assignment, invocations)).to.be.true;
+            });
+        }
+
+        test('Assignment after the block closed is not conditional', () => {
+            const invocations = invocationsOf('if(FALSE)\nendif()\nset(S a.c)');
+            expect(isInsideConditional(invocations[2], invocations)).to.be.false;
+        });
+
+        test('Assignment inside a nested block is conditional', () => {
+            const invocations = invocationsOf('if(A)\nif(B)\nendif()\nset(S a.c)\nendif()');
+            expect(isInsideConditional(invocations[3], invocations)).to.be.true;
+        });
+
+        test('Top-level assignment is not conditional', () => {
+            const invocations = invocationsOf('set(S a.c)\nadd_executable(demo ${S})');
+            expect(isInsideConditional(invocations[0], invocations)).to.be.false;
+        });
+    });
+
     suite('isSharedVariable', () => {
         const commands = ['add_executable', 'add_library', 'target_sources'];
 
@@ -497,6 +523,12 @@ suite('cmakeListsModifier pure functions', () => {
 
         test('A glob not known to cover the file leaves the direct edit to the caller', () => {
             const result = resolve('file(GLOB S "{new,other}.c")\nadd_executable(demo ${S})', 'auto', '/project/new.c');
+            expect(result.globbed).to.be.false;
+            expect(result.candidates).to.be.empty;
+        });
+
+        test('An assignment inside if() is not resolved', () => {
+            const result = resolve('if(FALSE)\nfile(GLOB S "*.c")\nendif()\nadd_executable(demo ${S})', 'auto', '/project/new.c');
             expect(result.globbed).to.be.false;
             expect(result.candidates).to.be.empty;
         });
