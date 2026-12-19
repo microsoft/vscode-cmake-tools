@@ -5,6 +5,11 @@ import * as path from 'path';
 import paths from '@cmt/paths';
 import { fs } from '@cmt/pr';
 import { EnvironmentUtils } from '@cmt/environmentVariables';
+import { CMakeProject } from '@cmt/cmakeProject';
+import { ConfigurationReader } from '@cmt/config';
+import { KitsController } from '@cmt/kits/kitsController';
+import * as sinon from 'sinon';
+import * as vscode from 'vscode';
 
 const here = __dirname;
 function getTestResourceFilePath(filename: string): string {
@@ -17,6 +22,38 @@ const env = EnvironmentUtils.create(process.env);
 suite('Kits test', () => {
     teardown(() => {
         process.env = env;
+    });
+
+    test('Watches additional kit files added after startup until they are removed', async () => {
+        const folder = vscode.workspace.workspaceFolders![0];
+        const config = ConfigurationReader.create(folder);
+        config.updatePartial({ additionalKits: [] }, false);
+        const project = {
+            workspaceFolder: folder,
+            workspaceContext: { folder, config },
+            getExpansionOptions: async () => ({ vars: {} }),
+            getExpandedAdditionalKitFiles: async () => config.additionalKits
+        } as CMakeProject;
+        const file = getTestResourceFilePath('test_kit.json');
+        const pattern = new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file));
+        const watch = sinon.spy(vscode.workspace, 'createFileSystemWatcher').withArgs(pattern);
+        sinon.stub(KitsController, 'readUserKits').resolves();
+        let controller: KitsController | undefined;
+        try {
+            controller = await KitsController.init(project);
+            config.updatePartial({ additionalKits: [file] });
+            await config.getSettingsChangePromise();
+            expect(watch.calledOnce).to.be.true;
+
+            const dispose = sinon.spy(watch.firstCall.returnValue, 'dispose');
+            config.updatePartial({ additionalKits: [] });
+            await config.getSettingsChangePromise();
+            expect(dispose.calledOnce).to.be.true;
+        } finally {
+            controller?.dispose();
+            config.dispose();
+            sinon.restore();
+        }
     });
 
     test('Test load of kit from test file', async () => {
