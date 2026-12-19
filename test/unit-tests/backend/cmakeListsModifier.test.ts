@@ -411,6 +411,44 @@ suite('cmakeListsModifier pure functions', () => {
             expect(fileMatchesGlobAssignment(uri as any, inv)).to.be.false;
         });
 
+        test('Brace expansion is not CMake glob syntax, so it never covers the file', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "{new,other}.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/new.c') as any, inv)).to.be.false;
+        });
+
+        test('`**` is not CMake glob syntax, so it never covers the file', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "**/*.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/new.c') as any, inv)).to.be.false;
+            expect(fileMatchesGlobAssignment(Uri.file('/project/src/new.c') as any, inv)).to.be.false;
+        });
+
+        test('Unknown variable references in the expression do not cover the file', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "${SRC_DIR}/*.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/src/new.c') as any, inv)).to.be.false;
+        });
+
+        test('${CMAKE_CURRENT_SOURCE_DIR} prefix is resolved', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/src/new.c') as any, inv)).to.be.true;
+        });
+
+        test('`?` and brackets match like CMake', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "file?.c" "[ab]x.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/file1.c') as any, inv)).to.be.true;
+            expect(fileMatchesGlobAssignment(Uri.file('/project/bx.c') as any, inv)).to.be.true;
+            expect(fileMatchesGlobAssignment(Uri.file('/project/cx.c') as any, inv)).to.be.false;
+        });
+
+        test('GLOB_RECURSE with a directory searches below it only', () => {
+            const inv = singleInvocationOf('file(GLOB_RECURSE MY_SOURCES "src/*.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/src/a/b/new.c') as any, inv)).to.be.true;
+            expect(fileMatchesGlobAssignment(Uri.file('/project/other/new.c') as any, inv)).to.be.false;
+        });
+
+        test('Hidden files are not known to be covered', () => {
+            const inv = singleInvocationOf('file(GLOB MY_SOURCES "*.c")');
+            expect(fileMatchesGlobAssignment(Uri.file('/project/.hidden.c') as any, inv)).to.be.false;
+        });
     });
 
     suite('isSharedVariable', () => {
@@ -455,6 +493,12 @@ suite('cmakeListsModifier pure functions', () => {
         test('The same glob is honored with variableSelection "auto"', () => {
             const result = resolve('file(GLOB S "*.c")\nadd_executable(demo ${S})', 'auto', '/project/new.c');
             expect(result.globbed).to.be.true;
+        });
+
+        test('A glob not known to cover the file leaves the direct edit to the caller', () => {
+            const result = resolve('file(GLOB S "{new,other}.c")\nadd_executable(demo ${S})', 'auto', '/project/new.c');
+            expect(result.globbed).to.be.false;
+            expect(result.candidates).to.be.empty;
         });
     });
 });

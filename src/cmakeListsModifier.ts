@@ -423,10 +423,6 @@ export class CMakeListsModifier implements vscode.Disposable {
                         }
                         continue;
                     }
-                    if (sectionGlobInfos.length && !hasLiteralArg) {
-                        // Pure glob-only section, skip the literal insert
-                        continue;
-                    }
                     candidates.push(this.buildAddCandidate(sourceList, newSourceUri, target));
                 }
             }
@@ -482,8 +478,9 @@ export class CMakeListsModifier implements vscode.Disposable {
      * range, resolve IDENT to its nearest preceding var/list assignment
      * call in the same document and build a candidate that targets that
      * variable instead.
-     * When IDENT resolves to a file(GLOB...) call, no candidate is produced,
-     * instead a note is returned in `globInfos` about the glob pattern.
+     * When IDENT resolves to a file(GLOB...) call whose glob is known to cover
+     * the file, no candidate is produced, instead a note is returned in
+     * `globInfos` about the glob pattern.
      * Nothing is resolved when `cmake.modifyLists.variableSelection` is
      * `never` or when IDENT is not assigned in the document. Callers then
      * fall back to the literal target-command insertion. `shared` is true
@@ -522,7 +519,7 @@ export class CMakeListsModifier implements vscode.Disposable {
                         shared: false
                     };
                 }
-                globInfos.push(localize('file.does.not.match.glob', '{0} does not match the glob pattern used by {1}({2} {3} ...) for target {4}. Add a matching pattern, or add the file manually.', newSourceFileName, assignment.command, globKeyword, ident, target.name));
+                // The glob is not known to cover the file: keep the direct edit
                 continue;
             }
             const resolvedList = SourceList.fromCommandInvocation(project, assignment, undefined, settings)[0];
@@ -1475,20 +1472,79 @@ export function globExpressionsOf(invocation: CommandInvocation): string[] {
     return exprs;
 }
 
+const CURRENT_SOURCE_DIR_PREFIX = '${CMAKE_CURRENT_SOURCE_DIR}/';
+
 /**
- * Whether `newSourceUri` matches any globbing expression in a
+ * Converts one path segment of a CMake globbing expression to a RegExp.
+ * Only what CMake's file(GLOB) is known to support is translated: `*`, `?`
+ * and simple `[abc]`/`[a-z]` brackets. Returns undefined for anything else
+ * (braces, `**`, negated brackets, variable references, ...), because
+ * minimatch and CMake disagree about those.
+ */
+function globSegmentToRegExp(segment: string): RegExp | undefined {
+    if (segment === '' || segment === '.' || segment === '..' || segment.includes('**')) {
+        return undefined;
+    }
+    let re = '';
+    for (let i = 0; i < segment.length; i++) {
+        const c = segment[i];
+        if (c === '*') {
+            re += '[^/]*';
+        } else if (c === '?') {
+            re += '[^/]';
+        } else if (c === '[') {
+            const end = segment.indexOf(']', i + 2);
+            const body = end < 0 ? '' : segment.slice(i + 1, end);
+            if (!/^[A-Za-z0-9_.-]+$/.test(body)) {
+                return undefined;
+            }
+            re += `[${body}]`;
+            i = end;
+        } else if (/[A-Za-z0-9_ .+-]/.test(c)) {
+            re += c === ' ' || c === '.' || c === '+' || c === '-' ? `\\${c}` : c;
+        } else {
+            // `{`, `}`, `$`, `\\`, `!`, `(`, ... : not modelled
+            return undefined;
+        }
+    }
+    return new RegExp(`^${re}$`);
+}
+
+/**
+ * Whether CMake's file(GLOB|GLOB_RECURSE) is known to pick up
+ * `relativePath` for the globbing expression `expr`. False means "not known
+ * to": expressions using anything beyond `*`, `?` and simple brackets are
+ * never reported as covering the file.
+ */
+function globCovers(expr: string, recursive: boolean, relativePath: string): boolean {
+    if (expr.startsWith(CURRENT_SOURCE_DIR_PREFIX)) {
+        expr = expr.slice(CURRENT_SOURCE_DIR_PREFIX.length);
+    }
+    const patternSegments = expr.split('/').map(globSegmentToRegExp);
+    const fileSegments = relativePath.split('/');
+    if (patternSegments.some(seg => seg === undefined) || fileSegments.some(seg => seg === '' || seg === '..' || seg.startsWith('.'))) {
+        return false;
+    }
+    const patterns = patternSegments as RegExp[];
+    if (recursive) {
+        // The directories of the expression are the base to search
+        // below - its last segment matches the file name at any depth.
+        return fileSegments.length >= patterns.length
+            && patterns.slice(0, -1).every((re, i) => re.test(fileSegments[i]))
+            && patterns[patterns.length - 1].test(fileSegments[fileSegments.length - 1]);
+    }
+    return fileSegments.length === patterns.length && patterns.every((re, i) => re.test(fileSegments[i]));
+}
+
+/**
+ * Whether `newSourceUri` is known to be matched by a globbing expression of a
  * file(GLOB|GLOB_RECURSE ...) invocation. Patterns are resolved relative to
- * the document's directory containing the call.
- * GLOB_RECURSE patterns with no explicit path separator are treated as
- * matching at any depth.
+ * the directory of the document containing the call.
  */
 export function fileMatchesGlobAssignment(newSourceUri: vscode.Uri, invocation: CommandInvocation): boolean {
     const recursive = invocation.ast.args[0].value === 'GLOB_RECURSE';
     const relativePath = lightNormalizePath(path.relative(invocation.sourceDir, newSourceUri.fsPath));
-    return globExpressionsOf(invocation).some(expr => {
-        const pattern = recursive && !expr.includes('/') ? `**/${expr}` : expr;
-        return minimatch(relativePath, pattern);
-    });
+    return globExpressionsOf(invocation).some(expr => globCovers(expr, recursive, relativePath));
 }
 
 /**
