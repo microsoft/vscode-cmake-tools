@@ -45,12 +45,18 @@ export async function executeScriptWithDebugger(scriptPath: string, scriptArgs: 
             const shell = (commandShell || undefined) ?? configShell ?? undefined;
             const child = proc.execute(cmakeExe.path, concreteArgs, outputConsumer, { environment: env, shell, cwd: cmakeProject.folderPath || undefined });
 
-            while (
-                !outputConsumer.stateMessages.includes(
-                    StateMessage.WaitingForDebuggerClient
-                )
-            ) {
-                await new Promise((resolve) => setTimeout(resolve, 50));
+            // CMake can exit before advertising its debugger pipe, even with exit code zero.
+            let ended = false;
+            const setEnded = () => {
+                ended = true;
+            };
+            child.result.then(setEnded, setEnded);
+            while (!outputConsumer.stateMessages.includes(StateMessage.WaitingForDebuggerClient)) {
+                if (ended) {
+                    debuggerInformation.debuggerStoppedDueToPreconditions(localize('cmake.ended.before.debugger', 'CMake ended before the debugger could connect.'));
+                    return;
+                }
+                await new Promise(resolve => setTimeout(resolve, 50));
             }
 
             if (debuggerInformation.debuggerIsReady) {
