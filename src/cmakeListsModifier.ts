@@ -482,10 +482,11 @@ export class CMakeListsModifier implements vscode.Disposable {
      * the file, no candidate is produced, instead a note is returned in
      * `globInfos` about the glob pattern.
      * Nothing is resolved when `cmake.modifyLists.variableSelection` is
-     * `never` or when IDENT is not assigned in the document. Callers then
-     * fall back to the literal target-command insertion. `shared` is true
-     * when other source commands use the same list, so editing it would
-     * change more than the selected target.
+     * `never`, when IDENT is not assigned in the document, or when its
+     * assignment is inside an if(), foreach() or while() block, which may
+     * never run. Callers then fall back to the literal target-command
+     * insertion. `shared` is true when other source commands use the same
+     * list, so editing it would change more than the selected target.
      */
     private resolveVariableSectionCandidates(
         sourceList: SourceList,
@@ -505,7 +506,7 @@ export class CMakeListsModifier implements vscode.Disposable {
         let shared = false;
         for (const ident of idents) {
             const assignment = findPrecedingVariableAssignment(ident, allTopLevelInvocations, sourceList.invocation);
-            if (!assignment) {
+            if (!assignment || isInsideConditional(assignment, allTopLevelInvocations)) {
                 continue;
             }
             if (isGlobAssignment(assignment)) {
@@ -1545,6 +1546,29 @@ export function fileMatchesGlobAssignment(newSourceUri: vscode.Uri, invocation: 
     const recursive = invocation.ast.args[0].value === 'GLOB_RECURSE';
     const relativePath = lightNormalizePath(path.relative(invocation.sourceDir, newSourceUri.fsPath));
     return globExpressionsOf(invocation).some(expr => globCovers(expr, recursive, relativePath));
+}
+
+const CONDITIONAL_OPENERS = ['if', 'foreach', 'while'];
+const CONDITIONAL_CLOSERS = ['endif', 'endforeach', 'endwhile'];
+
+/**
+ * Whether `invocation` sits inside an if(), foreach() or while() block of
+ * `invocations` (as returned by topLevelInvocations()), where it may never run.
+ */
+export function isInsideConditional(invocation: CommandInvocation, invocations: CommandInvocation[]): boolean {
+    let depth = 0;
+    for (const inv of invocations) {
+        if (inv === invocation) {
+            return depth > 0;
+        }
+        const command = inv.command.toLowerCase();
+        if (CONDITIONAL_OPENERS.includes(command)) {
+            depth++;
+        } else if (CONDITIONAL_CLOSERS.includes(command)) {
+            depth = Math.max(0, depth - 1);
+        }
+    }
+    return false;
 }
 
 /**
