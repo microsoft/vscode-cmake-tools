@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix Visual Studio kits building with the kit's MSVC version instead of the one requested with `-T version=...` (for example `"cmake.toolset": "version=14.42"`) when a Visual Studio generator is used. CMake Tools now sets `ClearDevCommandPromptEnvVars=true` during configure and build in that case, so that MSBuild ignores the `vcvarsall.bat` variables like it does in a Developer Command Prompt. [#4316](https://github.com/microsoft/vscode-cmake-tools/issues/4316) [@krishmittal1301](https://github.com/krishmittal1301)
 
 ## 1.25.10
 

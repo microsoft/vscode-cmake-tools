@@ -127,6 +127,9 @@ Keys:
 > **Note:**
 > To use Visual C++, both `visualStudio` and `visualStudioArchitecture` must be specified. Omitting either one won't work.
 
+> **Note:**
+> With a Visual Studio generator, an MSVC version requested with `version=` in `cmake.toolset` or in a `-T` argument of `cmake.configureArgs` (for example `"cmake.toolset": "version=14.44"`) takes precedence over the version selected by `vcvarsall.bat`, such as with `-vcvars_ver` in `visualStudioArguments`. CMake Tools sets `ClearDevCommandPromptEnvVars=true` during configure and build in that case, so that MSBuild ignores the `vcvarsall.bat` variables like it does in a Developer Command Prompt. Set `ClearDevCommandPromptEnvVars` in `cmake.environment` to override this.
+
 ## Unsupported commands
 
 The following commands are not supported when kits and variants are active:

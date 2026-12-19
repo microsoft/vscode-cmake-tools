@@ -328,7 +328,32 @@ export abstract class CMakeDriver implements vscode.Disposable {
         if (extraEnvironmentVariables) {
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(extraEnvironmentVariables, envs)]);
         }
-        return envs;
+        return this.useCMakePresets ? envs : this.honorRequestedToolsetVersion(envs);
+    }
+
+    /**
+     * Visual Studio kit environments come from vcvarsall.bat without VSCMD_VER, so MSBuild keeps their
+     * VCToolsVersion and related variables instead of clearing them like in a Developer Command Prompt,
+     * and builds with that MSVC version instead of the one requested with `-T version=...`.
+     * When a version is requested, ask MSBuild to clear them, unless the environment already decides it.
+     */
+    private honorRequestedToolsetVersion(env: Environment): Environment {
+        if (!this.generator?.name?.startsWith('Visual Studio')) {
+            return env;
+        }
+        const toolsets = [this.generator.toolset];
+        const configureArgs = this.config.configureArgs;
+        configureArgs.forEach((arg, index) => {
+            if (arg === '-T') {
+                toolsets.push(configureArgs[index + 1]);
+            } else if (arg.startsWith('-T')) {
+                toolsets.push(arg.substring(2));
+            }
+        });
+        const requestsVersion = toolsets.some(toolset => toolset?.split(',').some(field => /^version=./.test(field)));
+        const decidedByEnv = env['ClearDevCommandPromptEnvVars'] !== undefined
+            || ['UseEnv', 'DisableRegistryUse'].some(name => env[name]?.toLowerCase() === 'true');
+        return requestsVersion && !decidedByEnv ? EnvironmentUtils.merge([env, { ClearDevCommandPromptEnvVars: 'true' }]) : env;
     }
 
     /**
@@ -345,7 +370,7 @@ export abstract class CMakeDriver implements vscode.Disposable {
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this.config.environment, envs)]);
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this.config.buildEnvironment, envs)]);
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this._variantEnv, envs)]);
-            return envs;
+            return this.honorRequestedToolsetVersion(envs);
         }
     }
 
