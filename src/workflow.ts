@@ -138,7 +138,7 @@ export class WorkflowDriver implements vscode.Disposable {
                         allBuildPresets(driver.workspaceFolder),
                         step.name
                     );
-                    if (newBuildPreset?.name !== oldBuildPreset?.name) {
+                    if (newBuildPreset?.name !== prj.buildPreset?.name) {
                         await prj.setBuildPreset(step.name);
                     }
 
@@ -158,7 +158,7 @@ export class WorkflowDriver implements vscode.Disposable {
                         allTestPresets(driver.workspaceFolder),
                         step.name
                     );
-                    if (newTestPreset?.name !== oldTestPreset?.name) {
+                    if (newTestPreset?.name !== prj.testPreset?.name) {
                         await prj.setTestPreset(step.name);
                     }
 
@@ -178,7 +178,7 @@ export class WorkflowDriver implements vscode.Disposable {
                         allPackagePresets(driver.workspaceFolder),
                         step.name
                     );
-                    if (newPackagePreset?.name !== oldPackagePreset?.name) {
+                    if (newPackagePreset?.name !== prj.packagePreset?.name) {
                         await prj.setPackagePreset(step.name);
                     }
 
@@ -221,16 +221,16 @@ export class WorkflowDriver implements vscode.Disposable {
             }
         }
 
-        if (newBuildPreset?.name !== oldBuildPreset?.name && oldBuildPreset) {
+        if (prj.buildPreset?.name !== oldBuildPreset?.name && oldBuildPreset) {
             await prj.setBuildPreset(oldBuildPreset.name);
         }
 
-        if (newTestPreset?.name !== oldTestPreset?.name && oldTestPreset) {
+        if (prj.testPreset?.name !== oldTestPreset?.name && oldTestPreset) {
             await prj.setTestPreset(oldTestPreset.name);
         }
 
         if (
-            newPackagePreset?.name !== oldPackagePreset?.name &&
+            prj.packagePreset?.name !== oldPackagePreset?.name &&
             oldPackagePreset
         ) {
             await prj.setPackagePreset(oldPackagePreset.name);
