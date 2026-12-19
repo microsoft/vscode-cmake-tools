@@ -3,7 +3,7 @@ import {
     resolveNormalized, compareSortKeys, quoteArgument,
     CommandInvocation, topLevelInvocations, variableReferenceIdent, findPrecedingVariableAssignment,
     isGlobAssignment, globExpressionsOf, fileMatchesGlobAssignment,
-    CMakeListsModifier
+    isSharedVariable, CMakeListsModifier
 } from '@cmt/cmakeListsModifier';
 import { platformNormalizePath, platformPathEquivalent, splitPath } from '@cmt/util';
 import { CMakeParser, Token } from '@cmt/cmakeParser';
@@ -411,6 +411,25 @@ suite('cmakeListsModifier pure functions', () => {
             expect(fileMatchesGlobAssignment(uri as any, inv)).to.be.false;
         });
 
+    });
+
+    suite('isSharedVariable', () => {
+        const commands = ['add_executable', 'add_library', 'target_sources'];
+
+        test('A second target using the same list makes it shared', () => {
+            const invocations = invocationsOf('set(S a.c)\nadd_executable(one ${S})\nadd_library(two ${S})');
+            expect(isSharedVariable('S', invocations, invocations[1], commands)).to.be.true;
+        });
+
+        test('A list used by a single target is not shared', () => {
+            const invocations = invocationsOf('set(S a.c)\nadd_executable(one ${S})\nadd_library(two b.c)');
+            expect(isSharedVariable('S', invocations, invocations[1], commands)).to.be.false;
+        });
+
+        test('Other variables and non-source commands are ignored', () => {
+            const invocations = invocationsOf('set(S a.c)\nadd_executable(one ${S})\nmessage(${S})\nadd_library(two ${T})');
+            expect(isSharedVariable('S', invocations, invocations[1], commands)).to.be.false;
+        });
     });
 
     suite('resolveVariableSectionCandidates', () => {

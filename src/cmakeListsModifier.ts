@@ -404,7 +404,7 @@ export class CMakeListsModifier implements vscode.Disposable {
                 sourceLists.sort(sourceListCompare);
 
                 for (const sourceList of sourceLists) {
-                    const { candidates: resolved, globInfos: sectionGlobInfos, globbed } = this.resolveVariableSectionCandidates(
+                    const { candidates: resolved, globInfos: sectionGlobInfos, globbed, shared } = this.resolveVariableSectionCandidates(
                         sourceList, allTopLevelInvocations, newSourceUri, project, settings, target);
                     globInfos.push(...sectionGlobInfos);
                     if (globbed) {
@@ -414,9 +414,11 @@ export class CMakeListsModifier implements vscode.Disposable {
                     const hasLiteralArg = sourceList.ownArgs.some(arg => variableReferenceIdent(arg) === undefined);
                     if (resolved.length) {
                         candidates.push(...resolved);
-                        if (hasLiteralArg) {
-                            // Mixed section (literal args alongside ${VAR} reference(s)):
-                            // keep the literal insert available as a secondary option.
+                        if (hasLiteralArg || shared) {
+                            // Mixed section (literal args alongside ${VAR} reference(s)), or
+                            // a list that other targets use too: keep the literal insert
+                            // available as a secondary option, so the file can be added to
+                            // the selected target only.
                             candidates.push(this.buildAddCandidate(sourceList, newSourceUri, target));
                         }
                         continue;
@@ -483,10 +485,10 @@ export class CMakeListsModifier implements vscode.Disposable {
      * When IDENT resolves to a file(GLOB...) call, no candidate is produced,
      * instead a note is returned in `globInfos` about the glob pattern.
      * Nothing is resolved when `cmake.modifyLists.variableSelection` is
-     * `never`, so that the default keeps editing the target command.
-     * Returns an empty array when there's no reference or none can be
-     * resolved in the document because callers should fall back to the literal
-     * target-command insertion
+     * `never` or when IDENT is not assigned in the document. Callers then
+     * fall back to the literal target-command insertion. `shared` is true
+     * when other source commands use the same list, so editing it would
+     * change more than the selected target.
      */
     private resolveVariableSectionCandidates(
         sourceList: SourceList,
@@ -495,14 +497,15 @@ export class CMakeListsModifier implements vscode.Disposable {
         project: CMakeProject,
         settings: ModifyListsSettings,
         target: codeModel.CodeModelTarget
-    ): { candidates: CandidateEdit[]; globInfos: string[]; globbed: boolean } {
+    ): { candidates: CandidateEdit[]; globInfos: string[]; globbed: boolean; shared: boolean } {
         if (settings.variableSelection === 'never') {
-            return { candidates: [], globInfos: [], globbed: false };
+            return { candidates: [], globInfos: [], globbed: false, shared: false };
         }
         const idents = Array.from(new Set(
             sourceList.ownArgs.map(variableReferenceIdent).filter((v): v is string => v !== undefined)));
         const candidates: CandidateEdit[] = [];
         const globInfos: string[] = [];
+        let shared = false;
         for (const ident of idents) {
             const assignment = findPrecedingVariableAssignment(ident, allTopLevelInvocations, sourceList.invocation);
             if (!assignment) {
@@ -515,7 +518,8 @@ export class CMakeListsModifier implements vscode.Disposable {
                     return {
                         candidates: [],
                         globInfos: [localize('file.matches.glob', '{0} matches the glob pattern used by {1}({2} {3} ...) for target {4}; it will be picked up automatically the next time CMake configures.', newSourceFileName, assignment.command, globKeyword, ident, target.name)],
-                        globbed: true
+                        globbed: true,
+                        shared: false
                     };
                 }
                 globInfos.push(localize('file.does.not.match.glob', '{0} does not match the glob pattern used by {1}({2} {3} ...) for target {4}. Add a matching pattern, or add the file manually.', newSourceFileName, assignment.command, globKeyword, ident, target.name));
@@ -526,8 +530,9 @@ export class CMakeListsModifier implements vscode.Disposable {
                 continue;
             }
             candidates.push(this.buildAddCandidate(resolvedList, newSourceUri, target));
+            shared = shared || isSharedVariable(ident, allTopLevelInvocations, sourceList.invocation, settings.targetSourceCommands);
         }
-        return { candidates, globInfos, globbed: false };
+        return { candidates, globInfos, globbed: false, shared };
     }
 
     /**
@@ -1484,6 +1489,22 @@ export function fileMatchesGlobAssignment(newSourceUri: vscode.Uri, invocation: 
         const pattern = recursive && !expr.includes('/') ? `**/${expr}` : expr;
         return minimatch(relativePath, pattern);
     });
+}
+
+/**
+ * Whether a source command other than `reference` also uses `${ident}`, so
+ * that the list behind it is shared by several targets.
+ */
+export function isSharedVariable(
+    ident: string,
+    invocations: CommandInvocation[],
+    reference: CommandInvocation,
+    sourceCommands: string[]
+): boolean {
+    return invocations.some(inv =>
+        !(platformPathEquivalent(inv.document.fileName, reference.document.fileName) && inv.offset === reference.offset) &&
+        sourceCommands.includes(inv.command) &&
+        inv.ast.args.some(arg => variableReferenceIdent(arg) === ident));
 }
 
 /**
