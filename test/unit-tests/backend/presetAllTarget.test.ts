@@ -63,4 +63,17 @@ suite('generateBuildCommandFromPreset all target normalization', () => {
         expect(cmd).to.not.be.null;
         expect(cmd!.args).to.deep.equal(['--build', 'build', '--target', 'all', '--']);
     });
+
+    test('uses buildPreset.__generator instead of active driver generator when set', async () => {
+        const driver = makeDriver('Visual Studio 17 2022');
+        const buildPreset: preset.BuildPreset = {
+            name: 'ninja',
+            configurePreset: 'ninja',
+            __binaryDir: 'build',
+            __generator: 'Ninja'
+        };
+        const cmd = await driver.generateBuildCommandFromPreset(buildPreset, ['all']);
+        expect(cmd).to.not.be.null;
+        expect(cmd!.args).to.deep.equal(['--build', 'build', '--target', 'all', '--']);
+    });
 });

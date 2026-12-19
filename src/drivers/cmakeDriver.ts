@@ -1079,13 +1079,15 @@ export abstract class CMakeDriver implements vscode.Disposable {
      */
     abstract get generatorName(): string | null;
 
-    get allTargetName(): string {
-        const gen = this.generatorName;
-        if (gen && (gen.includes('Visual Studio') || gen.toLowerCase().includes('xcode'))) {
+    private allTargetNameForGenerator(generatorName: string | null): string {
+        if (generatorName && (generatorName.includes('Visual Studio') || generatorName.toLowerCase().includes('xcode'))) {
             return 'ALL_BUILD';
-        } else {
-            return 'all';
         }
+        return 'all';
+    }
+
+    get allTargetName(): string {
+        return this.allTargetNameForGenerator(this.generatorName);
     }
 
     /**
@@ -1949,10 +1951,11 @@ export abstract class CMakeDriver implements vscode.Disposable {
     private cmakeBuildRunner: CMakeBuildRunner = new CMakeBuildRunner();
     protected configureProcess: proc.Subprocess | null = null;
 
-    private correctAllTargetName(targetnames: string[]) {
+    private correctAllTargetName(targetnames: string[], generatorName: string | null = this.generatorName) {
+        const allTarget = this.allTargetNameForGenerator(generatorName);
         for (let i = 0; i < targetnames.length; i++) {
             if (targetnames[i] === 'all' || targetnames[i] === 'ALL_BUILD') {
-                targetnames[i] = this.allTargetName;
+                targetnames[i] = allTarget;
             }
         }
         return targetnames;
@@ -1964,12 +1967,13 @@ export abstract class CMakeDriver implements vscode.Disposable {
 
     // Create a command for a given build preset.
     async generateBuildCommandFromPreset(buildPreset: preset.BuildPreset, targets?: string[]): Promise<proc.BuildCommand | null> {
+        const generatorName = buildPreset.__generator ?? this.generatorName;
         if (targets && targets.length > 0) {
-            buildPreset.__targets = this.correctAllTargetName(targets.slice());
+            buildPreset.__targets = this.correctAllTargetName(targets.slice(), generatorName);
         } else if (typeof buildPreset.targets === 'string') {
-            buildPreset.__targets = this.correctAllTargetName([buildPreset.targets])[0];
+            buildPreset.__targets = this.correctAllTargetName([buildPreset.targets], generatorName)[0];
         } else if (Array.isArray(buildPreset.targets)) {
-            buildPreset.__targets = this.correctAllTargetName(buildPreset.targets.slice());
+            buildPreset.__targets = this.correctAllTargetName(buildPreset.targets.slice(), generatorName);
         } else {
             buildPreset.__targets = buildPreset.targets;
         }
