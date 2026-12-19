@@ -2,7 +2,8 @@ import { expect } from 'chai';
 import {
     resolveNormalized, compareSortKeys, quoteArgument,
     CommandInvocation, topLevelInvocations, variableReferenceIdent, findPrecedingVariableAssignment,
-    isGlobAssignment, globExpressionsOf, fileMatchesGlobAssignment
+    isGlobAssignment, globExpressionsOf, fileMatchesGlobAssignment,
+    CMakeListsModifier
 } from '@cmt/cmakeListsModifier';
 import { platformNormalizePath, platformPathEquivalent, splitPath } from '@cmt/util';
 import { CMakeParser, Token } from '@cmt/cmakeParser';
@@ -408,6 +409,33 @@ suite('cmakeListsModifier pure functions', () => {
             const inv = singleInvocationOf('file(GLOB MY_SOURCES "src/*.cpp" "src/*.h")');
             const uri = Uri.file('/project/src/test.py');
             expect(fileMatchesGlobAssignment(uri as any, inv)).to.be.false;
+        });
+
+    });
+
+    suite('resolveVariableSectionCandidates', () => {
+        // Calls the private method without a project: only paths that
+        // resolve to a glob (or to nothing) need none.
+        function resolve(text: string, variableSelection: string, file: string) {
+            const invocations = invocationsOf(text, '/project/CMakeLists.txt');
+            const reference = invocations[invocations.length - 1];
+            const sourceList = { ownArgs: reference.ast.args.slice(1), invocation: reference };
+            const modifier = Object.create(CMakeListsModifier.prototype);
+            return modifier.resolveVariableSectionCandidates(
+                sourceList, invocations, Uri.file(file), undefined,
+                { variableSelection, targetSourceCommands: ['add_executable'] }, { name: 'demo' });
+        }
+
+        test('Nothing is resolved with variableSelection "never" (default)', () => {
+            const result = resolve('file(GLOB S "*.c")\nadd_executable(demo ${S})', 'never', '/project/new.c');
+            expect(result.globbed).to.be.false;
+            expect(result.globInfos).to.be.empty;
+            expect(result.candidates).to.be.empty;
+        });
+
+        test('The same glob is honored with variableSelection "auto"', () => {
+            const result = resolve('file(GLOB S "*.c")\nadd_executable(demo ${S})', 'auto', '/project/new.c');
+            expect(result.globbed).to.be.true;
         });
     });
 });

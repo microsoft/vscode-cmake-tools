@@ -482,6 +482,8 @@ export class CMakeListsModifier implements vscode.Disposable {
      * variable instead.
      * When IDENT resolves to a file(GLOB...) call, no candidate is produced,
      * instead a note is returned in `globInfos` about the glob pattern.
+     * Nothing is resolved when `cmake.modifyLists.variableSelection` is
+     * `never`, so that the default keeps editing the target command.
      * Returns an empty array when there's no reference or none can be
      * resolved in the document because callers should fall back to the literal
      * target-command insertion
@@ -494,6 +496,9 @@ export class CMakeListsModifier implements vscode.Disposable {
         settings: ModifyListsSettings,
         target: codeModel.CodeModelTarget
     ): { candidates: CandidateEdit[]; globInfos: string[]; globbed: boolean } {
+        if (settings.variableSelection === 'never') {
+            return { candidates: [], globInfos: [], globbed: false };
+        }
         const idents = Array.from(new Set(
             sourceList.ownArgs.map(variableReferenceIdent).filter((v): v is string => v !== undefined)));
         const candidates: CandidateEdit[] = [];
