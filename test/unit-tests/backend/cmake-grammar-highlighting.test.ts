@@ -123,6 +123,17 @@ suite('[CMake grammar highlighting]', () => {
         expect(propertyNamePattern.match).to.contain('EXPORT_FILE_NAME');
     });
 
+    test('generic property commands only highlight whole property names (#5241)', () => {
+        const rule = loadGrammar().repository.scopedPropertyCommand;
+        const property = toJavaScriptRegex(namedPattern(rule, 'support.type.property.cmake'));
+
+        for (const name of ['COMPILE_OPTIONS-custom', 'COMPILE_OPTIONS.extra', 'TIMEOUT-ish', 'custom-TIMEOUT']) {
+            expect(` ${name} `, name).to.not.match(property);
+        }
+        expect('PROPERTY COMPILE_OPTIONS)').to.match(property);
+        expect('PROPERTIES TIMEOUT 5').to.match(property);
+    });
+
     test('top-level command properties only match whole arguments and still match standalone keywords (#5083)', () => {
         const grammar = loadGrammar();
         const commandProperties = grammar.repository.commandProperties;
