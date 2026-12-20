@@ -11,8 +11,8 @@ import { execute } from '@cmt/proc';
 import { errorHandlerHelper, expandString, ExpansionErrorHandler, ExpansionOptions } from '@cmt/expand';
 import paths from '@cmt/paths';
 import { compareVersions, VSInstallation, vsInstallations, enumerateMsvcToolsets, varsForVSInstallation, getVcVarsBatScript } from '@cmt/installs/visualStudio';
-import { EnvironmentUtils, EnvironmentWithNull } from '@cmt/environmentVariables';
-import { UseVsDeveloperEnvironment } from '@cmt/config';
+import { Environment, EnvironmentUtils, EnvironmentWithNull } from '@cmt/environmentVariables';
+import { ConfigurationReader, UseVsDeveloperEnvironment } from '@cmt/config';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
 const localize: nls.LocalizeFunc = nls.loadMessageBundle();
@@ -771,6 +771,79 @@ async function getExpansionOptions(workspaceFolder: string, sourceDir: string, p
     return expansionOpts;
 }
 
+/**
+ * Environment variables from VS Code settings for each preset type, listed in the order that
+ * CMakeDriver layers them when it runs CMake, CTest, or CPack (e.g. `cmake.environment`, then
+ * `cmake.configureEnvironment`).
+ */
+export interface SettingsEnvironments {
+    configure: Environment[];
+    build: Environment[];
+    test: Environment[];
+    package: Environment[];
+}
+
+export function getSettingsEnvironments(config: Pick<ConfigurationReader, 'environment' | 'configureEnvironment' | 'buildEnvironment' | 'testEnvironment' | 'cpackEnvironment'>): SettingsEnvironments {
+    return {
+        configure: [config.environment, config.configureEnvironment],
+        build: [config.environment, config.buildEnvironment],
+        test: [config.environment, config.testEnvironment],
+        package: [config.environment, config.cpackEnvironment]
+    };
+}
+
+/**
+ * Returns true if `value` uses a `${name}` macro that can't be resolved while expanding presets. For example,
+ * `${buildType}` and `${buildKit}` are only resolved when CMake Tools runs CMake.
+ */
+function usesUnresolvableVariable(value: string, vars: ExpansionOptions['vars']): boolean {
+    for (const macro of value.match(/\$\{\w+\}/g) ?? []) {
+        const name = macro.slice(2, -1);
+        if (name !== 'dollar' && !vars[name === 'sourceDirectory' ? 'sourceDir' : name]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Returns the parent environment to use when expanding `preset`, with the environment variables from
+ * VS Code settings layered on top. This lets `$env{}` and `$penv{}` resolve those variables the same way
+ * the CMake command line does when they are set in the calling shell.
+ * Each layer is expanded once against the environment below it, so a self-reference such as
+ * `"PATH": "C:/tools;${env:PATH}"` doesn't expand recursively. Values that use a macro that can't be resolved
+ * in presets are skipped, so that they don't cause expansion errors in the presets file.
+ * Returns `preset.__parentEnvironment` unchanged when the settings don't define any variables.
+ */
+async function getParentEnvironmentWithSettings(workspaceFolder: string, sourceDir: string, preset: ConfigurePreset | BuildPreset | TestPreset | PackagePreset, settingsEnvironments?: Environment[], includeGenerator: boolean = true): Promise<EnvironmentWithNull | undefined> {
+    const layers = (settingsEnvironments ?? []).filter(layer => layer && Object.keys(layer).length > 0);
+    if (layers.length === 0) {
+        return preset.__parentEnvironment;
+    }
+
+    let parentEnv = EnvironmentUtils.createPreserveNull(preset.__parentEnvironment ?? process.env);
+    for (const layer of layers) {
+        const env = EnvironmentUtils.mergePreserveNull([process.env, parentEnv]);
+        const expansionOpts = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, env, includeGenerator);
+        const expandedLayer = EnvironmentUtils.createPreserveNull();
+        for (const [key, rawValue] of Object.entries(layer)) {
+            // Settings aren't validated, so handle values that aren't strings like CMakeDriver does: ignore null and
+            // convert other values (such as numbers) to strings.
+            if (rawValue === undefined || rawValue === null) {
+                continue;
+            }
+            const value = typeof rawValue === 'string' ? rawValue : String(rawValue);
+            if (usesUnresolvableVariable(value, expansionOpts.vars)) {
+                log.debug(localize('settings.env.var.not.visible.in.presets', 'Environment variable {0} from settings is not visible to $env{} and $penv{} in presets because its value uses a macro that is not available in presets: {1}', key, value));
+                continue;
+            }
+            expandedLayer[key] = await expandString(value, expansionOpts);
+        }
+        parentEnv = EnvironmentUtils.mergePreserveNull([parentEnv, expandedLayer]);
+    }
+    return parentEnv;
+}
+
 async function expandCondition(condition: boolean | Condition | null | undefined, expansionOpts: ExpansionOptions, errorHandler?: ExpansionErrorHandler): Promise<boolean | Condition | undefined> {
     if (util.isNullOrUndefined(condition)) {
         return undefined;
@@ -1275,17 +1348,20 @@ async function getConfigurePresetInheritsHelper(folder: string, preset: Configur
 }
 
 // This function does not modify the preset in place, it constructs a new expanded preset and returns it.
-export async function expandConfigurePresetVariables(preset: ConfigurePreset, folder: string, name: string,  workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler): Promise<ConfigurePreset> {
+// `settingsEnvironments` are environment variables from VS Code settings (`cmake.environment` and `cmake.configureEnvironment`)
+// that are visible to `$env{}` and `$penv{}` as part of the parent environment.
+export async function expandConfigurePresetVariables(preset: ConfigurePreset, folder: string, name: string,  workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler, settingsEnvironments?: Environment[]): Promise<ConfigurePreset> {
 
     // Put the preset.environment on top of combined environment in the `__parentEnvironment` field.
     // If for some reason the preset.__parentEnvironment is undefined, default to process.env.
     // NOTE: Based on logic in `tryApplyVsDevEnv`, `preset.__parentEnvironment` should never be undefined at this point.
-    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.__parentEnvironment, preset.environment]);
+    const parentEnv = await getParentEnvironmentWithSettings(workspaceFolder, sourceDir, preset, settingsEnvironments);
+    const env = EnvironmentUtils.mergePreserveNull([process.env, parentEnv, preset.environment]);
 
-    // Expand strings under the context of current preset, also, pass preset.__parentEnvironment as a penvOverride so we include devenv if present.
-    // `preset.__parentEnvironment` is allowed to be undefined here because in expansion, it will default to process.env.
+    // Expand strings under the context of current preset, also, pass the parent environment as a penvOverride so we include devenv if present.
+    // `parentEnv` is allowed to be undefined here because in expansion, it will default to process.env.
     const expandedPreset: ConfigurePreset = { name };
-    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, preset.__parentEnvironment);
+    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, parentEnv);
 
     // Expand environment vars first since other fields may refer to them
     if (preset.environment) {
@@ -1666,12 +1742,15 @@ async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset,
     return preset;
 }
 
-export async function expandBuildPresetVariables(preset: BuildPreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler): Promise<BuildPreset> {
-    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.__parentEnvironment, preset.environment]);
+// `settingsEnvironments` are environment variables from VS Code settings (`cmake.environment` and `cmake.buildEnvironment`)
+// that are visible to `$env{}` and `$penv{}` as part of the parent environment.
+export async function expandBuildPresetVariables(preset: BuildPreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler, settingsEnvironments?: Environment[]): Promise<BuildPreset> {
+    const parentEnv = await getParentEnvironmentWithSettings(workspaceFolder, sourceDir, preset, settingsEnvironments);
+    const env = EnvironmentUtils.mergePreserveNull([process.env, parentEnv, preset.environment]);
 
     // Expand strings under the context of current preset
     const expandedPreset: BuildPreset = { name };
-    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, preset.__parentEnvironment);
+    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, parentEnv);
 
     // Expand environment vars first since other fields may refer to them
     if (preset.environment) {
@@ -1842,11 +1921,14 @@ async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, w
     return preset;
 }
 
-export async function expandTestPresetVariables(preset: TestPreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler): Promise<TestPreset> {
-    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.__parentEnvironment, preset.environment]);
+// `settingsEnvironments` are environment variables from VS Code settings (`cmake.environment` and `cmake.testEnvironment`)
+// that are visible to `$env{}` and `$penv{}` as part of the parent environment.
+export async function expandTestPresetVariables(preset: TestPreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler, settingsEnvironments?: Environment[]): Promise<TestPreset> {
+    const parentEnv = await getParentEnvironmentWithSettings(workspaceFolder, sourceDir, preset, settingsEnvironments);
+    const env = EnvironmentUtils.mergePreserveNull([process.env, parentEnv, preset.environment]);
 
     const expandedPreset: TestPreset = { name };
-    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, preset.__parentEnvironment);
+    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, parentEnv);
 
     // Expand environment vars first since other fields may refer to them
     if (preset.environment) {
@@ -2067,12 +2149,15 @@ async function getPackagePresetInheritsHelper(folder: string, preset: PackagePre
     return preset;
 }
 
-export async function expandPackagePresetVariables(preset: PackagePreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler): Promise<PackagePreset> {
-    const env = EnvironmentUtils.mergePreserveNull([process.env, preset.__parentEnvironment, preset.environment]);
+// `settingsEnvironments` are environment variables from VS Code settings (`cmake.environment` and `cmake.cpackEnvironment`)
+// that are visible to `$env{}` and `$penv{}` as part of the parent environment.
+export async function expandPackagePresetVariables(preset: PackagePreset, name: string, workspaceFolder: string, sourceDir: string, errorHandler?: ExpansionErrorHandler, settingsEnvironments?: Environment[]): Promise<PackagePreset> {
+    // Package presets cannot expand the macro ${generator} so this can't be included in opts
+    const parentEnv = await getParentEnvironmentWithSettings(workspaceFolder, sourceDir, preset, settingsEnvironments, false);
+    const env = EnvironmentUtils.mergePreserveNull([process.env, parentEnv, preset.environment]);
 
     const expandedPreset: PackagePreset = { name };
-    // Package presets cannot expand the macro ${generator} so this can't be included in opts
-    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, preset.__parentEnvironment, false);
+    const expansionOpts: ExpansionOptions = await getExpansionOptions(workspaceFolder, sourceDir, preset, env, parentEnv, false);
 
     // Expand environment vars first since other fields may refer to them
     if (preset.environment) {
@@ -2100,7 +2185,7 @@ export async function expandPackagePresetVariables(preset: PackagePreset, name: 
 // Map<fsPath, Set<referencedPresets>>
 const referencedWorkflowPresets: Map<string, Set<string>> = new Map();
 
-export async function getWorkflowPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler): Promise<WorkflowPreset | null> {
+export async function getWorkflowPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, configureSettingsEnvironments?: Environment[]): Promise<WorkflowPreset | null> {
     const refs = referencedWorkflowPresets.get(folder);
     if (!refs) {
         referencedWorkflowPresets.set(folder, new Set());
@@ -2108,7 +2193,7 @@ export async function getWorkflowPresetInherits(folder: string, name: string, wo
         refs.clear();
     }
 
-    const preset = await getWorkflowPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler);
+    const preset = await getWorkflowPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, undefined, configureSettingsEnvironments);
     if (!preset) {
         return null;
     }
@@ -2123,20 +2208,20 @@ export async function getWorkflowPresetInherits(folder: string, name: string, wo
     return expandedPreset;
 }
 
-async function getWorkflowPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: WorkflowPreset): Promise<WorkflowPreset | null> {
+async function getWorkflowPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: WorkflowPreset, configureSettingsEnvironments?: Environment[]): Promise<WorkflowPreset | null> {
     let preset = getPresetByName(workflowPresets(folder, usePresetsPlusIncluded), name);
     if (preset) {
         const presetList = inheritedByPreset ? inheritedByPreset.__file!.workflowPresets : workflowPresets(folder, usePresetsPlusIncluded);
         const validInherit = presetList !== undefined && presetList.filter(p => p.name === name).length > 0;
         if (validInherit) {
-            return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, false, usePresetsPlusIncluded, errorHandler);
+            return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, false, usePresetsPlusIncluded, errorHandler, configureSettingsEnvironments);
         }
     }
 
     if (allowUserPreset) {
         preset = getPresetByName(userWorkflowPresets(folder, usePresetsPlusIncluded), name);
         if (preset) {
-            return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, true, usePresetsPlusIncluded, errorHandler);
+            return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, true, usePresetsPlusIncluded, errorHandler, configureSettingsEnvironments);
         }
     }
 
@@ -2153,14 +2238,14 @@ async function getWorkflowPresetInheritsImpl(folder: string, name: string, works
                 }
             ]
         };
-        return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, true, usePresetsPlusIncluded, errorHandler);
+        return getWorkflowPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, true, usePresetsPlusIncluded, errorHandler, configureSettingsEnvironments);
     }
     log.error(localize('workflow.preset.not.found', 'Could not find workflow preset with name {0}', name));
     errorHandler?.errorList.push([localize('workflow.preset.not.found', 'Could not find workflow preset'), name]);
     return null;
 }
 
-async function getWorkflowPresetInheritsHelper(folder: string, preset: WorkflowPreset, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, enableTryApplyDevEnv: boolean = true, errorHandler?: ExpansionErrorHandler) {
+async function getWorkflowPresetInheritsHelper(folder: string, preset: WorkflowPreset, workspaceFolder: string, sourceDir: string, allowUserPreset: boolean = false, enableTryApplyDevEnv: boolean = true, errorHandler?: ExpansionErrorHandler, configureSettingsEnvironments?: Environment[]) {
     if (preset.__expanded) {
         return preset;
     }
@@ -2195,7 +2280,8 @@ async function getWorkflowPresetInheritsHelper(folder: string, preset: WorkflowP
                 sourceDir,
                 allowUserPreset,
                 enableTryApplyDevEnv,
-                errorHandler);
+                errorHandler,
+                configureSettingsEnvironments);
         }  else {
             expandedConfigurePreset = getPresetByName(configurePresets(folder), workflowConfigurePreset);
             if (!expandedConfigurePreset && allowUserPreset) {

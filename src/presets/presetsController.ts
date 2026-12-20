@@ -101,13 +101,25 @@ export class PresetsController implements vscode.Disposable {
             await presetsController.reapplyPresets();
         });
 
-        // We need to reapply presets when environment settings change so that $penv{} expansions
-        // in include paths are re-evaluated with the updated environment variables.
+        // We need to reapply presets when environment settings change so that $env{} and $penv{} expansions
+        // in presets (and $penv{} in include paths) are re-evaluated with the updated environment variables.
         project.workspaceContext.config.onChange('environment', async () => {
             presetsController.updateSettingsEnvironment();
             await presetsController.reapplyPresets();
         });
         project.workspaceContext.config.onChange('configureEnvironment', async () => {
+            presetsController.updateSettingsEnvironment();
+            await presetsController.reapplyPresets();
+        });
+        project.workspaceContext.config.onChange('buildEnvironment', async () => {
+            presetsController.updateSettingsEnvironment();
+            await presetsController.reapplyPresets();
+        });
+        project.workspaceContext.config.onChange('testEnvironment', async () => {
+            presetsController.updateSettingsEnvironment();
+            await presetsController.reapplyPresets();
+        });
+        project.workspaceContext.config.onChange('cpackEnvironment', async () => {
             presetsController.updateSettingsEnvironment();
             await presetsController.reapplyPresets();
         });
@@ -121,11 +133,14 @@ export class PresetsController implements vscode.Disposable {
      * Merges cmake.environment and cmake.configureEnvironment settings into a single
      * environment object and passes it to the PresetsParser for $penv{} expansion.
      * cmake.configureEnvironment takes precedence over cmake.environment.
+     * Also passes the per-preset-type settings environments used for $env{} and $penv{} expansion in presets.
      */
     private updateSettingsEnvironment(): void {
-        const env = this.project.workspaceContext.config.environment;
-        const configureEnv = this.project.workspaceContext.config.configureEnvironment;
+        const config = this.project.workspaceContext.config;
+        const env = config.environment;
+        const configureEnv = config.configureEnvironment;
         this._presetsParser.settingsEnvironment = EnvironmentUtils.merge([env, configureEnv]);
+        this._presetsParser.presetSettingsEnvironments = preset.getSettingsEnvironments(config);
     }
 
     get presetsPath() {

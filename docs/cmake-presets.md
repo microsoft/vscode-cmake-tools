@@ -193,6 +193,8 @@ Environment variables set in a Configure Preset also automatically flow to assoc
 
 You can reference environment variables by using the `$env{<variable-name>}` and `$penv{<variable-name>}` syntax. For more information, see [Macro Expansion](https://cmake.org/cmake/help/latest/manual/cmake-presets.7.html#macro-expansion).
 
+`$env{}` and `$penv{}` also resolve environment variables set in VS Code settings, as if they were set in the environment that CMake is run from. Configure presets see `cmake.environment` and `cmake.configureEnvironment`. Build, test, and package presets see `cmake.environment` and `cmake.buildEnvironment`, `cmake.testEnvironment`, or `cmake.cpackEnvironment`, respectively. A variable in the preset's `environment` takes precedence over the same variable from settings for `$env{}`. Settings values that use macros that aren't available in presets, such as `${buildType}`, aren't visible to presets.
+
 ### Select your target and host architecture when building with the Visual C++ toolset
 
 The target architecture (x64, Win32, ARM64, or ARM) can be set with `architecture.value`. This is equivalent to passing `-A` to CMake from the command line. For more information, see [Platform Selection](https://cmake.org/cmake/help/latest/generator/Visual%20Studio%2016%202019.html#platform-selection).
@@ -247,7 +249,6 @@ The following settings in `settings.json` either duplicate options in `CMakePres
 | `cmake.ctestParallelJobs` | `testPresets.execution.jobs` |
 | `cmake.ctestArgs` | Various options in `testPreset` |
 | `cmake.defaultVariants` | Doesn't apply |
-| `cmake.environment` | `configurePresets.environment` |
 | `cmake.generator` | `configurePresets.generator` |
 | `cmake.ignoreKitEnv` | Doesn't apply |
 | `cmake.installPrefix` | `configurePresets.cacheVariables.CMAKE_INSTALL_PREFIX` |
@@ -268,6 +269,7 @@ The following settings can be used temporarily when CMakePresets integration is 
 | `cmake.buildToolsArgs` | `buildPresets.nativeToolOptions` |
 | `cmake.configureArgs` | Various options in `configurePreset` |
 | `cmake.configureEnvironment` | `configurePresets.environment` |
+| `cmake.environment` | `environment` in configure, build, test, and package presets |
 | `cmake.testEnvironment` | `testPresets.environment` |
 
 ## Unsupported commands
