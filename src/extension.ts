@@ -963,7 +963,7 @@ export class ExtensionManager implements vscode.Disposable {
         } else if (Array.isArray(project) && project.length > 0 && typeof project[0] === "string") {
             const projects: CMakeProject[] = this.projectController.getAllCMakeProjects();
             if (projects.length !== 0) {
-                selection = projects.find(proj => proj.folderName === project[0]);
+                selection = util.findProjectByFolder(projects, project[0]);
             }
         } else if (vscode.workspace.workspaceFolders?.length) {
             selection = await this.pickCMakeProject();
@@ -2023,12 +2023,16 @@ export class ExtensionManager implements vscode.Disposable {
         }
     }
 
-    stop(folder?: vscode.WorkspaceFolder) {
-        return this.runCMakeCommand(cmakeProject => cmakeProject.stop(), folder);
+    async stop(folder?: vscode.WorkspaceFolder) {
+        // Stopping needs no kit or configure preset, and deleting the only presets file during a configure leaves
+        // none selected, so don't use runCMakeCommand(), which asks for one.
+        return (this.getProjectFromFolder(folder) ?? this.getActiveProject())?.stop() ?? false;
     }
 
-    stopAll() {
-        return this.runCMakeCommandForAll(cmakeProject => cmakeProject.stop());
+    async stopAll() {
+        // Only cancel projects with a configure or build in progress.
+        const stopped = await Promise.all(this.projectController.getAllCMakeProjects().map(async project => await project.isConfigureOrBuildRunning() && project.stop()));
+        return stopped.includes(true);
     }
 
     async quickStart(folder?: vscode.WorkspaceFolder) {

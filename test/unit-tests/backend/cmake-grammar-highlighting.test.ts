@@ -54,7 +54,8 @@ function expectMatchesWholeArgumentsOnly(pattern: GrammarPattern, description: s
 
 function toJavaScriptRegex(pattern: GrammarPattern): RegExp {
     expect(pattern.match, 'expected a regex pattern').to.be.a('string');
-    return new RegExp(pattern.match!.replace(/\(\?i:/g, '(?:'), 'i');
+    const caseInsensitive = pattern.match!.includes('(?i:');
+    return new RegExp(pattern.match!.replace(/\(\?i:/g, '(?:'), caseInsensitive ? 'i' : '');
 }
 
 suite('[CMake grammar highlighting]', () => {
@@ -164,6 +165,126 @@ suite('[CMake grammar highlighting]', () => {
         }
         for (const collision of ['test.cpp', 'target.h', 'PATH_suffix', 'DEFINED/file.txt']) {
             expect(collision).to.not.match(expression);
+        }
+    });
+
+    test('argument keywords, operators and property names are case-sensitive (#4436)', () => {
+        const grammar = loadGrammar();
+
+        // Only command names are case-insensitive in CMake. `list(FILTER x include ...)` is an error and
+        // `target_include_directories(t PUBLIC include)` passes a directory named `include`.
+        // ExternalProject_Get_Property() keys are the exception, see the test below.
+        for (const [name, entry] of Object.entries(grammar.repository)) {
+            if (name === 'scopedExternalProjectGetPropertyCommand') {
+                continue;
+            }
+            for (const pattern of entry.patterns ?? []) {
+                if (pattern.match) {
+                    expect(pattern.match, `${name} argument pattern ${pattern.name}`).to.not.contain('(?i:');
+                }
+            }
+        }
+
+        const cases: [GrammarPattern, string, string][] = [
+            [grammar.repository.commandProperties, 'INCLUDE', 'include'],
+            [grammar.repository.properties, 'NAME', 'name'],
+            [grammar.repository.operators, 'STRING', 'string'],
+            [grammar.repository.conditionalOperators, 'STREQUAL', 'strequal'],
+            [namedPattern(grammar.repository.scopedSetCommand, 'keyword.other.cmake'), 'STRING', 'string'],
+            [namedPattern(grammar.repository.scopedListCommand, 'keyword.other.cmake'), 'INCLUDE', 'include'],
+            [namedPattern(grammar.repository.scopedExternalContentCommand, 'keyword.other.cmake'), 'BINARY_DIR', 'binary_dir']
+        ];
+        for (const [pattern, keyword, argument] of cases) {
+            const expression = toJavaScriptRegex(pattern);
+            expect(keyword).to.match(expression);
+            expect(argument).to.not.match(expression);
+        }
+    });
+
+    test('ExternalProject_Get_Property() keys are case-insensitive (#4436)', () => {
+        const grammar = loadGrammar();
+        const rule = grammar.repository.scopedExternalProjectGetPropertyCommand;
+        const sharedRule = grammar.repository.scopedExternalContentCommand;
+        const toBeginRegex = (entry: GrammarRepositoryEntry) => new RegExp(entry.begin!.replace(/\(\?i:/g, '(?:'), 'i');
+
+        // CMake uppercases the keys before the lookup, and its ExternalProject module passes `binary_dir` and `stamp_dir`.
+        expect('ExternalProject_Get_Property(foobar binary_dir)').to.match(toBeginRegex(rule));
+        expect('ExternalProject_Get_Property(foobar binary_dir)').to.not.match(toBeginRegex(sharedRule));
+        expect(includeOrder(grammar.patterns, '#scopedExternalProjectGetPropertyCommand')).to.be.greaterThan(-1);
+
+        const keys = namedPattern(rule, 'keyword.other.cmake');
+        const sharedKeys = namedPattern(sharedRule, 'keyword.other.cmake');
+        expect(keys.match, 'the keys are the scopedExternalContentCommand keywords').to.equal(sharedKeys.match!.replace('(?:', '(?i:'));
+        const expression = toJavaScriptRegex(keys);
+        for (const key of ['binary_dir', 'stamp_dir', 'SOURCE_DIR', 'Install_Dir']) {
+            expect(key).to.match(expression);
+        }
+        expect('foobar').to.not.match(expression);
+    });
+
+    test('built-in variable names are case-sensitive and keep their CMAKE_ prefix (#5235)', () => {
+        const grammar = loadGrammar();
+        const knownVariables = grammar.repository.knownVariables;
+        expect(knownVariables, 'expected a knownVariables rule').to.not.equal(undefined);
+
+        // CMake variable names are case-sensitive: `msvc` or `build_type` are user variables, not `MSVC` or
+        // `CMAKE_BUILD_TYPE`, and CMake defines no `BUILD_TYPE` or `INSTALL_PREFIX` variable.
+        expect(knownVariables.match, 'knownVariables must not ignore case').to.not.contain('(?i:');
+        expect(knownVariables.match, 'the CMAKE_ prefix must not be optional').to.not.contain('(CMAKE_)?');
+
+        const expression = toJavaScriptRegex(knownVariables);
+        const wholeName = new RegExp(`^(?:${expression.source})$`, expression.flags);
+        for (const name of ['MSVC', 'LINUX', 'APPLE', 'WIN32', 'UNIX', 'CMAKE_BUILD_TYPE', 'CMAKE_INSTALL_PREFIX',
+            'CMAKE_MODULE_PATH', 'CMAKE_ARCHIVE_OUTPUT_DIRECTORY', 'CMAKE_DEBUG_POSTFIX', 'CMAKE_RELEASE_POSTFIX',
+            'CMAKE_Fortran_FORMAT', 'CMAKE_GNUtoMS', 'CMAKE_CXX_COMPILER_VERSION', 'MyProject_SOURCE_DIR',
+            'EXECUTABLE_OUTPUT_PATH', 'PROJECT_NAME']) {
+            expect(name, name).to.match(wholeName);
+        }
+        for (const name of ['msvc', 'linux', 'apple', 'win32', 'unix', 'Msvc', 'build_type', 'install_prefix',
+            'cmake_build_type', 'Cmake_Build_Type', 'BUILD_TYPE', 'INSTALL_PREFIX', 'MODULE_PATH', 'project_name',
+            'myproject_source_dir', 'ARCHIVE_OUTPUT_DIRECTORY', 'DEBUG_POSTFIX']) {
+            expect(name, name).to.not.match(wholeName);
+        }
+
+        // Without the prefix these are target property names, which the property rule still highlights.
+        const properties = toJavaScriptRegex(grammar.repository.properties);
+        for (const name of ['ARCHIVE_OUTPUT_DIRECTORY', 'DEBUG_POSTFIX']) {
+            expect(name, name).to.match(properties);
+        }
+    });
+
+    test('target properties that knownVariables used to match are highlighted in property commands (#5235)', () => {
+        const grammar = loadGrammar();
+        const knownVariables = toJavaScriptRegex(grammar.repository.knownVariables);
+        const rules: [string, RegExp][] = [
+            ['scopedSetTargetPropertiesCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedSetTargetPropertiesCommand, 'support.type.property.cmake'))],
+            ['scopedPropertyCommand', toJavaScriptRegex(namedPattern(grammar.repository.scopedPropertyCommand, 'support.type.property.cmake'))]
+        ];
+
+        // Before #5235 these names were only highlighted because knownVariables made the CMAKE_ prefix optional.
+        for (const name of ['Fortran_FORMAT', 'Fortran_MODULE_DIRECTORY', 'COMPILE_PDB_OUTPUT_DIRECTORY',
+            'LINK_DEPENDS_NO_SHARED', 'LINK_INTERFACE_LIBRARIES']) {
+            const wholeName = (expression: RegExp) => new RegExp(`^(?:${expression.source})$`, expression.flags);
+            expect(name, `${name} is no longer a built-in variable`).to.not.match(wholeName(knownVariables));
+            for (const [rule, expression] of rules) {
+                expect(name, `${name} in ${rule}`).to.match(wholeName(expression));
+                expect(` ${name} `, `${name} as an argument in ${rule}`).to.match(expression);
+            }
+        }
+    });
+
+    test('control-flow command names are only highlighted when invoked (#4436)', () => {
+        const grammar = loadGrammar();
+        const cases: [string, string, string][] = [
+            ['commandControl', 'endfunction()', '  function'],
+            ['conditionalControl', 'else ()', '  else'],
+            ['loopControl', '  break()', '  break'],
+            ['returnControl', 'return()', '  return']
+        ];
+        for (const [rule, invocation, argument] of cases) {
+            const expression = toJavaScriptRegex(grammar.repository[rule]);
+            expect(invocation, rule).to.match(expression);
+            expect(argument, rule).to.not.match(expression);
         }
     });
 
