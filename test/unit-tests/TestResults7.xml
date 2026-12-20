@@ -1,0 +1,153 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Site BuildName="(empty)"
+	BuildStamp="20261215-1611-Experimental"
+	Name="(empty)"
+	Generator="ctest-3.30.3"
+	OSName="Windows"
+	Hostname="localhost"
+	>
+	<Testing>
+		<StartDateTime>Dec 15 10:11 Central Standard Time</StartDateTime>
+		<StartTestTime>1797351073</StartTestTime>
+		<TestList>
+			<Test>./missing</Test>
+			<Test>./details_fail_disabled</Test>
+			<Test>./details_fail_skipcode</Test>
+			<Test>./details_fail_regex</Test>
+		</TestList>
+		<Test Status="notrun">
+			<Name>missing</Name>
+			<Path>.</Path>
+			<FullName>./missing</FullName>
+			<FullCommandLine></FullCommandLine>
+			<Results>
+				<NamedMeasurement type="numeric/double" name="Processors">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Completion Status">
+					<Value>Unable to find executable</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Command Line">
+					<Value></Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Environment">
+					<Value></Value>
+				</NamedMeasurement>
+				<Measurement>
+					<Value>Unable to find executable: no-such-exe</Value>
+				</Measurement>
+			</Results>
+		</Test>
+		<Test Status="failed">
+			<Name>details_fail_disabled</Name>
+			<Path>.</Path>
+			<FullName>./details_fail_disabled</FullName>
+			<FullCommandLine>cmake "-P" "fail_details_disabled.cmake"</FullCommandLine>
+			<Results>
+				<NamedMeasurement type="text/string" name="Exit Code">
+					<Value>Failed</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Exit Value">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Execution Time">
+					<Value>0.0647441</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Processors">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Completion Status">
+					<Value>Disabled</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Command Line">
+					<Value>cmake "-P" "fail_details_disabled.cmake"</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Environment">
+					<Value>#CTEST_RESOURCE_GROUP_COUNT=</Value>
+				</NamedMeasurement>
+				<Measurement>
+					<Value>CMake Error at fail_details_disabled.cmake:2 (message):
+  real failure
+
+
+</Value>
+				</Measurement>
+			</Results>
+		</Test>
+		<Test Status="failed">
+			<Name>details_fail_skipcode</Name>
+			<Path>.</Path>
+			<FullName>./details_fail_skipcode</FullName>
+			<FullCommandLine>cmake "-P" "fail_details_skipcode.cmake"</FullCommandLine>
+			<Results>
+				<NamedMeasurement type="text/string" name="Exit Code">
+					<Value>Failed</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Exit Value">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Execution Time">
+					<Value>0.0677726</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Processors">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Completion Status">
+					<Value>SKIP_RETURN_CODE=0</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Command Line">
+					<Value>cmake "-P" "fail_details_skipcode.cmake"</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Environment">
+					<Value>#CTEST_RESOURCE_GROUP_COUNT=</Value>
+				</NamedMeasurement>
+				<Measurement>
+					<Value>CMake Error at fail_details_skipcode.cmake:2 (message):
+  real failure
+
+
+</Value>
+				</Measurement>
+			</Results>
+		</Test>
+		<Test Status="failed">
+			<Name>details_fail_regex</Name>
+			<Path>.</Path>
+			<FullName>./details_fail_regex</FullName>
+			<FullCommandLine>cmake "-P" "fail_details_regex.cmake"</FullCommandLine>
+			<Results>
+				<NamedMeasurement type="text/string" name="Exit Code">
+					<Value>Failed</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Exit Value">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Execution Time">
+					<Value>0.0567207</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="numeric/double" name="Processors">
+					<Value>1</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Completion Status">
+					<Value>SKIP_REGULAR_EXPRESSION_MATCHED</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Command Line">
+					<Value>cmake "-P" "fail_details_regex.cmake"</Value>
+				</NamedMeasurement>
+				<NamedMeasurement type="text/string" name="Environment">
+					<Value>#CTEST_RESOURCE_GROUP_COUNT=</Value>
+				</NamedMeasurement>
+				<Measurement>
+					<Value>CMake Error at fail_details_regex.cmake:2 (message):
+  real failure
+
+
+</Value>
+				</Measurement>
+			</Results>
+		</Test>
+		<EndDateTime>Dec 15 10:11 Central Standard Time</EndDateTime>
+		<EndTestTime>1797351074</EndTestTime>
+		<ElapsedMinutes>0</ElapsedMinutes>
+	</Testing>
+</Site>
