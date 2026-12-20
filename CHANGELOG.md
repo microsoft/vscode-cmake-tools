@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix quadratic backtracking in the IWYU diagnostic parser regex. [#5170](https://github.com/microsoft/vscode-cmake-tools/pull/5170) [@sapphyrus](https://github.com/sapphyrus)
 
 ## 1.25.10
 
@@ -46,7 +47,6 @@ Bug Fixes:
 - Reduce excessive CPU usage in the GCC, MSVC linker, GHS and Diab diagnostic parsers on very long build output lines, such as the command lines that `xcodebuild` (Xcode generator) and `ninja -v` print. [#5144](https://github.com/microsoft/vscode-cmake-tools/pull/5144)
 - Prevent shell metacharacters in executable paths and arguments from being interpreted as commands when running build tools through a shell, while preserving kit setup scripts and Visual Studio detection. [#5152](https://github.com/microsoft/vscode-cmake-tools/pull/5152)
 - Fix dependency restore failures in network-isolated CI builds by resolving packages through the configured Azure Artifacts feed, and update PostCSS, minimatch, URI decoding, and `serialize-javascript` to address security vulnerabilities. [#5151](https://github.com/microsoft/vscode-cmake-tools/pull/5151)
-- Fix quadratic backtracking in the IWYU diagnostic parser regex.
 
 ## 1.24
 

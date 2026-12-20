@@ -3,6 +3,7 @@ import * as gcc from '@cmt/diagnostics/gcc';
 import * as msvc from '@cmt/diagnostics/msvc';
 import * as ghs from '@cmt/diagnostics/ghs';
 import * as diab from '@cmt/diagnostics/diab';
+import * as iwyu from '@cmt/diagnostics/iwyu';
 import { Compilers, CompileOutputConsumer } from '@cmt/diagnostics/build';
 import { ConfigurationReader } from '@cmt/config';
 
@@ -187,6 +188,12 @@ suite('Diagnostic parsers - long lines', () => {
                 expectWithinBudget(`msvc ${name}`, feed(new msvc.Parser(), whitespace.repeat(400) + '^'));
             });
         }
+    });
+
+    suite('IWYU parser', () => {
+        test('does not backtrack over a caret line with many leading spaces', () => {
+            expectWithinBudget('iwyu', feed(new iwyu.Parser(), ' '.repeat(65536) + '^'));
+        });
     });
 
     suite('GHS and Diab parsers', () => {
