@@ -27,7 +27,7 @@ import rollbar from '@cmt/rollbar';
 import * as util from '@cmt/util';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { BuildPreset, ConfigurePreset, getValue, TestPreset, PackagePreset, WorkflowPreset } from '@cmt/presets/preset';
+import { BuildPreset, ConfigurePreset, TestPreset, PackagePreset, WorkflowPreset } from '@cmt/presets/preset';
 import * as nls from 'vscode-nls';
 import { DebuggerInformation } from '@cmt/debug/cmakeDebugger/debuggerConfigureDriver';
 import { CMakeOutputConsumer, StateMessage } from '@cmt/diagnostics/cmake';
@@ -232,41 +232,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
         args.push("-B", `${util.lightNormalizePath(binaryDir)}`);
 
         if (!has_gen) {
-            const generator = (configurePreset) ? {
-                name: configurePreset.generator,
-                platform: configurePreset.architecture ? getValue(configurePreset.architecture) : undefined,
-                toolset: configurePreset.toolset ? getValue(configurePreset.toolset) : undefined
-
-            } : this.generator;
-            if (generator) {
-                if (generator.name) {
-                    args.push('-G');
-                    args.push(generator.name);
-                }
-                if (generator.toolset) {
-                    args.push('-T');
-                    args.push(generator.toolset);
-                }
-                if (generator.platform) {
-                    args.push('-A');
-                    args.push(generator.platform);
-                }
-            } else {
-                if (this.useCMakePresets) {
-                    const presetArchitecture = this.configurePresetArchitecture;
-                    const presetToolset = this.configurePresetToolset;
-                    const platform = presetArchitecture ? getValue(presetArchitecture) : undefined;
-                    const toolset = presetToolset ? getValue(presetToolset) : undefined;
-                    if (toolset) {
-                        args.push('-T');
-                        args.push(toolset);
-                    }
-                    if (platform) {
-                        args.push("-A");
-                        args.push(platform);
-                    }
-                }
-            }
+            args.push(...this.getGeneratorArgsForConfigure(configurePreset));
         }
 
         const cmake = this.cmake.path;

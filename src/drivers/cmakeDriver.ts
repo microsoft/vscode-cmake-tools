@@ -420,14 +420,6 @@ export abstract class CMakeDriver implements vscode.Disposable {
         return this._useCMakePresets;
     }
 
-    get configurePresetArchitecture(): string | preset.ValueStrategy | undefined {
-        return this._configurePreset?.architecture;
-    }
-
-    get configurePresetToolset(): string | preset.ValueStrategy | undefined {
-        return this._configurePreset?.toolset;
-    }
-
     private _configurePreset: preset.ConfigurePreset | null = null;
 
     private _buildPreset: preset.BuildPreset | null = null;
@@ -948,6 +940,42 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
     protected _generator: CMakeGenerator | null = null;
     private _explicitKitsGenerator: CMakeGenerator | undefined;
+
+    /**
+     * The `-G`, `-T` and `-A` arguments to pass to CMake when configuring.
+     *
+     * With presets they come only from the configure preset, like `cmake --preset`: a preset without
+     * a generator still passes its toolset and architecture, and lets CMake use the generator in the
+     * cache or its default one. `this.generator` isn't used with presets, because it can hold the
+     * generator of the previously selected preset or the one read from the cache.
+     * @param configurePreset A preset to use instead of the selected one (used by the task provider)
+     */
+    protected getGeneratorArgsForConfigure(configurePreset?: preset.ConfigurePreset | null): string[] {
+        let generator: Partial<CMakeGenerator> | null;
+        const presetToUse = configurePreset ?? (this.useCMakePresets ? this._configurePreset : null);
+        if (presetToUse) {
+            generator = {
+                name: presetToUse.generator,
+                platform: presetToUse.architecture ? getValue(presetToUse.architecture) : undefined,
+                toolset: presetToUse.toolset ? getValue(presetToUse.toolset) : undefined
+            };
+        } else {
+            generator = this.useCMakePresets ? null : this.generator;
+        }
+
+        const args: string[] = [];
+        if (generator?.name) {
+            args.push('-G', generator.name);
+        }
+        if (generator?.toolset) {
+            args.push('-T', generator.toolset);
+        }
+        if (generator?.platform) {
+            args.push('-A', generator.platform);
+        }
+        return args;
+    }
+
     /**
      * The CMAKE_BUILD_TYPE to use
      */
