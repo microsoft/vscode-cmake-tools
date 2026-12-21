@@ -32,6 +32,7 @@ Bug Fixes:
 - Fix CMake script debugging not attaching when `scriptArgs` contains `--`. [#5203](https://github.com/microsoft/vscode-cmake-tools/issues/5203)
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
+- Fix an older configure preset sometimes ending up active, or remembered for the next session, when configure preset changes overlap, for example when a presets file change reapplies the selected preset while a workflow switches presets. Configure preset changes are now applied one at a time, in the order they were requested. [#5242](https://github.com/microsoft/vscode-cmake-tools/issues/5242) [@DashRam64](https://github.com/DashRam64)
 
 ## 1.25.10
 

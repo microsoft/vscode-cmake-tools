@@ -390,9 +390,20 @@ export class CMakeProject {
     }
 
     /**
-     * Presets are loaded by PresetsController, so this function should only be called by PresetsController.
+     * Applies configure preset changes one at a time, in the order they were requested.
      */
-    async setConfigurePreset(configurePreset: string | null) {
+    private readonly configurePresetStrand = new Strand();
+
+    /**
+     * Presets are loaded by PresetsController, so this function should only be called by PresetsController.
+     * Overlapping calls are applied in the order they were made, so the most recent request is the one
+     * left active in the driver and remembered for the next session.
+     */
+    async setConfigurePreset(configurePreset: string | null): Promise<void> {
+        return this.configurePresetStrand.execute(() => this.applyConfigurePreset(configurePreset));
+    }
+
+    private async applyConfigurePreset(configurePreset: string | null): Promise<void> {
         const previousGenerator = this.configurePreset?.generator;
         const drv = await this.cmakeDriver;  // Use only an existing driver, do not create one
 
