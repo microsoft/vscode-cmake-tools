@@ -1,5 +1,7 @@
 import { expect } from 'chai';
-import { resolveNormalized, compareSortKeys, quoteArgument } from '@cmt/cmakeListsModifier';
+import { resolveNormalized, compareSortKeys, quoteArgument, CommandInvocation, SourceList } from '@cmt/cmakeListsModifier';
+import { CMakeParser } from '@cmt/cmakeParser';
+import { createMockDocument } from './vscode-mock';
 import { platformNormalizePath, platformPathEquivalent, splitPath } from '@cmt/util';
 import * as path from 'path';
 
@@ -148,6 +150,34 @@ suite('cmakeListsModifier pure functions', () => {
 
         test('Dot returns empty array', () => {
             expect(splitPath('.')).to.deep.equal([]);
+        });
+    });
+
+    suite('target_sources insert position', () => {
+        function textBeforeInsert(cmake: string): string[] {
+            const doc = createMockDocument(cmake, '/project/CMakeLists.txt') as any;
+            const ast = new CMakeParser(doc).parseDocument().invocations[0];
+            const invocation = new CommandInvocation(doc, ast);
+            const lists = SourceList.fromCommandInvocation(undefined as any, invocation, { name: 'example' } as any, {} as any);
+            return lists.map(list => cmake.slice(0, list.insertOffset).trimEnd().split(/\s+/).pop()!);
+        }
+
+        test('Inserts after the last file of a scope', () => {
+            expect(textBeforeInsert('target_sources(example PUBLIC\n    source.cpp\n)')).to.deep.equal(['source.cpp']);
+        });
+
+        test('Inserts after the FILES of a file set without BASE_DIRS', () => {
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET HEADERS FILES\n    header.hpp\n)')).to.deep.equal(['header.hpp']);
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET CXX_MODULES FILES\n    mod.cppm\n)')).to.deep.equal(['mod.cppm']);
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET api TYPE HEADERS FILES a.h b.h)')).to.deep.equal(['b.h']);
+        });
+
+        test('Inserts after the FILES of a file set with BASE_DIRS', () => {
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET HEADERS BASE_DIRS include FILES include/a.h)')).to.deep.equal(['include/a.h']);
+        });
+
+        test('Inserts right after FILES when a file set has no files yet', () => {
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET HEADERS FILES)')).to.deep.equal(['FILES']);
         });
     });
 });
