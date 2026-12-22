@@ -271,6 +271,82 @@ type EmittersOf<T> = {
     readonly [Key in keyof T]: vscode.EventEmitter<T[Key]>;
 };
 
+function isSettingsObject(value: unknown): value is { [key: string]: any } {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// Merges like VS Code merges object settings across scopes, without changing either argument.
+function mergeSettingsObjects(base: { [key: string]: any }, overlay: { [key: string]: any }): { [key: string]: any } {
+    const result: { [key: string]: any } = { ...base };
+    for (const [key, value] of Object.entries(overlay)) {
+        result[key] = isSettingsObject(result[key]) && isSettingsObject(value) ? mergeSettingsObjects(result[key], value) : value;
+    }
+    return result;
+}
+
+/**
+ * Computes the effective value of `cmake.defaultVariants` from the value of each settings scope. VS Code merges
+ * object settings with their default value, which would always add the built-in choices to the ones a user lists.
+ * Here the values merge the same way, but a variant setting that lists `choices` with a `default` naming one of them
+ * offers only those choices; the ones named like built-in choices keep the fields they don't set. Anything else, such
+ * as a setting that only changes `default`, keeps the choices offered by the lower scopes, and the known choice that
+ * a scope's `default` names stays offered for the scopes above it too.
+ */
+export function resolveDefaultVariants(scopes: { defaultValue?: unknown; globalValue?: unknown; workspaceValue?: unknown; workspaceFolderValue?: unknown }): unknown {
+    let merged: unknown;
+    let offered = new Map<string, string[]>();
+    for (const scopeValue of [scopes.defaultValue, scopes.globalValue, scopes.workspaceValue, scopes.workspaceFolderValue]) {
+        if (scopeValue === undefined) {
+            continue;
+        }
+        if (!isSettingsObject(merged) || !isSettingsObject(scopeValue)) {
+            merged = scopeValue;
+            offered = new Map();
+        } else {
+            merged = mergeSettingsObjects(merged, scopeValue);
+        }
+        if (!isSettingsObject(scopeValue)) {
+            continue;
+        }
+        for (const [name, setting] of Object.entries(scopeValue)) {
+            if (!isSettingsObject(setting)) {
+                continue;
+            }
+            let names = offered.get(name);
+            if (isSettingsObject(setting.choices)) {
+                const listed = Object.keys(setting.choices);
+                const replaces = typeof setting.default === 'string' && listed.includes(setting.default);
+                const previous = replaces ? [] : names ?? [];
+                names = [...previous, ...listed.filter(choice => !previous.includes(choice))];
+                offered.set(name, names);
+            }
+            const known = isSettingsObject(merged) && isSettingsObject(merged[name]) ? merged[name].choices : undefined;
+            if (names && typeof setting.default === 'string' && !names.includes(setting.default)
+                && isSettingsObject(known) && Object.prototype.hasOwnProperty.call(known, setting.default)) {
+                names.push(setting.default);
+            }
+        }
+    }
+    if (!isSettingsObject(merged)) {
+        return merged;
+    }
+    const result: { [key: string]: any } = { ...merged };
+    for (const [name, names] of offered) {
+        const setting = result[name];
+        if (!isSettingsObject(setting) || !isSettingsObject(setting.choices)) {
+            continue;
+        }
+        const choices: { [key: string]: any } = {};
+        for (const choice of names) {
+            if (Object.prototype.hasOwnProperty.call(setting.choices, choice)) {
+                choices[choice] = setting.choices[choice];
+            }
+        }
+        result[name] = { ...setting, choices };
+    }
+    return result;
+}
+
 /**
  * This class exposes a number of readonly properties which can be used to
  * access configuration options. Each property corresponds to a value in
@@ -316,8 +392,8 @@ export class ConfigurationReader implements vscode.Disposable {
     }
 
     static loadConfig(folder?: vscode.WorkspaceFolder): ExtensionConfigurationSettings {
-        const configData = vscode.workspace.getConfiguration('cmake', folder?.uri) as any as
-            ExtensionConfigurationSettings;
+        const workspaceConfiguration = vscode.workspace.getConfiguration('cmake', folder?.uri);
+        const configData = workspaceConfiguration as any as ExtensionConfigurationSettings;
         const platformMap = {
             win32: 'windows',
             darwin: 'osx',
@@ -325,7 +401,12 @@ export class ConfigurationReader implements vscode.Disposable {
         } as { [k: string]: string };
         const platform = platformMap[process.platform];
         const forPlatform = (configData as any)[platform] as ExtensionConfigurationSettings | undefined;
-        return { ...configData, ...(forPlatform || {}) };
+        const defaultVariants = workspaceConfiguration.inspect<object>('defaultVariants');
+        return {
+            ...configData,
+            defaultVariants: defaultVariants ? resolveDefaultVariants(defaultVariants) as object : configData.defaultVariants,
+            ...(forPlatform || {})
+        };
     }
 
     update(newConfigData: ExtensionConfigurationSettings): string[] {
