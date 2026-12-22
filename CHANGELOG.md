@@ -33,6 +33,7 @@ Bug Fixes:
 - Restore Project Outline and target list updates on builds after a canceled build. [#5202](https://github.com/microsoft/vscode-cmake-tools/issues/5202)
 - Fix clean reconfigure commands ignoring changes to `cmake.platform` and `cmake.toolset` when `cmake.generator` is set in kits mode. [#1334](https://github.com/microsoft/vscode-cmake-tools/issues/1334)
 - Fix adding a new source file to a `target_sources()` file set without `BASE_DIRS`, such as `FILE_SET HEADERS FILES` or `FILE_SET CXX_MODULES FILES`, inserting the file before the `FILES` keyword instead of after the existing files. [#5259](https://github.com/microsoft/vscode-cmake-tools/issues/5259) [@Ishaan3H](https://github.com/Ishaan3H)
+- Fix full build directory cleanup so it stops before deleting a source or workspace folder, a directory containing one, a filesystem root, or a directory whose relationship to a protected folder cannot be verified, including when Windows paths use different roots and one is a network share. If cleanup is refused during a workflow, the workflow restores the original configure preset and skips the remaining steps. [#5221](https://github.com/microsoft/vscode-cmake-tools/pull/5221)
 
 ## 1.25.10
 
