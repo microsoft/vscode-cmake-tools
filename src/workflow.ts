@@ -1,6 +1,6 @@
 import { DirectoryContext } from '@cmt/workspace';
 import * as vscode from 'vscode';
-import { CMakeDriver } from '@cmt/drivers/drivers';
+import { BuildDirectoryDeletionError, CMakeDriver, ConfigureResultType, isBuildDirectoryDeletionRefusal } from '@cmt/drivers/drivers';
 import * as nls from 'vscode-nls';
 import { ConfigureType } from '@cmt/cmakeProject';
 import { WorkflowPreset, ConfigurePreset, BuildPreset, TestPreset, PackagePreset, getPresetByName, allConfigurePresets, allBuildPresets, allTestPresets, allPackagePresets } from '@cmt/presets/preset';
@@ -14,6 +14,18 @@ import * as logging from '@cmt/logging';
 import { ConfigureTrigger } from '@cmt/cmakeProject';
 const log = logging.createLogger('workflow');
 
+async function didImplicitBuildRefuseCleanup(run: () => Promise<unknown>): Promise<boolean> {
+    try {
+        await run();
+        return false;
+    } catch (error) {
+        if (error instanceof BuildDirectoryDeletionError && error.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
+            return true;
+        }
+        throw error;
+    }
+}
+
 /**
  * The WorkflowDriver class is responsible for managing and executing workflows
  * in the CMake Tools extension.
@@ -21,6 +33,8 @@ const log = logging.createLogger('workflow');
  * such as configuring, building, testing, and packaging a CMake project.
  */
 export class WorkflowDriver implements vscode.Disposable {
+    static readonly cleanupRefused = -1;
+
     /**
      * Creates an instance of WorkflowDriver.
      * @param ws The directory context for the workspace.
@@ -87,8 +101,9 @@ export class WorkflowDriver implements vscode.Disposable {
         let newPackagePreset: PackagePreset | null = null;
         const workflowSteps = workflowPreset?.steps || [];
         let cleanWorkflowConfigure: boolean = false;
-        // Like `cmake --workflow`, stop at the first step that fails and return its result.
-        let stepResult: number = 0;
+        let cleanupRefused = false;
+        // Like cmake --workflow, return the first failing step's result.
+        let stepResult = 0;
         for (const step of workflowSteps) {
             switch (step.type) {
                 case "configure":
@@ -97,9 +112,13 @@ export class WorkflowDriver implements vscode.Disposable {
                         step.name
                     );
                     if (newConfigurePreset?.name !== oldConfigurePreset?.name) {
-                        await prj.setConfigurePreset(
+                        const switchResult = await prj.setConfigurePreset(
                             newConfigurePreset?.name || null
                         );
+                        if (switchResult?.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
+                            cleanupRefused = true;
+                            break;
+                        }
                         // If the workflow configure preset is different than the current project configure preset
                         // it is better to re-configure clean.
                         cleanWorkflowConfigure = true;
@@ -113,13 +132,6 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        stepResult = (
-                            await prj.configureInternal(
-                                ConfigureTrigger.workflow,
-                                [],
-                                ConfigureType.Clean
-                            )
-                        ).exitCode;
                     } else {
                         log.info(
                             localize(
@@ -128,9 +140,12 @@ export class WorkflowDriver implements vscode.Disposable {
                                 newConfigurePreset?.name
                             )
                         );
-                        stepResult = (await prj.configureInternal(ConfigureTrigger.workflow)).exitCode;
                     }
-
+                    const configureResult = cleanWorkflowConfigure
+                        ? await prj.configureInternal(ConfigureTrigger.workflow, [], ConfigureType.Clean)
+                        : await prj.configureInternal(ConfigureTrigger.workflow);
+                    stepResult = configureResult.exitCode;
+                    cleanupRefused = configureResult.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
                     break;
 
                 case "build":
@@ -149,7 +164,9 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    stepResult = (await prj.runBuild()).exitCode;
+                    const buildResult = await prj.runBuild();
+                    stepResult = buildResult.exitCode;
+                    cleanupRefused = isBuildDirectoryDeletionRefusal(buildResult);
 
                     break;
 
@@ -169,7 +186,9 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    stepResult = (await prj.ctest(/*fromWorkflow = */ true)).exitCode;
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(async () => {
+                        stepResult = (await prj.ctest(true /*fromWorkflow*/)).exitCode;
+                    });
 
                     break;
 
@@ -189,35 +208,36 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    stepResult = await prj.cpack(true /*fromWorkflow*/);
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(async () => {
+                        stepResult = await prj.cpack(true /*fromWorkflow*/);
+                    });
 
                     break;
             }
-            if (stepResult !== 0) {
+            if (cleanupRefused || stepResult !== 0) {
                 break;
             }
         }
 
         if (
-            newConfigurePreset?.name !== oldConfigurePreset?.name &&
+            (newConfigurePreset?.name !== oldConfigurePreset?.name ||
+                (cleanupRefused && prj.configurePreset?.name !== oldConfigurePreset?.name)) &&
             oldConfigurePreset
         ) {
-            await prj.setConfigurePreset(oldConfigurePreset?.name);
-            log.info(
-                localize(
-                    "workflow.restore.configuring",
-                    "Workflow finished. Restore the original {0} configure preset and reconfigure.",
-                    oldConfigurePreset?.name ?? ""
-                )
-            );
-            if (cleanWorkflowConfigure) {
-                await prj.configureInternal(
-                    ConfigureTrigger.workflow,
-                    [],
-                    ConfigureType.Clean
+            const restoreResult = await prj.setConfigurePreset(oldConfigurePreset.name);
+            cleanupRefused ||= restoreResult?.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
+            if (!cleanupRefused) {
+                log.info(
+                    localize(
+                        "workflow.restore.configuring",
+                        "Workflow finished. Restore the original {0} configure preset and reconfigure.",
+                        oldConfigurePreset.name
+                    )
                 );
-            } else {
-                await prj.configureInternal(ConfigureTrigger.workflow);
+                const configureResult = cleanWorkflowConfigure
+                    ? await prj.configureInternal(ConfigureTrigger.workflow, [], ConfigureType.Clean)
+                    : await prj.configureInternal(ConfigureTrigger.workflow);
+                cleanupRefused = configureResult.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
             }
         }
 
@@ -236,6 +256,10 @@ export class WorkflowDriver implements vscode.Disposable {
             await prj.setPackagePreset(oldPackagePreset.name);
         }
 
+        if (cleanupRefused) {
+            log.error(localize('workflow.cleanup.refused', 'Workflow stopped because build directory cleanup was refused.'));
+            return WorkflowDriver.cleanupRefused;
+        }
         return stepResult;
     }
 }
