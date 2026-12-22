@@ -6,6 +6,7 @@ import * as vscode from 'vscode';
 import { ConfigurationReader } from '@cmt/config';
 import { VariantManager } from '@cmt/kits/variant';
 import { StateManager } from '@cmt/state';
+import { DefaultExtensionContext } from '@test/helpers/vscodefake/extensioncontext';
 
 /**
  * Global state that behaves like the extension memento of VS Code: `update` changes the value in memory, and a
@@ -111,5 +112,31 @@ suite('Build variant state', () => {
 
         expect(later.activeVariantOptions.buildType).to.equal('MinSizeRel');
         expect(later.activeKeywordSetting?.get('buildType')).to.equal('minsize');
+    });
+});
+
+suite('Variant manager', () => {
+    test('Uses the default choices for ${variant:...} when the saved selection no longer exists', async () => {
+        const folder = vscode.workspace.workspaceFolders![0];
+        const state = new StateManager(new DefaultExtensionContext(), folder);
+        await state.setActiveVariantSettings('project', new Map([['buildType', 'removed']]), false);
+        const config = ConfigurationReader.create(folder);
+        config.updatePartial({
+            defaultVariants: {
+                buildType: {
+                    default: 'release',
+                    choices: { debug: { short: 'Debug', buildType: 'Debug' }, release: { short: 'Release', buildType: 'Release' } }
+                }
+            }
+        }, false);
+        const variants = new VariantManager(folder, state, config, false);
+        try {
+            await variants.initialize('project');
+            expect(variants.activeVariantOptions.buildType).to.eq('Release');
+            expect(variants.activeKeywordSetting?.get('buildType')).to.eq('release');
+        } finally {
+            variants.dispose();
+            config.dispose();
+        }
     });
 });
