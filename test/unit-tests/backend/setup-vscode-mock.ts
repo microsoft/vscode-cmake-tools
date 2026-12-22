@@ -5,6 +5,7 @@
  * Usage: mocha --require test/unit-tests/backend/setup-vscode-mock.ts
  */
 import * as Module from 'module';
+import * as path from 'path';
 import { Position, Range, Uri } from './vscode-mock';
 
 const originalResolveFilename = (Module as any)._resolveFilename;
@@ -18,6 +19,7 @@ const originalResolveFilename = (Module as any)._resolveFilename;
 
 const noop = () => {};
 const noopObj: any = new Proxy({}, { get: () => noop });
+const extensionPath = path.join(__dirname, '..', '..', '..');
 
 const originalLoad = (Module as any)._load;
 (Module as any)._load = function (request: string, parent: any, isMain: boolean) {
@@ -80,7 +82,9 @@ const originalLoad = (Module as any)._load;
             ThemeIcon: class {
                 constructor(public id: string) {}
             },
-            extensions: { getExtension: () => undefined }
+            extensions: {
+                getExtension: (id: string) => id === 'ms-vscode.cmake-tools' ? { extensionPath } : undefined
+            }
         };
     }
     return originalLoad.call(this, request, parent, isMain);
