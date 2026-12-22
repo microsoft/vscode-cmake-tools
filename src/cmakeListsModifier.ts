@@ -1724,9 +1724,9 @@ class ScopeSourceList extends SourceList {
                     const argPath = path.resolve(invocation.sourceDir, arg);
                     baseDirs.push(argPath);
                 }
-                if (index < args.length) {
-                    index++;
-                }
+            }
+            if (index < args.length && args[index].value === 'FILES') {
+                index++;
             }
         }
 
