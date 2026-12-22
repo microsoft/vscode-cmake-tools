@@ -1390,7 +1390,7 @@ function targetSortKeys(target: codeModel.CodeModelTarget): (number|string)[] {
     ];
 }
 
-class CommandInvocation {
+export class CommandInvocation {
     public readonly sourceDir;
     public readonly builtin;
 
@@ -1563,7 +1563,7 @@ function targetSourceListOptions(
         .filter(sourceList => sourceList.canContain(newSourceUri));
 }
 
-abstract class SourceList {
+export abstract class SourceList {
     constructor(
         public insertOffset: number,
         public invocation: CommandInvocation,
@@ -1724,9 +1724,9 @@ class ScopeSourceList extends SourceList {
                     const argPath = path.resolve(invocation.sourceDir, arg);
                     baseDirs.push(argPath);
                 }
-                if (index < args.length) {
-                    index++;
-                }
+            }
+            if (index < args.length && args[index].value === 'FILES') {
+                index++;
             }
         }
 
