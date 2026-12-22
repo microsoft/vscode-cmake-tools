@@ -667,7 +667,7 @@ suite('Build directory cleanup', () => {
         const refused = failure.endsWith('cleanup');
         const switchRefused = failure === 'preset switch cleanup';
         test(refused ? `stops a workflow and restores its preset after refused ${failure}`
-            : `continues a workflow and restores its preset after an ${failure} failure`, async () => {
+            : `stops a workflow and restores its preset after an ${failure} failure`, async () => {
             await withProjectCleanupFixture(false, async ({ sandbox, folder, build, remove }) => {
                 const original = { name: 'original' };
                 const workflowConfig = { name: 'workflow-config' };
@@ -727,8 +727,11 @@ suite('Build directory cleanup', () => {
                 try {
                     const error = sandbox.stub(vscode.window, 'showErrorMessage').resolves();
                     const exitCode = await project.workflow();
-                    for (const step of [setBuild, runBuild, setTest, runTest, setPackage, runPackage]) {
-                        expect(step.callCount).to.equal(refused ? 0 : 1);
+                    const buildCalls = failure === 'ordinary build' ? 1 : 0;
+                    expect(setBuild.callCount).to.equal(buildCalls);
+                    expect(runBuild.callCount).to.equal(buildCalls);
+                    for (const step of [setTest, runTest, setPackage, runPackage]) {
+                        expect(step.called).to.equal(false);
                     }
                     expect(configureInternal.callCount).to.equal(switchRefused ? 0 : refused ? 1 : 2);
                     if (!switchRefused) {
@@ -736,7 +739,7 @@ suite('Build directory cleanup', () => {
                     }
                     expect(select.args).to.deep.equal([[workflowConfig.name], [original.name]]);
                     expect(project.configurePreset).to.equal(original);
-                    expect(exitCode).to.equal(-1);
+                    expect(exitCode).to.equal(refused ? WorkflowDriver.cleanupRefused : buildCalls ? 17 : 1);
                     if (refused && !switchRefused) {
                         expect(error.firstCall?.args[0]).to.contain(build);
                     } else {
@@ -1037,7 +1040,7 @@ suite('Build directory cleanup', () => {
         });
     }
 
-    test('workflow commands keep the results and multi-project stopping behavior from main', async () => {
+    test('workflow commands preserve exit codes and stop at the first failed project', async () => {
         const runFirst = sinon.stub().resolves(0);
         const runNext = sinon.stub().resolves(0);
         const projects: CMakeProject[] = [runFirst, runNext].map(runWorkflow => Object.create(CMakeProject.prototype, {
@@ -1062,11 +1065,11 @@ suite('Build directory cleanup', () => {
             firstCalls: runFirst.callCount,
             nextCalls: runNext.callCount
         };
-        expect(success).to.deep.equal({ single: -1, all: -1, firstCalls: 2, nextCalls: 0 });
+        expect(success).to.deep.equal({ single: 0, all: 0, firstCalls: 2, nextCalls: 1 });
 
         runFirst.resolves(-3);
-        expect(await manager.workflow()).to.equal(0);
-        expect(await manager.workflowAll()).to.equal(-1);
+        expect(await manager.workflow()).to.equal(-3);
+        expect(await manager.workflowAll()).to.equal(-3);
         expect(runNext.calledOnce).to.equal(true);
     });
 
