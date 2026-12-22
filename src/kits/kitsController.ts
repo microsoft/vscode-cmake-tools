@@ -390,6 +390,9 @@ export class KitsController {
                 const kitChanged = chosen_kit.kit !== this.project.activeKit;
                 if (kitChanged) {
                     await this.setFolderActiveKit(chosen_kit.kit);
+                    if (this.project.activeKit?.name !== chosen_kit.kit.name) {
+                        return false;
+                    }
                     this.project.notifyOnSelectedConfigurationChanged(ConfigurationType.Kit);
                 }
 
