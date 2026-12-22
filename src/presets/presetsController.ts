@@ -216,7 +216,9 @@ export class PresetsController implements vscode.Disposable {
 
             this.project.minCMakeVersion = preset.minCMakeVersion(this.folderPath);
 
-            const refusal = this.project.configurePreset
+            // A configure preset remembered from presets mode stays set after switching to kits. Only reload it
+            // while the folder uses presets, so that the kits driver never receives it.
+            const refusal = this.project.useCMakePresets && this.project.configurePreset
                 ? await this.setConfigurePreset(this.project.configurePreset.name)
                 : undefined;
             // Don't need to set build/test presets here since they are reapplied in setConfigurePreset

@@ -525,4 +525,20 @@ suite('PresetsController callbacks passed to PresetsParser', () => {
         expect(reported.calledOnce).to.be.true;
         expect(reported.firstCall.args[1]).to.equal(error);
     });
+
+    test('does not reapply a remembered configure preset while the folder uses kits', async () => {
+        // The configure preset stays set after switching from presets to kits.
+        const setConfigurePreset = sinon.stub().resolves(undefined);
+        const project = {
+            ...createProject(),
+            useCMakePresets: false,
+            configurePreset: { name: 'test-preset' },
+            setConfigurePreset
+        } as unknown as CMakeProject;
+
+        presetsController = await PresetsController.init(project, {} as KitsController, false);
+        await presetsController.reapplyPresets();
+
+        expect(setConfigurePreset.called).to.be.false;
+    });
 });
