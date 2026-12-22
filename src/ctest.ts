@@ -9,6 +9,7 @@ import { CMakeDriver, ExecutableTarget } from '@cmt/drivers/drivers';
 import { CodeModelContent } from '@cmt/drivers/codeModel';
 import * as logging from '@cmt/logging';
 import { fs } from '@cmt/pr';
+import { CTestDiscoveryFailure } from '@cmt/ctestDiscoveryResult';
 import * as util from '@cmt/util';
 import * as nls from 'vscode-nls';
 import { testArgs, TestPreset } from '@cmt/presets/preset';
@@ -1513,7 +1514,7 @@ export class CTestDriver implements vscode.Disposable {
         if (result.retc !== 0) {
             // There was an error running CTest. Odd...
             log.error(localize('ctest.error', 'There was an error running ctest to determine available test executables'));
-            return result.retc || -3;
+            return result.retc !== null && result.retc > 0 ? result.retc : CTestDiscoveryFailure.ExecutionFailed;
         }
 
         await updateTests(result);
@@ -1532,14 +1533,14 @@ export class CTestDriver implements vscode.Disposable {
         const ctestFile = path.join(driver.binaryDir, 'CTestTestfile.cmake');
         if (!(await fs.exists(ctestFile))) {
             this.testingEnabled = false;
-            return -1;
+            return CTestDiscoveryFailure.NoTestFile;
         }
         this.testingEnabled = true;
 
         const ctestpath = await this.ws.getCTestPath(driver.cmakePathFromPreset);
         if (ctestpath === null) {
             log.info(localize('ctest.path.not.set', 'CTest path is not set'));
-            return -2;
+            return CTestDiscoveryFailure.CTestNotFound;
         }
 
         const ctestArgs = await this.getCTestArgs(driver);

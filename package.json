@@ -1017,7 +1017,8 @@
               "package",
               "workflow",
               "clean",
-              "cleanRebuild"
+              "cleanRebuild",
+              "refreshTests"
             ],
             "description": "%cmake-tools.taskDefinitions.properties.command.description%"
           },

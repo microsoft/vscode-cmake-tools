@@ -1,5 +1,6 @@
 import { CTestDriver, readTestResultsFile, searchOutputForFailures, getMinimalRegexFragments, getTestFailureMessage } from "@cmt/ctest";
 import { CodeModelContent } from "@cmt/drivers/codeModel";
+import { refreshTestsTaskExitCode } from "@cmt/ctestDiscoveryResult";
 import { expect, getTestResourceFilePath } from "@test/util";
 import * as fs from "fs";
 import * as os from "os";
@@ -45,6 +46,21 @@ suite('CTest test', () => {
         expect(result!.site.testing.test[0].status).to.eq('passed');
         expect(result!.site.testing.test[1].name).to.eq('test2');
         expect(result!.site.testing.test[1].status).to.eq('failed');
+    });
+
+    test('a failed or terminated CTest process is not mistaken for a missing test file', async () => {
+        const ctestDriver = new CTestDriver({} as any);
+        for (const retc of [-1, null]) {
+            const driver = {
+                binaryDir: 'build',
+                getCTestCommandEnvironment: async () => ({}),
+                executeCommand: () => ({ result: Promise.resolve({ retc }) })
+            };
+            const result = await ctestDriver.extractTestsCommand(driver as any, 'ctest', ['-N'], async () => {
+                expect.fail('No results should be published for a failed process');
+            });
+            expect(refreshTestsTaskExitCode(result)).to.eq(-1);
+        }
     });
 
     test('CTest enabled, but no tests', async () => {

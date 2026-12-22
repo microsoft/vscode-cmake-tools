@@ -16,6 +16,7 @@ import * as telemetry from '@cmt/telemetry';
 import * as util from '@cmt/util';
 import * as expand from '@cmt/expand';
 import { mergeBuildArgs } from '@cmt/taskArgs';
+import { refreshTestsTaskExitCode } from '@cmt/ctestDiscoveryResult';
 import { CommandResult } from 'vscode-cmake-tools';
 import { CompileOutputConsumer } from '@cmt/diagnostics/build';
 import collections from '@cmt/diagnostics/collections';
@@ -39,7 +40,7 @@ export function activeProjectBelongsToFolder(activeProject: CMakeProject | undef
 export interface CMakeTaskDefinition extends vscode.TaskDefinition {
     type: string;
     label: string;
-    command: string; // Command is either "build", "configure", "install", "test", "package" or "workflow".
+    command: string;
     targets?: string[]; // only in "build" command
     preset?: string;
     args?: string[]; // additional cmake --build arguments for build-based commands
@@ -64,7 +65,8 @@ export enum CommandType {
     package = "package",
     workflow = "workflow",
     clean = "clean",
-    cleanRebuild = "cleanRebuild"
+    cleanRebuild = "cleanRebuild",
+    refreshTests = "refreshTests"
 }
 
 const localizeCommandType = (cmd: CommandType): string => {
@@ -92,6 +94,9 @@ const localizeCommandType = (cmd: CommandType): string => {
         }
         case CommandType.cleanRebuild: {
             return localize("clean.rebuild", "clean rebuild");
+        }
+        case CommandType.refreshTests: {
+            return localize("refresh.tests", "Refresh Tests");
         }
         default: {
             return "";
@@ -192,6 +197,7 @@ export class CMakeTaskProvider implements vscode.TaskProvider {
             result.push(await CMakeTaskProvider.provideTask(CommandType.build, project.workspaceFolder, project.useCMakePresets, targets));
             result.push(await CMakeTaskProvider.provideTask(CommandType.install, project.workspaceFolder, project.useCMakePresets));
             result.push(await CMakeTaskProvider.provideTask(CommandType.test, project.workspaceFolder, project.useCMakePresets));
+            result.push(await CMakeTaskProvider.provideTask(CommandType.refreshTests, project.workspaceFolder, project.useCMakePresets));
             result.push(await CMakeTaskProvider.provideTask(CommandType.package, project.workspaceFolder, project.useCMakePresets));
             result.push(await CMakeTaskProvider.provideTask(CommandType.workflow, project.workspaceFolder, project.useCMakePresets));
             result.push(await CMakeTaskProvider.provideTask(CommandType.clean, project.workspaceFolder, project.useCMakePresets));
@@ -207,23 +213,19 @@ export class CMakeTaskProvider implements vscode.TaskProvider {
             log.error(localize("project.not.found", 'Project not found.'));
         }
         let buildTargets: string[] | undefined;
-        let preset: string | undefined;
         if (commandType === CommandType.build || commandType === CommandType.cleanRebuild) {
             buildTargets = targets;
-        }
-        if (presetName) {
-            preset = presetName;
-        } else if (useCMakePresets) {
-            preset = getDefaultPresetNameForProject(project, commandType);
         }
 
         const definition: CMakeTaskDefinition = {
             type: CMakeTaskProvider.CMakeScriptType,
             label: CMakeTaskProvider.CMakeSourceStr + ": " + taskName,
             command: commandType,
-            targets: buildTargets,
-            preset: preset
+            targets: buildTargets
         };
+        if (commandType !== CommandType.refreshTests) {
+            definition.preset = presetName || (useCMakePresets ? getDefaultPresetNameForProject(project, commandType) : undefined);
+        }
         // Add the workspace folder name to the task label if it is defined. This is to differentiate between tasks with the same name in different workspaces.
         if (workspaceFolder !== undefined) {
             definition.label = `${workspaceFolder.name}: ${definition.label}`;
@@ -418,6 +420,9 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
             case CommandType.test:
                 await this.runTestTask();
                 break;
+            case CommandType.refreshTests:
+                await this.runRefreshTestsTask();
+                break;
             case CommandType.package:
                 await this.runPackageTask();
                 break;
@@ -439,6 +444,7 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
 
     private _process: proc.Subprocess | undefined = undefined;
     async close(): Promise<void> {
+        this.finishRefreshTestsTask(-1);
         if (this._process) {
             if (this._process.child) {
                 await util.termProc(this._process.child);
@@ -505,7 +511,7 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
      *
      * @returns The CMake project for the current workspace folder if the workspace folder is defined, otherwise the active project.
      */
-    private async getProject(): Promise<CMakeProject | undefined> {
+    private async getProject(closeOnFailure = true): Promise<CMakeProject | undefined> {
         let project: CMakeProject | undefined = getActiveProject();
         if (this.workspaceFolder !== undefined) {
             this.writeEmitter.fire(localize("workspace.is", "Workspace is {0}", this.workspaceFolder.uri.fsPath + endOfLine));
@@ -518,7 +524,9 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
         if (!project) {
             log.debug(localize("cmake.tools.not.found", 'CMake Tools not found.'));
             this.writeEmitter.fire(localize("task.failed", "Task failed.") + endOfLine);
-            this.closeEmitter.fire(-1);
+            if (closeOnFailure) {
+                this.closeEmitter.fire(-1);
+            }
         }
         return project;
     }
@@ -748,6 +756,44 @@ export class CustomBuildTaskTerminal extends proc.CommandConsumer implements vsc
             log.debug(localize("cmake.driver.not.found", 'CMake driver not found.'));
             this.writeEmitter.fire(localize("test.failed", "CTest run failed.") + endOfLine);
             this.closeEmitter.fire(-1);
+        }
+    }
+
+    private refreshTestsTaskActive = false;
+
+    private finishRefreshTestsTask(exitCode: number): void {
+        if (this.refreshTestsTaskActive) {
+            this.refreshTestsTaskActive = false;
+            this.closeEmitter.fire(exitCode);
+        }
+    }
+
+    private async runRefreshTestsTask(): Promise<void> {
+        this.refreshTestsTaskActive = true;
+        this.writeEmitter.fire(localize('refresh.tests.started', 'Refresh Tests task started...') + endOfLine);
+        if (this.preset !== undefined) {
+            this.writeEmitter.fire(localize('refresh.tests.preset.unsupported', 'The Refresh Tests task uses the project\'s active presets or kit and variant. Remove the "preset" property from the task.') + endOfLine);
+            this.finishRefreshTestsTask(-1);
+            return;
+        }
+
+        try {
+            const project = await this.getProject(false);
+            if (!project || !this.refreshTestsTaskActive) {
+                this.finishRefreshTestsTask(-1);
+                return;
+            }
+            telemetry.logEvent('task', { taskType: CommandType.refreshTests, useCMakePresets: String(project.useCMakePresets) });
+            const exitCode = refreshTestsTaskExitCode(await project.refreshTests());
+            if (this.refreshTestsTaskActive) {
+                this.writeEmitter.fire(localize('refresh.tests.finished', 'Refresh Tests finished with return code {0}', exitCode) + endOfLine);
+            }
+            this.finishRefreshTestsTask(exitCode);
+        } catch (e) {
+            if (this.refreshTestsTaskActive) {
+                this.writeEmitter.fire(localize('refresh.tests.failed', 'Refresh Tests failed: {0}', String(e)) + endOfLine);
+            }
+            this.finishRefreshTestsTask(-1);
         }
     }
 
