@@ -77,6 +77,36 @@ suite('Cache test', () => {
         expect(entries.get('CMAKE_EDIT_COMMAND')!.advanced).to.be.false;
         expect(entries.get('AFTER_MODIFIED')!.helpString).to.eq('');
     });
+    test('Property suffixes on ordinary cache entries do not change another variable', () => {
+        const entries = CMakeCache.parseCache([
+            'FEATURE:STRING=hello',
+            '//Advanced feature switch',
+            'FEATURE-ADVANCED:BOOL=ON',
+            'FEATURE-MODIFIED:STRING=x',
+            'FEATURE-STRINGS:STRING=red;blue',
+            '//Other setting',
+            'NEXT:STRING=next'
+        ].join('\n'));
+
+        expect(entries.get('FEATURE-ADVANCED')!.type).to.eq(CacheEntryType.Bool);
+        expect(entries.get('FEATURE-MODIFIED')!.value).to.eq('x');
+        expect(entries.get('FEATURE-STRINGS')!.value).to.eq('red;blue');
+        expect(entries.get('FEATURE')!.advanced).to.be.false;
+        expect(entries.get('FEATURE')!.choices).to.deep.eq([]);
+        expect(entries.get('NEXT')!.helpString).to.eq('Other setting');
+    });
+    test('Internal property records still apply to the base variable', () => {
+        const entries = CMakeCache.parseCache([
+            'FEATURE:STRING=red',
+            'FEATURE-ADVANCED:INTERNAL=1',
+            'FEATURE-STRINGS:INTERNAL=red;blue',
+            'FEATURE-MODIFIED:INTERNAL=1'
+        ].join('\n'));
+
+        expect(entries.size).to.eq(1);
+        expect(entries.get('FEATURE')!.advanced).to.be.true;
+        expect(entries.get('FEATURE')!.choices).to.deep.eq(['red', 'blue']);
+    });
     test('Read cache entry with double quotes because of colon', async () => {
         const str = "\"FIRSTPART:SECONDPART\":STRING=value";
         const entries = CMakeCache.parseCache(str);
