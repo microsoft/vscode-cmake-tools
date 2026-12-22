@@ -12,6 +12,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import * as proc from '@cmt/proc';
 import { CodeModelContent } from '@cmt/drivers/codeModel';
+import { isAbsoluteHostPath } from '@cmt/drivers/buildDirectoryGuard';
 import {
     BadHomeDirectoryError,
     CMakeDriver,
@@ -54,7 +55,7 @@ import { shouldUsePinnedVsInstanceCMake, vsBundledCMakePath } from '@cmt/vsInsta
 import { ProjectController } from '@cmt/projectController';
 import { MessageItem } from 'vscode';
 import { DebugTrackerFactory, DebuggerInformation, getDebuggerPipeName } from '@cmt/debug/cmakeDebugger/debuggerConfigureDriver';
-import { NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
+import { BuildDirectoryDeletionError, isBuildDirectoryDeletionRefusal, NamedTarget, RichTarget, FolderTarget } from '@cmt/drivers/cmakeDriver';
 
 import { CommandResult, ConfigurationType } from 'vscode-cmake-tools';
 
@@ -393,7 +394,7 @@ export class CMakeProject {
     /**
      * Presets are loaded by PresetsController, so this function should only be called by PresetsController.
      */
-    async setConfigurePreset(configurePreset: string | null) {
+    async setConfigurePreset(configurePreset: string | null): Promise<ConfigureResult | undefined> {
         const previousGenerator = this.configurePreset?.generator;
         const drv = await this.cmakeDriver;  // Use only an existing driver, do not create one
 
@@ -424,9 +425,16 @@ export class CMakeProject {
                     await this.workspaceContext.state.setConfigurePresetName(this.folderName, configurePreset, this.isMultiProjectFolder);
                     this.statusMessage.set(localize('ready.status', 'Ready'));
                 } catch (error: any) {
+                    if (error instanceof BuildDirectoryDeletionError) {
+                        log.error(error.message);
+                    }
                     void vscode.window.showErrorMessage(localize('unable.to.set.config.preset', 'Unable to set configure preset {0}.', `"${error}"`));
                     this.statusMessage.set(localize('error.on.switch.config.preset', 'Error on switch of configure preset ({0})', error.message));
                     this.cmakeDriver = Promise.resolve(null);
+                    if (error instanceof BuildDirectoryDeletionError && error.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
+                        await this.resetPresets(null);
+                        return { exitCode: -1, resultType: error.resultType, stderr: error.message };
+                    }
                     await this.resetPresets(drv);
                 }
             } else {
@@ -967,6 +975,8 @@ export class CMakeProject {
         this.recheckDriverOperations?.();
     }
     private _cmakeDriver: Promise<CMakeDriver | null> = Promise.resolve(null);
+    // An active recovery has no generation a new prompt can claim.
+    private cacheRecoveryGeneration: object | undefined = {};
 
     /**
      * This object manages the CMake Cache Editor GUI
@@ -980,11 +990,13 @@ export class CMakeProject {
         return this.disposeEmitter.event;
     }
     private readonly disposeEmitter = new vscode.EventEmitter<void>();
+    private isDisposed = false;
 
     /**
      * Dispose the instance
      */
     dispose() {
+        this.isDisposed = true;
         log.debug(localize({key: 'disposing.extension', comment: ["'CMake Tools' shouldn't be localized"]}, 'Disposing CMake Tools extension'));
         this.disposed = true;
         this.recheckDriverOperations?.();
@@ -1014,6 +1026,7 @@ export class CMakeProject {
      * Dispose of the extension asynchronously.
      */
     async asyncDispose() {
+        this.isDisposed = true;
         collections.reset();
         const drv = await this.cmakeDriver;
         if (drv) {
@@ -1362,6 +1375,8 @@ export class CMakeProject {
             this.statusMessage.set(localize('ready.status', 'Ready'));
         }
 
+        drv.getProjectSourceDirectories = () => this.getLoadedSourceDirectories();
+
         // Set variant in driver when not using presets
         if (!this.useCMakePresets) {
             // Make sure the variant manager is initialized first
@@ -1391,6 +1406,12 @@ export class CMakeProject {
 
         // All set up. Fulfill the driver promise.
         return drv;
+    }
+
+    private getLoadedSourceDirectories(): string[] {
+        return this.projectController?.getAllCMakeProjects()
+            .filter(project => project.workspaceFolder.uri.scheme === 'file' || isAbsoluteHostPath(project.sourceDir))
+            .map(project => project.sourceDir) ?? [];
     }
 
     public getConfigurationReader(): ConfigurationReader {
@@ -1765,6 +1786,9 @@ export class CMakeProject {
                     await this.workspaceContext.state.setActiveKitName(this.folderName, kit.name, this.isMultiProjectFolder);
                     this.statusMessage.set(localize('ready.status', 'Ready'));
                 } catch (error: any) {
+                    if (error instanceof BuildDirectoryDeletionError) {
+                        log.error(error.message);
+                    }
                     void vscode.window.showErrorMessage(localize('unable.to.set.kit', 'Unable to set kit {0}.', `"${error.message}"`));
                     this.statusMessage.set(localize('error.on.switch.status', 'Error on switch of kit ({0})', error.message));
                     this.cmakeDriver = Promise.resolve(null);
@@ -1880,6 +1904,10 @@ export class CMakeProject {
                 } catch (e: any) {
                     this.cmakeDriver = Promise.resolve(null);
                     if (e instanceof BadHomeDirectoryError) {
+                        const recoveryGeneration = this.cacheRecoveryGeneration;
+                        if (!recoveryGeneration) {
+                            return null;
+                        }
                         void vscode.window
                             .showErrorMessage(
                                 localize('source.directory.does.not.match', 'The source directory {0} does not match the source directory in the CMake cache: {1}.  You will need to run a clean-configure to configure this project.', `"${e.expecting}"`, e.cached),
@@ -1890,17 +1918,16 @@ export class CMakeProject {
                                 if (chosen) {
                                     // There was only one choice: to clean-configure
                                     rollbar.invokeAsync(localize('clean.reconfigure.after.bad.home.dir', 'Clean reconfigure after bad home dir'), async () => {
-                                        try {
-                                            await fs.unlink(e.badCachePath);
-                                        } catch (e2: any) {
-                                            log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, e2));
+                                        // A notification can outlive its project or an earlier recovery.
+                                        if (this.isDisposed || recoveryGeneration !== this.cacheRecoveryGeneration) {
+                                            return;
                                         }
+                                        this.cacheRecoveryGeneration = undefined;
                                         try {
-                                            await fs.rmdir(path.join(path.dirname(e.badCachePath), 'CMakeFiles'));
-                                        } catch (e2: any) {
-                                            log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, e2));
+                                            await this.recoverFromBadHomeDirectory(e);
+                                        } finally {
+                                            this.cacheRecoveryGeneration = {};
                                         }
-                                        await this.cleanConfigure(ConfigureTrigger.badHomeDir);
                                     });
                                 }
                             });
@@ -1918,6 +1945,57 @@ export class CMakeProject {
 
             return this.cmakeDriver;
         });
+    }
+
+    private async recoverFromBadHomeDirectory(e: BadHomeDirectoryError) {
+        const buildDirectory = path.dirname(e.badCachePath);
+        if (this.workspaceContext.config.deleteBuildDirOnCleanConfigure) {
+            const currentSourceDirectory = this.sourceDir;
+            if (util.platformNormalizePath(currentSourceDirectory) !== util.platformNormalizePath(e.expecting)) {
+                new BuildDirectoryDeletionError(localize(
+                    'build.directory.deletion.source.changed', 'Cannot delete build directory "{0}" because the source directory changed. Run configure again for the current project.', buildDirectory
+                )).report();
+                return;
+            }
+            const protectedSources = this.getLoadedSourceDirectories();
+            if (isAbsoluteHostPath(e.cached)) {
+                protectedSources.push(e.cached);
+            }
+            try {
+                await CMakeDriver.deleteBuildDirectory(buildDirectory, currentSourceDirectory, this.workspaceFolder.uri.fsPath, {
+                    additionalProtectedDirectories: protectedSources,
+                    isCancelled: () => this.isDisposed
+                });
+            } catch (error) {
+                if (error instanceof BuildDirectoryDeletionError) {
+                    if (!this.isDisposed) {
+                        error.report();
+                    }
+                    return;
+                }
+                throw error;
+            }
+            if (!this.isDisposed) {
+                await this.configureInternal(ConfigureTrigger.badHomeDir);
+            }
+            return;
+        }
+        try {
+            await fs.unlink(e.badCachePath);
+        } catch (error) {
+            log.error(localize('failed.to.remove.bad.cache.file', 'Failed to remove bad cache file: {0} {1}', e.badCachePath, String(error)));
+        }
+        if (this.isDisposed) {
+            return;
+        }
+        try {
+            await fs.rmdir(path.join(buildDirectory, 'CMakeFiles'));
+        } catch (error) {
+            log.error(localize('failed.to.remove.cmakefiles.for.cache', 'Failed to remove CMakeFiles for cache: {0} {1}', e.badCachePath, String(error)));
+        }
+        if (!this.isDisposed) {
+            await this.cleanConfigure(ConfigureTrigger.badHomeDir);
+        }
     }
 
     /**
@@ -2422,8 +2500,9 @@ export class CMakeProject {
      *   reapplied if cmake.configureOnEdit is also enabled.  Pass false for
      *   explicit-configure paths where the user expects presets to be refreshed
      *   regardless of that setting (see #4792).
+     * @returns Whether to continue, or the cleanup refusal if reapplying the preset was blocked.
      */
-    async maybeAutoSaveAll(showCommandOnly?: boolean, requireConfigureOnEdit: boolean = true): Promise<boolean> {
+    async maybeAutoSaveAll(showCommandOnly?: boolean, requireConfigureOnEdit: boolean = true): Promise<boolean | ConfigureResult> {
         // Snapshot dirty preset state *before* saving so we can report it back.
         // After saveAll() the dirty flags will be cleared.
         const hadDirtyPresets = this.useCMakePresets && this.haveUnsavedPresetFileChanges();
@@ -2493,14 +2572,14 @@ export class CMakeProject {
             // Without this, the async file-watcher may not have completed yet
             // (see #4502).  The configureOnEdit gate is skipped for explicit-
             // configure paths (requireConfigureOnEdit=false) — see #4792.
-            if (hadDirtyPresets && (!requireConfigureOnEdit || this.workspaceContext.config.configureOnEdit)) {
-                await this.presetsController.reapplyPresets();
-            }
+            const refusal = hadDirtyPresets && (!requireConfigureOnEdit || this.workspaceContext.config.configureOnEdit)
+                ? await this.presetsController.reapplyPresets()
+                : undefined;
             // Resume normal file-watcher behavior now that the explicit reapply
             // (if any) has completed.  This is a no-op when hadDirtyPresets was false.
             this.presetsController.suppressWatcherReapply = false;
 
-            return true;
+            return refusal ?? true;
         } finally {
             this._suppressCMakeFileReconfigure = false;
         }
@@ -2532,8 +2611,9 @@ export class CMakeProject {
         // configure, we should always pick up just-saved preset changes
         // regardless of configureOnEdit (which only controls *automatic*
         // reconfigure on edit). See #4792.
-        if (!await this.maybeAutoSaveAll(type === ConfigureType.ShowCommandOnly, false)) {
-            return { exitCode: -1, resultType: ConfigureResultType.Other };
+        const saveResult = await this.maybeAutoSaveAll(type === ConfigureType.ShowCommandOnly, false);
+        if (saveResult !== true) {
+            return saveResult || { exitCode: -1, resultType: ConfigureResultType.Other };
         }
         if (!this.useCMakePresets) {
             if (!this.activeKit) {
@@ -2561,7 +2641,7 @@ export class CMakeProject {
         const consumer = new CMakeOutputConsumer(this.sourceDir, cmakeLogger);
         const result = await cb(consumer);
         result.stdout = consumer.stdout;
-        result.stderr = consumer.stderr;
+        result.stderr = consumer.stderr || result.stderr || '';
         populateCollection(collections.cmake, consumer.diagnostics);
         return result;
     }
@@ -2622,8 +2702,9 @@ export class CMakeProject {
             return null;
         }
         // First, save open files and conditionally reapply dirty presets
-        if (!await this.maybeAutoSaveAll()) {
-            return { exitCode: -1 };
+        const saveResult = await this.maybeAutoSaveAll();
+        if (saveResult !== true) {
+            return saveResult || { exitCode: -1 };
         }
         if (await this.needsReconfigure()) {
             return this.configureInternal(ConfigureTrigger.compilation, [], ConfigureType.Normal, undefined, cancellationToken);
@@ -2766,6 +2847,9 @@ export class CMakeProject {
         if (configResult === null) {
             throw new Error(localize('unable.to.configure', 'Build failed: Unable to configure the project'));
         } else if (configResult.exitCode !== 0) {
+            if (isBuildDirectoryDeletionRefusal(configResult)) {
+                return configResult;
+            }
             return {
                 exitCode: configResult.exitCode,
                 stdout: configResult.stdout,
@@ -3375,7 +3459,11 @@ export class CMakeProject {
         // output channel for its implicit pre-build; build failures still surface via showChannel(true).
         const buildResult = await this.build(buildTargets, false, false, undefined, isAutomatic);
         if (buildResult.exitCode !== 0) {
-            throw new Error(localize('build.failed', 'Build failed.'));
+            const message = localize('build.failed', 'Build failed.');
+            if (fromWorkflow && isBuildDirectoryDeletionRefusal(buildResult)) {
+                throw new BuildDirectoryDeletionError(buildResult.stderr || message, buildResult.resultType);
+            }
+            throw new Error(message);
         }
 
         const drv = await this.getCMakeDriverInstance();
@@ -3393,10 +3481,12 @@ export class CMakeProject {
 
     async cpack(fromWorkflow: boolean = false): Promise<number> {
         this.isBusy.set(true);
-        const drv = await this.preTest(fromWorkflow);
-        const retc = await this.cPackageController.runCPack(drv);
-        this.isBusy.set(false);
-        return retc;
+        try {
+            const drv = await this.preTest(fromWorkflow);
+            return await this.cPackageController.runCPack(drv);
+        } finally {
+            this.isBusy.set(false);
+        }
     }
 
     async workflow(): Promise<number> {
@@ -3409,7 +3499,7 @@ export class CMakeProject {
         }
 
         // We shouldn't set isBusy here, because the workflow is composed of phases that each set this flag.
-        return (await this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset)) ? 0 : -1;
+        return this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
     }
 
     async revealTestExplorer() {
@@ -3946,7 +4036,7 @@ export class CMakeProject {
         // reconfiguration is needed.  This mirrors the logic in ensureConfigured()
         // and doConfigure() so that unsaved changes to included preset files are
         // picked up for debug/launch paths as well (see #4502).
-        if (!await this.maybeAutoSaveAll()) {
+        if (await this.maybeAutoSaveAll() !== true) {
             return null;
         }
 
