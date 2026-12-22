@@ -275,6 +275,50 @@ suite('Preset tests', () => {
         expect(args).to.not.include('--parallel');
     });
 
+    test('buildArgs omits --target for an empty target list', () => {
+        const preset: any = {
+            name: 'test',
+            __binaryDir: '/path/to/build',
+            __targets: []
+        };
+        expect(buildArgs(preset)).to.deep.eq([
+            '--build', '/path/to/build'
+        ]);
+    });
+
+    test('buildArgs omits --target for an empty target string', () => {
+        const preset: any = {
+            name: 'test',
+            __binaryDir: '/path/to/build',
+            __targets: ''
+        };
+        expect(buildArgs(preset)).to.deep.eq([
+            '--build', '/path/to/build'
+        ]);
+    });
+
+    test('buildArgs omits --target for an array with an empty target', () => {
+        const preset: any = {
+            name: 'test',
+            __binaryDir: '/path/to/build',
+            __targets: ['']
+        };
+        expect(buildArgs(preset)).to.deep.eq([
+            '--build', '/path/to/build'
+        ]);
+    });
+
+    test('buildArgs filters empty target names', () => {
+        const preset: any = {
+            name: 'test',
+            __binaryDir: '/path/to/build',
+            __targets: ['app', '']
+        };
+        expect(buildArgs(preset)).to.deep.eq([
+            '--build', '/path/to/build', '--target', 'app'
+        ]);
+    });
+
     test('VS dev env auto-detection probes cl for Ninja presets without explicit compilers', () => {
         const autoDetection = getVsDevEnvAutoDetectionInfo({
             name: 'test',
