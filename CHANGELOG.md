@@ -38,6 +38,7 @@ Bug Fixes:
 - Fix "CMake: Run Workflow for All Projects" stopping after the first successful project and "CMake: Run Workflow" returning a failure code after a successful workflow. [#5198](https://github.com/microsoft/vscode-cmake-tools/issues/5198) [@mangeshraut712](https://github.com/mangeshraut712)
 - Keep ordinary cache variables ending in `-ADVANCED`, `-MODIFIED` or `-STRINGS` visible as separate entries. [#5264](https://github.com/microsoft/vscode-cmake-tools/issues/5264) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix high CPU usage and freezes when reapplying a configure preset from a deep `include` hierarchy. [#4828](https://github.com/microsoft/vscode-cmake-tools/issues/4828)
+- Fix duplicate tests in the Testing view after changing `cmake.ctest.testSuiteDelimiter` and refreshing tests. [#5210](https://github.com/microsoft/vscode-cmake-tools/issues/5210) [@mangeshraut712](https://github.com/mangeshraut712)
 
 ## 1.25.10
 
