@@ -37,6 +37,11 @@ export type TouchBarOptionVisibility = "default" | "hidden";
 export type UseCMakePresets = 'always' | 'never' | 'auto';
 export type UseVsDeveloperEnvironment = 'always' | 'never' | 'auto';
 
+export interface CoverageRunner {
+    command: string;
+    args?: string[];
+}
+
 export interface AdvancedTouchBarConfig {
     configure?: TouchBarOptionVisibility;
     build?: TouchBarOptionVisibility;
@@ -259,6 +264,7 @@ export interface ExtensionConfigurationSettings {
     preRunCoverageTarget: string | null;
     postRunCoverageTarget: string | null;
     coverageInfoFiles: string[];
+    coverageRunner: CoverageRunner | null;
     useFolderPropertyInBuildTargetDropdown: boolean;
     setBuildTargetSameAsLaunchTarget: boolean;
     additionalBuildProblemMatchers: BuildProblemMatcherConfig[];
@@ -691,6 +697,10 @@ export class ConfigurationReader implements vscode.Disposable {
         return this.configData.coverageInfoFiles;
     }
 
+    get coverageRunner(): CoverageRunner | null {
+        return this.configData.coverageRunner;
+    }
+
     get useFolderPropertyInBuildTargetDropdown(): boolean {
         return this.configData.useFolderPropertyInBuildTargetDropdown;
     }
@@ -787,6 +797,7 @@ export class ConfigurationReader implements vscode.Disposable {
         preRunCoverageTarget: new vscode.EventEmitter<string | null>(),
         postRunCoverageTarget: new vscode.EventEmitter<string | null>(),
         coverageInfoFiles: new vscode.EventEmitter<string[]>(),
+        coverageRunner: new vscode.EventEmitter<CoverageRunner | null>(),
         useFolderPropertyInBuildTargetDropdown: new vscode.EventEmitter<boolean>(),
         additionalBuildProblemMatchers: new vscode.EventEmitter<BuildProblemMatcherConfig[]>(),
         shell: new vscode.EventEmitter<string | null>(),

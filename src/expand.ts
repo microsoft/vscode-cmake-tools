@@ -36,6 +36,7 @@ interface RequiredExpansionContextVars {
 
 export interface KitContextVars extends RequiredExpansionContextVars {
     [key: string]: string;
+    buildDirectory: string;
     buildType: string;
     buildKit: string;
     buildKitVendor: string;

@@ -34,6 +34,7 @@ Options that support substitution, in the table below, allow variable references
 | `cmake.preConfigureTask`| If not `null`, the task with this name is executed before CMake configures. |  `null` (do not run any task) | yes |
 | `cmake.postConfigureTask`| If not `null`, the task with this name is executed whenever CMake successfully configures. |  `null` (do not run any task) | yes |
 | `cmake.coverageInfoFiles` | LCOV coverage info files to be processed after running tests with coverage using the test explorer. | `[]` | yes |
+| `cmake.coverageRunner` | Optional external runner for CTest in Test Explorer coverage runs. See [coverage runner protocol](#coverage-runner-protocol). | `null` | yes |
 | `cmake.cpackArgs` | An array of additional arguments to pass to cpack. | `[]` | yes |
 | `cmake.cpackEnvironment` | An object containing `key:value` pairs of environment variables, which will be available when running cpack. | `{}` | yes |
 | `cmake.cpackPath` | Path to cpack executable. | `null` | no |
@@ -108,6 +109,49 @@ Options that support substitution, in the table below, allow variable references
 | `cmake.useCMakePresets` | Controls when to use CMake presets. | `auto` | no |
 | `cmake.useVsDeveloperEnvironment` | Controls when to use Visual Studio Developer Environment for building. | `auto` | no |
 
+## Coverage runner protocol
+
+`cmake.coverageRunner` wraps CTest only for the Test Explorer's **Run Tests with Coverage** profile. Set it to `null` (the default) to retain the existing behavior. Normal test runs, discovery, and debugging do not use it. It applies to both kits and presets, using the selected project's CTest environment and build directory.
+
+For example:
+
+```json
+"cmake.coverageRunner": {
+    "command": "node",
+    "args": ["${workspaceFolder}/tools/coverage-runner.js"]
+}
+```
+
+The extension starts `command` with `args`, followed by the CTest executable and its complete argument list as individual arguments. The runner must invoke that executable exactly once, preserve its working directory and environment, and forward its standard output and standard error. The working directory is the CMake build directory. The environment is the same as for CTest, with these additional variables:
+
+- `CMAKE_TOOLS_COVERAGE_TEST_NAMES`: JSON array of selected CTest names for this invocation. In parallel mode these are candidates and may be further filtered by the test preset.
+- `CMAKE_TOOLS_COVERAGE_RESULT`: path to a fresh, temporary JSON result file.
+
+After CTest and the collector finish, the runner must write a UTF-8 JSON object to that path with integer `ctestExitCode` and `collectorExitCode` fields, then exit with code 0. Use `null` for `ctestExitCode` if CTest could not complete. A nonzero collector exit code must include missing or invalid collector output. A nonzero runner process exit, missing or invalid result file, or inability to start CTest is reported as a runner error. CTest's exit code and its normal `Testing/.../Test.xml` results are used independently of the collector status; failed tests remain visible in Test Explorer. If both tools fail, report both outcomes. The runner must wait for CTest and the collector to finish before writing the final result. It must not place other files in the result file's temporary directory.
+
+To preserve completed test results if the runner fails while finalizing collection, it may first write `{"ctestExitCode": <integer>, "collectorExitCode": null}` immediately after CTest completes, then replace it with the final report. This intermediate report is accepted only when the runner fails. A reported CTest exit code also attests that `Testing/.../Test.xml` belongs to this invocation. CMake Tools trusts this assertion because filesystem timestamps cannot reliably distinguish identical rewrites; an incorrect report can therefore cause stale results to be displayed. Without a readable report, CMake Tools attempts to recover completed results when their path or file metadata changed during this invocation. This is a heuristic: another process may have changed the results, or a rewrite may not change the observed metadata.
+
+The following minimal runner demonstrates the protocol without collecting coverage. Replace the direct CTest invocation with your collector integration and report the collector's actual status; a collector that cannot expose both statuses needs an adapter that can.
+
+```javascript
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+
+const [ctest, ...args] = process.argv.slice(2);
+const result = spawnSync(ctest, args, { stdio: 'inherit' });
+if (result.error) {
+    console.error(result.error);
+}
+fs.writeFileSync(process.env.CMAKE_TOOLS_COVERAGE_RESULT, JSON.stringify({
+    ctestExitCode: result.status,
+    collectorExitCode: 0
+}));
+```
+
+The existing pre-coverage target runs before the tests. After successful runner execution, the post-coverage target and configured `cmake.coverageInfoFiles` are processed as usual. Unreadable files, files with no parsed coverage data (including files containing only empty source sections), and parser errors are reported as errors; no coverage from the project is published if processing a configured file fails. Reports containing zero-hit coverage are not considered empty. CMake Tools relies on its existing LCOV parser and does not independently validate the report. The collector or adapter is responsible for reporting missing or invalid output. Only LCOV is displayed by CMake Tools. Runner or collector errors skip post-processing for the affected project and are reported in the output and an error notification; other projects continue. Test failures do not by themselves prevent coverage post-processing.
+
+On cancellation, CMake Tools attempts to terminate the runner's process tree and skips runner result processing; runners must keep their collector and CTest processes within that tree. On POSIX, processes that ignore the interrupt may continue running. On Windows, termination is requested with `taskkill` but its completion is not awaited. Cancellation and output-stream shutdown are bounded, but detached, already orphaned, or otherwise unkillable processes cannot be guaranteed to stop. Pre- and post-coverage targets are not cleanup guarantees: the runner must manage its own resources and must not rely on either target running after cancellation or an error. The result file is temporary and no marker is retained for later runs.
+
 ## Variable substitution
 
 Some settings support the replacement of special values in their string value by using a `${variable}` syntax.
@@ -133,6 +177,7 @@ The following built-in variables are expanded in supported `cmake.*` settings on
 |`${workspaceFolder}` | The full path to the workspace root directory. |
 |`${sourceDirectory}` | The full path to the root CMakeLists.txt. (not substituted for `cmake.sourceDirectory`, `cmake.cmakePath`, `cmake.ctestPath`, or in Kits) |
 |`${workspaceRootFolderName}`| The name of the leaf directory in the workspace directory path.|
+|`${buildDirectory}`| The full path to the active CMake binary/build directory. This follows the currently selected configure preset or configured build directory.|
 |`${buildType}`|The current CMake build type. For example: `Debug`, `Release`, `MinSizeRel`, `RelWithDebInfo`|
 |`${buildKit}`| The current CMake kit full name. For example: `GCC 7.3.0`|
 |`${buildKitVendor}`| The current CMake kit vendor name. Possible values: `GCC`, `MSVC`, `Clang` and so on|

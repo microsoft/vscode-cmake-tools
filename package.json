@@ -4240,6 +4240,27 @@
           "description": "%cmake-tools.configuration.cmake.coverageInfoFiles.description%",
           "scope": "resource"
         },
+        "cmake.coverageRunner": {
+          "type": ["object", "null"],
+          "default": null,
+          "description": "%cmake-tools.configuration.cmake.coverageRunner.description%",
+          "scope": "resource",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1,
+              "description": "%cmake-tools.configuration.cmake.coverageRunner.command.description%"
+            },
+            "args": {
+              "type": "array",
+              "items": { "type": "string" },
+              "default": [],
+              "description": "%cmake-tools.configuration.cmake.coverageRunner.args.description%"
+            }
+          }
+        },
         "cmake.useFolderPropertyInBuildTargetDropdown": {
             "type": "boolean",
             "default": false,

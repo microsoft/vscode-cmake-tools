@@ -1321,6 +1321,7 @@ export class ExtensionManager implements vscode.Disposable {
                 // workspaceFolder is populated so that ${workspaceFolder} can be used in additionalCompilerSearchDirs.
                 buildKit: "",
                 buildType: "",
+                buildDirectory: "",
                 generator: "",
                 workspaceFolder: folderPath,
                 workspaceFolderBasename: folderPath ? path.basename(folderPath) : "",
