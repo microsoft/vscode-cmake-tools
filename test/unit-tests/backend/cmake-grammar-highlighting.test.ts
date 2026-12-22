@@ -24,7 +24,10 @@ interface CMakeGrammar {
 }
 
 function loadGrammar(): CMakeGrammar {
-    const grammarPath = path.join(__dirname, '..', '..', '..', 'syntaxes', 'CMake.tmLanguage.json');
+    // The compiled tests live under out/test, while the grammar stays in the extension root.
+    const testRoot = path.resolve(__dirname, '..', '..', '..');
+    const extensionRoot = path.basename(testRoot) === 'out' ? path.dirname(testRoot) : testRoot;
+    const grammarPath = path.join(extensionRoot, 'syntaxes', 'CMake.tmLanguage.json');
     return JSON.parse(fs.readFileSync(grammarPath, 'utf8')) as CMakeGrammar;
 }
 
