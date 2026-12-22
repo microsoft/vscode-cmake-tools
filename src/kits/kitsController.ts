@@ -135,17 +135,12 @@ export class KitsController {
         const kitsController = new KitsController(project);
         const refresh = () => kitsController._kitUpdates.execute(() => kitsController.watchKitFiles());
         kitsController._additionalKitsSubscription = project.workspaceContext.config.onChange('additionalKits', refresh);
-        try {
-            await refresh();
-            return kitsController;
-        } catch (error) {
-            kitsController.dispose();
-            throw error;
-        }
+        await refresh();
+        return kitsController;
     }
 
     private async watchKitFiles() {
-        const additionalFiles = await this.project.getExpandedAdditionalKitFiles();
+        const expandedAdditionalKitFiles: string[] = await this.project.getExpandedAdditionalKitFiles();
         if (!this._additionalKitsSubscription) {
             return;
         }
@@ -153,7 +148,7 @@ export class KitsController {
             watcher.dispose();
         }
 
-        const folderKitsFiles = new Set([KitsController._workspaceKitsPath(this.workspaceFolder), ...additionalFiles]);
+        const folderKitsFiles: string[] = [KitsController._workspaceKitsPath(this.workspaceFolder)].concat(expandedAdditionalKitFiles);
         const rereadHandler = () => rollbar.takePromise(localize('rereading.kits', 'Re-reading folder kits'), {},
             this._kitUpdates.execute(() => this._additionalKitsSubscription && this.readKits(KitsReadMode.folderKits)));
         for (const kitFile of folderKitsFiles) {

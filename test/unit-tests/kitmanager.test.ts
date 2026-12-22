@@ -8,6 +8,7 @@ import { EnvironmentUtils } from '@cmt/environmentVariables';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { ConfigurationReader } from '@cmt/config';
 import { KitsController } from '@cmt/kits/kitsController';
+import rollbar from '@cmt/rollbar';
 import * as sinon from 'sinon';
 import * as vscode from 'vscode';
 
@@ -24,36 +25,109 @@ suite('Kits test', () => {
         process.env = env;
     });
 
-    test('Watches additional kit files added after startup until they are removed', async () => {
-        const folder = vscode.workspace.workspaceFolders![0];
-        const config = ConfigurationReader.create(folder);
-        config.updatePartial({ additionalKits: [] }, false);
-        const project = {
-            workspaceFolder: folder,
-            workspaceContext: { folder, config },
-            getExpansionOptions: async () => ({ vars: {} }),
-            getExpandedAdditionalKitFiles: async () => config.additionalKits
-        } as CMakeProject;
-        const file = getTestResourceFilePath('test_kit.json');
-        const pattern = new vscode.RelativePattern(vscode.Uri.file(path.dirname(file)), path.basename(file));
-        const watch = sinon.spy(vscode.workspace, 'createFileSystemWatcher').withArgs(pattern);
-        sinon.stub(KitsController, 'readUserKits').resolves();
-        let controller: KitsController | undefined;
-        try {
-            controller = await KitsController.init(project);
-            config.updatePartial({ additionalKits: [file] });
-            await config.getSettingsChangePromise();
-            expect(watch.calledOnce).to.be.true;
+    suite('Additional kit files', () => {
+        const kitFile = getTestResourceFilePath('test_kit.json');
+        let config: ConfigurationReader;
+        let controller: KitsController;
+        let watch: sinon.SinonStub;
+        let expandFiles: sinon.SinonStub;
+        let takePromise: sinon.SinonSpy;
 
-            const dispose = sinon.spy(watch.firstCall.returnValue, 'dispose');
-            config.updatePartial({ additionalKits: [] });
-            await config.getSettingsChangePromise();
-            expect(dispose.calledOnce).to.be.true;
-        } finally {
-            controller?.dispose();
+        setup(async () => {
+            const folder = vscode.workspace.workspaceFolders![0];
+            config = ConfigurationReader.create(folder);
+            config.updatePartial({ additionalKits: [] }, false);
+            expandFiles = sinon.stub().callsFake(async () => config.additionalKits);
+            watch = sinon.stub(vscode.workspace, 'createFileSystemWatcher').callsFake(() => ({
+                onDidChange: sinon.spy(),
+                onDidCreate: sinon.spy(),
+                onDidDelete: sinon.spy(),
+                dispose: sinon.spy()
+            }) as any);
+            takePromise = sinon.spy(rollbar, 'takePromise');
+            sinon.stub(KitsController, 'readUserKits').resolves();
+            controller = await KitsController.init({
+                workspaceFolder: folder,
+                workspaceContext: { folder, config },
+                getExpansionOptions: async () => ({ vars: {} }),
+                getExpandedAdditionalKitFiles: expandFiles as CMakeProject['getExpandedAdditionalKitFiles']
+            } as CMakeProject);
+        });
+
+        teardown(() => {
+            controller.dispose();
             config.dispose();
             sinon.restore();
+        });
+
+        async function setAdditionalKits(files: string[]) {
+            config.updatePartial({ additionalKits: files });
+            await config.getSettingsChangePromise();
         }
+
+        function watcherOf(file: string) {
+            return watch.getCalls().find(call => call.args[0].pattern === path.basename(file))!.returnValue;
+        }
+
+        // Reports an edit of the file and returns the promise of the reread.
+        function edit(file: string): Promise<void> {
+            watcherOf(file).onDidChange.firstCall.args[0]();
+            return takePromise.lastCall.args[2];
+        }
+
+        // Makes the next lookup of the additional kit files wait until it is released.
+        function holdNextLookup() {
+            let release!: (files: string[]) => void;
+            const files = new Promise<string[]>(resolve => release = resolve);
+            const started = new Promise<void>(resolve => expandFiles.onCall(expandFiles.callCount).callsFake(() => {
+                resolve();
+                return files;
+            }));
+            return { started, release };
+        }
+
+        test('Watches a file added after startup until it is removed', async () => {
+            await setAdditionalKits([kitFile]);
+            expect(controller.additionalKits).to.not.be.empty;
+
+            const readKits = sinon.spy(controller, 'readKits');
+            await edit(kitFile);
+            expect(readKits.calledOnce).to.be.true;
+
+            await setAdditionalKits([]);
+            expect(watcherOf(kitFile).dispose.calledOnce).to.be.true;
+        });
+
+        test('Applies a settings change after a file event that is still being read', async () => {
+            await setAdditionalKits([kitFile]);
+            const lookup = holdNextLookup();
+            const reread = edit(kitFile);
+            await lookup.started;
+
+            const change = setAdditionalKits([]);
+            await Promise.race([change, new Promise(resolve => setTimeout(resolve, 100))]);
+            lookup.release([kitFile]);
+            await Promise.all([reread, change]);
+            expect(controller.additionalKits).to.be.empty;
+        });
+
+        test('Stops watching and reading files once disposed', async () => {
+            const readKits = sinon.spy(controller, 'readKits');
+            const lookup = holdNextLookup();
+            const change = setAdditionalKits([kitFile]);
+            await lookup.started;
+            const reread = edit('cmake-kits.json');
+
+            controller.dispose();
+            lookup.release([kitFile]);
+            await Promise.all([reread, change]);
+            expect(watch.calledOnce).to.be.true;
+            expect(readKits.called).to.be.false;
+
+            expandFiles.resetHistory();
+            await setAdditionalKits([]);
+            expect(expandFiles.called).to.be.false;
+        });
     });
 
     test('Test load of kit from test file', async () => {
