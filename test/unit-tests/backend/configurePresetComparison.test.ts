@@ -23,6 +23,20 @@ function createDriver(cachePath = __filename) {
     return { driver, reloads };
 }
 
+function pauseCacheCheck(callIndex: number) {
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => {
+        resume = resolve;
+    });
+    const realExists = cmakeFs.exists;
+    const exists = sinon.stub(cmakeFs, 'exists').callsFake(realExists);
+    exists.onCall(callIndex).callsFake(async file => {
+        await gate;
+        return realExists(file);
+    });
+    return { exists, resume };
+}
+
 function includedFile(level: number, visit: () => void): PresetsFile {
     const presets = level > 0 ? [...includedFile(level - 1, visit).configurePresets!] : [];
     const file: PresetsFile = {
@@ -136,51 +150,69 @@ suite('Configure preset comparison', () => {
         expect(reloads).to.have.length(2);
     });
 
-    test('reconfigures after an overlapping cache hit and miss for equivalent presets', async () => {
-        const folder = await fs.mkdtemp(path.join(__dirname, 'overlapping-presets-'));
+    test('keeps the newer include graph when overlapping cache hits finish in request order', async () => {
+        const initial = { name: 'dev', __file: { version: 6 } };
+        const older = { ...initial, __file: { version: 6, configurePresets: [{ name: 'removed' }] } };
+        const newer = { ...initial, __file: { version: 6, configurePresets: [] } };
+        const { driver, reloads } = createDriver();
+        await driver.setConfigurePreset(initial);
+
+        const { exists, resume } = pauseCacheCheck(1);
         try {
-            const cachePath = path.join(folder, 'CMakeCache.txt');
-            await fs.writeFile(cachePath, 'CMAKE_GENERATOR:INTERNAL=Ninja\n');
-
-            const initial = { name: 'dev', generator: 'Ninja', binaryDir: folder, __file: { version: 6 } };
-            const hitPreset = { ...initial, __file: { version: 6, configurePresets: [{ name: 'added' }] } };
-            const missPreset = { ...initial, __file: { version: 6, configurePresets: [{ name: 'unrelated' }] } };
-            const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype);
-            await driver.setConfigurePreset(initial);
-            driver['_needsReconfigure'] = false;
-
-            let finishCheck!: () => void;
-            const secondCheck = new Promise<void>(resolve => {
-                finishCheck = resolve;
-            });
-            const realExists = cmakeFs.exists;
-            const exists = sinon.stub(cmakeFs, 'exists').callsFake(realExists);
-            exists.onSecondCall().callsFake(async file => {
-                await secondCheck;
-                return realExists(file);
-            });
+            const first = driver.setConfigurePreset(older);
+            const second = driver.setConfigurePreset(newer);
             try {
-                const hit = driver.setConfigurePreset(hitPreset);
-                const miss = driver.setConfigurePreset(missPreset);
-                try {
-                    await hit;
-                    expect(exists.callCount).to.equal(2);
-                    expect(await driver.checkNeedsReconfigure()).to.equal(false);
-                    await fs.unlink(cachePath);
-                } finally {
-                    finishCheck();
-                    await miss;
-                }
-
-                expect(await driver.checkNeedsReconfigure()).to.equal(true);
-                expect(driver['_configurePreset']).to.equal(hitPreset);
+                await first;
+                expect(exists.callCount).to.equal(2);
             } finally {
-                exists.restore();
+                resume();
+                await second;
             }
+            expect(driver['_configurePreset']).to.equal(newer);
+            expect(reloads).to.have.length(1);
         } finally {
-            await fs.rm(folder, { recursive: true, force: true });
+            exists.restore();
         }
     });
+
+    for (const missIsNewer of [false, true]) {
+        test(`reconfigures when the ${missIsNewer ? 'newer' : 'older'} equivalent request misses after an overlapping hit`, async () => {
+            const folder = await fs.mkdtemp(path.join(__dirname, 'overlapping-presets-'));
+            try {
+                const cachePath = path.join(folder, 'CMakeCache.txt');
+                await fs.writeFile(cachePath, 'CMAKE_GENERATOR:INTERNAL=Ninja\n');
+
+                const initial = { name: 'dev', generator: 'Ninja', binaryDir: folder, __file: { version: 6 } };
+                const older = { ...initial, __file: { version: 6, configurePresets: [{ name: 'removed' }] } };
+                const newer = { ...initial, __file: { version: 6, configurePresets: [] } };
+                const driver: CMakeFileApiDriver = Object.create(CMakeFileApiDriver.prototype);
+                await driver.setConfigurePreset(initial);
+                driver['_needsReconfigure'] = false;
+
+                const { exists, resume } = pauseCacheCheck(missIsNewer ? 1 : 0);
+                try {
+                    const first = driver.setConfigurePreset(older);
+                    const second = driver.setConfigurePreset(newer);
+                    try {
+                        await (missIsNewer ? first : second);
+                        expect(exists.callCount).to.equal(2);
+                        expect(await driver.checkNeedsReconfigure()).to.equal(false);
+                        await fs.unlink(cachePath);
+                    } finally {
+                        resume();
+                        await (missIsNewer ? second : first);
+                    }
+
+                    expect(await driver.checkNeedsReconfigure()).to.equal(true);
+                    expect(driver['_configurePreset']).to.equal(newer);
+                } finally {
+                    exists.restore();
+                }
+            } finally {
+                await fs.rm(folder, { recursive: true, force: true });
+            }
+        });
+    }
 
     test('reloads a parsed preset for an inherited cache change but not an unrelated include edit', async () => {
         const folder = await fs.mkdtemp(path.join(__dirname, 'include-presets-'));

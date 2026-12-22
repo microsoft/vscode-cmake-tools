@@ -827,21 +827,16 @@ export abstract class CMakeDriver implements vscode.Disposable {
             const previousPreset = this._configurePreset;
             let presetToApply = configurePreset;
             if (previousPreset && configurePresetSettingsEqual(configurePreset, previousPreset)) {
-                const hasCache = await fs.exists(this.cachePath);
-                const currentPreset = this._configurePreset;
-                if (hasCache) {
-                    if (currentPreset === previousPreset) {
-                        this._configurePreset = configurePreset;
-                    }
+                // Refresh equivalent snapshots in request order, not cache lookup completion order.
+                this._configurePreset = configurePreset;
+                if (await fs.exists(this.cachePath)) {
                     return;
                 }
-                if (currentPreset !== previousPreset) {
-                    // A concurrent cache hit can refresh the reference without changing the settings.
-                    if (!currentPreset || !configurePresetSettingsEqual(configurePreset, currentPreset)) {
-                        return;
-                    }
-                    presetToApply = currentPreset;
+                const currentPreset = this._configurePreset;
+                if (!currentPreset || !configurePresetSettingsEqual(configurePreset, currentPreset)) {
+                    return;
                 }
+                presetToApply = currentPreset;
             }
 
             const newBinaryDir = presetToApply.binaryDir;
