@@ -96,6 +96,7 @@ suite('Kits test', () => {
 
             await setAdditionalKits([]);
             expect(watcherOf(kitFile).dispose.calledOnce).to.be.true;
+            expect(watch.firstCall.returnValue.dispose.calledOnce).to.be.true;
         });
 
         test('Applies a settings change after a file event that is still being read', async () => {
