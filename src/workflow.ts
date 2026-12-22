@@ -102,6 +102,8 @@ export class WorkflowDriver implements vscode.Disposable {
         const workflowSteps = workflowPreset?.steps || [];
         let cleanWorkflowConfigure: boolean = false;
         let cleanupRefused = false;
+        // Like cmake --workflow, return the first failing step's result.
+        let stepResult = 0;
         for (const step of workflowSteps) {
             switch (step.type) {
                 case "configure":
@@ -142,6 +144,7 @@ export class WorkflowDriver implements vscode.Disposable {
                     const configureResult = cleanWorkflowConfigure
                         ? await prj.configureInternal(ConfigureTrigger.workflow, [], ConfigureType.Clean)
                         : await prj.configureInternal(ConfigureTrigger.workflow);
+                    stepResult = configureResult.exitCode;
                     cleanupRefused = configureResult.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
                     break;
 
@@ -161,7 +164,9 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    cleanupRefused = isBuildDirectoryDeletionRefusal(await prj.runBuild());
+                    const buildResult = await prj.runBuild();
+                    stepResult = buildResult.exitCode;
+                    cleanupRefused = isBuildDirectoryDeletionRefusal(buildResult);
 
                     break;
 
@@ -181,7 +186,9 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    cleanupRefused = await didImplicitBuildRefuseCleanup(() => prj.ctest(true /*fromWorkflow*/));
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(async () => {
+                        stepResult = (await prj.ctest(true /*fromWorkflow*/)).exitCode;
+                    });
 
                     break;
 
@@ -201,11 +208,13 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    cleanupRefused = await didImplicitBuildRefuseCleanup(() => prj.cpack(true /*fromWorkflow*/));
+                    cleanupRefused = await didImplicitBuildRefuseCleanup(async () => {
+                        stepResult = await prj.cpack(true /*fromWorkflow*/);
+                    });
 
                     break;
             }
-            if (cleanupRefused) {
+            if (cleanupRefused || stepResult !== 0) {
                 break;
             }
         }
@@ -251,7 +260,7 @@ export class WorkflowDriver implements vscode.Disposable {
             log.error(localize('workflow.cleanup.refused', 'Workflow stopped because build directory cleanup was refused.'));
             return WorkflowDriver.cleanupRefused;
         }
-        return 0;
+        return stepResult;
     }
 }
 
