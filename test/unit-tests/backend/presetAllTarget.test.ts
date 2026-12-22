@@ -76,4 +76,18 @@ suite('generateBuildCommandFromPreset all target normalization', () => {
         expect(cmd).to.not.be.null;
         expect(cmd!.args).to.deep.equal(['--build', 'build', '--target', 'all', '--']);
     });
+
+    test('keeps explicit ALL_BUILD target unchanged for Green Hills MULTI preset', async () => {
+        const driver = makeDriver('Visual Studio 17 2022');
+        const buildPreset: preset.BuildPreset = {
+            name: 'ghs',
+            configurePreset: 'ghs',
+            __binaryDir: 'build',
+            __generator: 'Green Hills MULTI',
+            targets: 'ALL_BUILD'
+        };
+        const cmd = await driver.generateBuildCommandFromPreset(buildPreset);
+        expect(cmd).to.not.be.null;
+        expect(cmd!.args).to.deep.equal(['--build', 'build', '--target', 'ALL_BUILD', '--']);
+    });
 });
