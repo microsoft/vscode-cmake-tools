@@ -1390,7 +1390,7 @@ function targetSortKeys(target: codeModel.CodeModelTarget): (number|string)[] {
     ];
 }
 
-class CommandInvocation {
+export class CommandInvocation {
     public readonly sourceDir;
     public readonly builtin;
 
@@ -1563,7 +1563,7 @@ function targetSourceListOptions(
         .filter(sourceList => sourceList.canContain(newSourceUri));
 }
 
-abstract class SourceList {
+export abstract class SourceList {
     constructor(
         public insertOffset: number,
         public invocation: CommandInvocation,
@@ -1808,15 +1808,17 @@ class ScopeSourceList extends SourceList {
     }
 
     private fileSetTypeCanContain(uri: vscode.Uri): boolean {
-        const hasFileSet = !!this.fileSet?.name;
-        if (isHeader(uri)) {
+        if (!this.fileSet) {
             return true;
-        } else if (isCxxModule(uri)) {
-            // "This file set type may not have an INTERFACE scope except on
-            // IMPORTED targets."
-            return !hasFileSet || this.scope !== 'INTERFACE';
-        } else {
-            return !hasFileSet;
+        }
+        switch (this.resolveFileSetType()) {
+            case 'HEADERS':
+                return isHeader(uri);
+            case 'CXX_MODULES':
+                // CXX_MODULES may only have INTERFACE scope on imported targets.
+                return this.scope !== 'INTERFACE' && isCxxModule(uri);
+            default:
+                return false;
         }
     }
 

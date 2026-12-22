@@ -11,6 +11,7 @@ Improvements:
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 
 Bug Fixes:
+- Fix Modify Lists offering header sets for C++ module interfaces and module sets for headers. [#5262](https://github.com/microsoft/vscode-cmake-tools/issues/5262) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix builds and workflows failing with an empty build preset target list. [#5196](https://github.com/microsoft/vscode-cmake-tools/issues/5196) [@ChaseKnowlden](https://github.com/ChaseKnowlden)
 - Fix gfortran warnings and errors missing from the Problems panel. The GCC output parser now accepts gfortran's capitalized `Warning:`, `Error:` and `Fatal Error:` severities. [#5120](https://github.com/microsoft/vscode-cmake-tools/issues/5120) [@AloysJehwin](https://github.com/AloysJehwin)
 - Fix tests using CTest's `SKIP_RETURN_CODE` property being shown as errored in the Test Explorer. They are now reported as skipped. [#5117](https://github.com/microsoft/vscode-cmake-tools/issues/5117) [@arghness](https://github.com/arghness)
