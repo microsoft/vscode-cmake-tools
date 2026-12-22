@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import { promises as fs } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as sinon from 'sinon';
 import { CMakeDriver, CMakeFileApiDriver } from '@cmt/drivers/drivers';
@@ -177,7 +178,7 @@ suite('Configure preset comparison', () => {
 
     for (const missIsNewer of [false, true]) {
         test(`reconfigures when the ${missIsNewer ? 'newer' : 'older'} equivalent request misses after an overlapping hit`, async () => {
-            const folder = await fs.mkdtemp(path.join(__dirname, 'overlapping-presets-'));
+            const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'overlapping-presets-'));
             try {
                 const cachePath = path.join(folder, 'CMakeCache.txt');
                 await fs.writeFile(cachePath, 'CMAKE_GENERATOR:INTERNAL=Ninja\n');
@@ -215,7 +216,7 @@ suite('Configure preset comparison', () => {
     }
 
     test('reloads a parsed preset for an inherited cache change but not an unrelated include edit', async () => {
-        const folder = await fs.mkdtemp(path.join(__dirname, 'include-presets-'));
+        const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'include-presets-'));
         try {
             const binaryDir = path.join(folder, 'build');
             const cachePath = path.join(binaryDir, 'CMakeCache.txt');
