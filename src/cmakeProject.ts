@@ -3474,11 +3474,7 @@ export class CMakeProject {
         }
 
         // We shouldn't set isBusy here, because the workflow is composed of phases that each set this flag.
-        const result = await this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
-        if (result === WorkflowDriver.cleanupRefused) {
-            return result;
-        }
-        return result ? 0 : -1;
+        return this.workflowController.runWorkflow(drv, this.workflowPreset, this.configurePreset, this.buildPreset, this.testPreset, this.packagePreset);
     }
 
     async revealTestExplorer() {
