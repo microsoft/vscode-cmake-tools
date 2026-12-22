@@ -45,7 +45,7 @@ import { CMakeToolsApiImpl } from '@cmt/api';
 import { DirectoryContext } from '@cmt/workspace';
 import { ProjectStatus } from '@cmt/ui/projectStatus';
 import { PinnedCommands } from '@cmt/ui/pinnedCommands';
-import { TestCodeLensProvider } from './ui/testCodeLensProvider';
+import { getTestCodeLensOwner, TestCodeLensOwner, TestCodeLensProvider } from '@cmt/ui/testCodeLensProvider';
 import { StatusBar } from '@cmt/status';
 import { DebugAdapterNamedPipeServerDescriptorFactory } from '@cmt/debug/cmakeDebugger/debugAdapterNamedPipeServerDescriptorFactory';
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
@@ -1976,13 +1976,12 @@ export class ExtensionManager implements vscode.Disposable {
 
     /**
      * Run a test by name (called from CodeLens).
-     * Finds the active project that contains this test and runs it.
+     * Runs the test in the project that supplied the CodeLens.
      */
-    async runTestFromCodeLens(testName: string) {
+    async runTestFromCodeLens(testName: string, owner?: TestCodeLensOwner) {
         try {
-            const project = this.findProjectForTest(testName) ?? this.getActiveProject();
+            const project = this.findCodeLensTestProject(testName, owner);
             if (!project) {
-                void vscode.window.showErrorMessage(localize('no.active.cmake.project', 'No active CMake project.'));
                 return;
             }
             log.info(localize('codelens.run.test', "Running test from CodeLens: '{0}'", testName));
@@ -1996,23 +1995,29 @@ export class ExtensionManager implements vscode.Disposable {
     }
 
     /**
-     * Finds the CMake project that owns a test with the given name, falling back to undefined
-     * when no project reports it (callers then use the active project).
+     * A stale or ambiguous CodeLens must not route to another project with a same-named test.
      */
-    private findProjectForTest(testName: string): CMakeProject | undefined {
-        return this.projectController.getAllCMakeProjects()
-            .find(project => (project.cTestController.getTestNames() ?? []).includes(testName));
+    private findCodeLensTestProject(testName: string, owner?: TestCodeLensOwner): CMakeProject | undefined {
+        const projects = owner ? this.projectController.getAllCMakeProjects().filter(project => {
+            const candidate = getTestCodeLensOwner(project);
+            return candidate.workspaceFolderUri === owner.workspaceFolderUri && candidate.sourceDir === owner.sourceDir;
+        }) : [];
+        if (projects.length === 1 && projects[0].cTestController.getTestNames()?.includes(testName)) {
+            return projects[0];
+        }
+        void vscode.window.showErrorMessage(localize('test.codelens.owner.unavailable',
+            'Could not identify the project for CTest test "{0}". Refresh test discovery and try again.', testName));
+        return undefined;
     }
 
     /**
      * Debug a test by name (called from CodeLens).
-     * Finds the active project that contains this test and debugs it.
+     * Debugs the test in the project that supplied the CodeLens.
      */
-    async debugTestFromCodeLens(testName: string) {
+    async debugTestFromCodeLens(testName: string, owner?: TestCodeLensOwner) {
         try {
-            const project = this.findProjectForTest(testName) ?? this.getActiveProject();
+            const project = this.findCodeLensTestProject(testName, owner);
             if (!project) {
-                void vscode.window.showErrorMessage(localize('no.active.cmake.project', 'No active CMake project.'));
                 return;
             }
             log.info(localize('codelens.debug.test', "Debugging test from CodeLens: '{0}'", testName));
@@ -3023,8 +3028,8 @@ async function setup(context: vscode.ExtensionContext, progress?: ProgressHandle
         }),
         vscode.commands.registerCommand('cmake.outline.runTest', (what: CTestTestNode) => runCommand('runTest', what.folder, what.testName, what.sourceDir)),
         vscode.commands.registerCommand('cmake.outline.debugTest', (what: CTestTestNode) => runCommand('debugCTest', what.folder, what.testName, what.sourceDir)),
-        vscode.commands.registerCommand('cmake.runTestFromCodeLens', (testName: string) => ext?.runTestFromCodeLens(testName)),
-        vscode.commands.registerCommand('cmake.debugTestFromCodeLens', (testName: string) => ext?.debugTestFromCodeLens(testName)),
+        vscode.commands.registerCommand('cmake.runTestFromCodeLens', (testName: string, owner?: TestCodeLensOwner) => ext?.runTestFromCodeLens(testName, owner)),
+        vscode.commands.registerCommand('cmake.debugTestFromCodeLens', (testName: string, owner?: TestCodeLensOwner) => ext?.debugTestFromCodeLens(testName, owner)),
         vscode.commands.registerCommand('cmake.outline.compileFile', (what: SourceFileNode) => runCommand('compileFile', what.filePath)),
         // vscode.commands.registerCommand('cmake.outline.selectWorkspace', (what: WorkspaceFolderNode) => runCommand('selectWorkspace', what.wsFolder))
         vscode.commands.registerCommand('cmake.outline.selectWorkspace', (what: WorkspaceFolderNode) => runCommand('selectWorkspace', what.wsFolder)),
