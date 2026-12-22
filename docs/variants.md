@@ -46,6 +46,30 @@ In total, the number of possible variants is defined by the cartesian product of
 
 When a `cmake-variants.json` or `cmake-variants.yaml` file is present, the options they define replace the default set of variants. This allows a project owner to define their own set of common build configurations, which can be distributed to others.
 
+## Variants in settings
+
+When no variants file is present, CMake Tools uses the `cmake.defaultVariants` setting, which has the same [schema](#variant-schema) and contains the five default options. A variants file still takes precedence over the setting. User, workspace and folder settings apply in that order, each on top of the choices that the lower scopes offer. For each variant setting, such as `buildType`:
+
+- If a scope lists `choices` and a `default` that is one of them, only those choices are offered, instead of the built-in ones or the ones that a lower scope listed. A listed choice with the name of a built-in one, such as `debug`, keeps the built-in fields it doesn't set.
+- Otherwise, for example when it only changes `default`, it is merged with the choices that the lower scopes still offer, which are the built-in ones unless a lower scope listed its own. If that `default` names a choice that a lower scope left out, such as a built-in one, that choice stays available too.
+
+Changing `cmake.defaultVariants` or the variants file while a project is open changes the choices that **CMake: Select Variant** offers, but not the variant in use. For example, with **Debug** selected, a `buildType` setting that lists only a `release` choice, with `"default": "release"`, makes the picker offer only **Release**, but builds keep using Debug until you select **Release** and configure the project. The fallback to the `default` choices described below happens when CMake Tools loads the project, not while it is open.
+
+Variant settings that aren't built in are added next to `buildType`. For example, this setting offers only **Debug** and **Release**:
+
+```json
+"cmake.defaultVariants": {
+    "buildType": {
+        "default": "debug",
+        "description": "The build type.",
+        "choices": {
+            "debug": { "short": "Debug", "long": "Emit debug information", "buildType": "Debug" },
+            "release": { "short": "Release", "long": "Optimize generated code", "buildType": "Release" }
+        }
+    }
+}
+```
+
 ## Variant schema
 
 The root of the variants must be an object, where each key represents a variant option. In the example above, a `buildType` option is defined for the kind of `CMAKE_BUILD_TYPE` we want. It also exposes `useOpenGL` which controls the `ENABLE_OPENGL` CMake option.
@@ -176,4 +200,4 @@ CMake Tools will present the cartesian product of all options. For the example a
 
 ![Example of many variants](images/many_variants_example.png)
 
-This example creates many possible variants, but may not be unreasonable if you are building complex software. CMake Tools shows all of the possible combinations, and persists your selection between sessions.
+This example creates many possible variants, but may not be unreasonable if you are building complex software. CMake Tools shows all of the possible combinations, and persists your selection between sessions. If the variants file or `cmake.defaultVariants` no longer offers the saved variant when CMake Tools loads the project, it uses the `default` choices instead, and `${variant:...}` substitutions use those choices too.
