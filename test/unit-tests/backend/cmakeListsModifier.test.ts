@@ -179,5 +179,9 @@ suite('cmakeListsModifier pure functions', () => {
         test('Inserts right after FILES when a file set has no files yet', () => {
             expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET HEADERS FILES)')).to.deep.equal(['FILES']);
         });
+
+        test('Inserts right after FILES when an empty file set is followed by another scope', () => {
+            expect(textBeforeInsert('target_sources(example PUBLIC FILE_SET api TYPE HEADERS FILES PRIVATE impl.cpp)')).to.deep.equal(['FILES', 'impl.cpp']);
+        });
     });
 });
