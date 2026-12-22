@@ -40,7 +40,7 @@ applyTo: "**/*.ts,**/*.tsx,**/package.json,**/*.cmake,**/CMakeLists.txt,**/CMake
 | **UI / tree views** | `src/ui/` (`projectStatus.ts`, `projectOutline/`, `cacheView.ts`, `pinnedCommands.ts`) | Sidebar views, status bar, context menus |
 | **Diagnostics** | `src/diagnostics/` (`cmake.ts`, `build.ts`, `gcc.ts`, `msvc.ts`, `gnu-ld.ts`, etc.) | Output parsing, log-level routing, problem matchers — one file per compiler family |
 | **CMake debugger** | `src/debug/cmakeDebugger/` | Debug adapter for CMake script/configure debugging |
-| **Language services** | `src/languageServices/` | CMake-language hover, completion, validation |
+| **Language services** | `src/languageServices/` | CMake-language hover and completion (`LanguageServiceData`; data loads on first use) |
 | **Config** | `src/config.ts` | `ConfigurationReader` — canonical access to all extension settings |
 | **Tests** | `test/unit-tests/`, `test/integration-tests/`, `test/end-to-end-tests/`, `test/smoke/` | Mocha suites at four levels of granularity |
 
@@ -134,7 +134,7 @@ Never concatenate path strings with `/` or `\\`. No exceptions.
 
 ### New or changed settings: update all three locations
 
-`package.json` (`contributes.configuration`), `src/config.ts` (`ConfigurationReader`), and `docs/cmake-settings.md`.
+`package.json` (`contributes.configuration`), `src/config.ts` (`ConfigurationReader`), and `docs/cmake-settings.md`. For a new setting, run `yarn generate-docs`: it adds rows for keys it does not detect, with `no` in the substitution column. Verify the setting has its own row and change `no` to `yes` if `${variable}` expansion applies. For PRs to `main` or `release/**` that touch `package.json`, `package.nls.json` or `tools/generate-settings-docs.js`, `generate-docs.yml` fails if regeneration changes `docs/cmake-settings.md`. The generator never rewrites existing rows, so edit the row by hand when a description, default or option list changes.
 
 ### Setting `scope` in `package.json`
 
@@ -144,9 +144,9 @@ Every setting in `contributes.configuration` must have an explicit `scope`:
 
 Examples: `cmake.buildDirectory` → `"resource"` (project-specific path), `cmake.autoSelectActiveFolder` → `"window"` (global UI behavior).
 
-### Every PR needs a CHANGELOG entry
+### CHANGELOG entries for user-visible changes
 
-One entry under the current version in `CHANGELOG.md`, in the appropriate section (`Features:`, `Improvements:`, or `Bug Fixes:`), describing user-visible behavior in the repo's existing tense and category style.
+Add one entry to `CHANGELOG.md` for a user-visible fix, improvement or feature: at the bottom of the `Features:`, `Improvements:` or `Bug Fixes:` section under the applicable unreleased heading, in the repo's existing tense and category style, with the issue link (or the PR link when there is no issue). Credit outside contributors with `[@user](https://github.com/user)`. Routine dependency or security bumps, CI or pipeline maintenance, localization imports, tests and agent guidance do not need an entry by themselves. On `main`, use the topmost heading if it has not shipped. Check release tags and branch history because a heading can differ from its release tag. If the topmost heading has shipped or the PR targets a release branch, ask a maintainer which heading to use.
 
 ### Adding a new diagnostic parser
 
@@ -173,6 +173,8 @@ In the Copilot agent CI environment, `.npmrc` is renamed to `.npmrc.bak` and `ya
 - [ ] Behavior verified in **presets mode** and **kits/variants mode**
 - [ ] Behavior verified with **single-config** and **multi-config** generators
 - [ ] Windows/macOS/Linux differences considered (paths, env vars, MSVC toolchain, generator availability)
+- [ ] VS Code-hosted suites (`yarn unitTests`, `integrationTests`, `smokeTests`, `endToEndTests*`) run with `CMT_TESTING=1`. In that mode `selectKit` and the `select*Preset` and `add*Preset` commands return early. In test mode, CTest only refreshes Test Explorer if integration is enabled and `CMT_TESTING_OVERRIDE_TEST_EXPLORER=1`. `windows.AppData`, `windows.LocalAppData` and `userLocalDir` resolve to the first workspace folder's `.vscode`; `userRoamingDir` is redirected only on Windows. End-to-end tests using `DefaultEnvironment` stub `showQuickPick`, `showErrorMessage`, `showInformationMessage` and `debug.startDebugging`. Treat these suites as API-level checks and verify interactive flows in an Extension Development Host without `CMT_TESTING`.
+- [ ] In hosted unit, integration and end-to-end suites, `TEST_FILTER` matches relative compiled `*.test.js` paths, not titles. No match can finish successfully with zero tests, so confirm the intended tests ran. Smoke suites ignore `TEST_FILTER`.
 
 ### Backend tests (`yarn backendTests`)
 

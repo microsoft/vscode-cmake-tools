@@ -18,8 +18,8 @@ Recipe for adding a new `cmake.*` setting to CMake Tools.
 | `package.json` | Setting declaration in `contributes.configuration.properties` |
 | `package.nls.json` | English description string |
 | `src/config.ts` | Interface property + EventEmitter + getter |
-| `docs/cmake-settings.md` | Row in the settings table |
-| `CHANGELOG.md` | Entry under the current version |
+| `docs/cmake-settings.md` | Row in the settings table, verified after running `yarn generate-docs` |
+| `CHANGELOG.md` | Entry under the unreleased heading described in the [CHANGELOG guidance](../../copilot-instructions.md#changelog-entries-for-user-visible-changes) |
 
 ---
 
@@ -121,7 +121,7 @@ get sourceDirectory(): string[] {
 
 ## Step 4 — Document in `docs/cmake-settings.md`
 
-Add a row to the settings table. Keep alphabetical order.
+Run `yarn generate-docs`. Verify the new setting has its own row and add it by hand if needed. Review the columns below, set the substitution column, and commit the result. Edit an existing row by hand when you change a setting's description, default or options.
 
 ```markdown
 | `cmake.myNewSetting` | Description of what this setting does. | `false` | no |
@@ -140,7 +140,7 @@ Table columns:
 
 ## Step 5 — Add a CHANGELOG entry
 
-Add an entry under the current version in `CHANGELOG.md`, in the `Features:` or `Improvements:` section.
+Add an entry under the unreleased heading described in the [CHANGELOG guidance](../../copilot-instructions.md#changelog-entries-for-user-visible-changes) in `CHANGELOG.md`, in the `Features:` or `Improvements:` section.
 
 ---
 
@@ -149,7 +149,7 @@ Add an entry under the current version in `CHANGELOG.md`, in the `Features:` or 
 - [ ] `package.json` — setting declared with correct type, default, scope, and NLS key
 - [ ] `package.nls.json` — English string added
 - [ ] `src/config.ts` — interface property, emitter, and getter all added
-- [ ] `docs/cmake-settings.md` — table row added in alphabetical order
+- [ ] `docs/cmake-settings.md`: row verified after running `yarn generate-docs`, substitution column checked
 - [ ] `CHANGELOG.md` — entry added
 - [ ] `yarn compile` succeeds (or `npm run compile`)
 - [ ] No files under `i18n/` were modified
