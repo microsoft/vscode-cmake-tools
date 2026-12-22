@@ -721,6 +721,20 @@ suite('CTest test', () => {
             expect(build.args).to.deep.eq([[['all', 'test-app'], false, false]]);
         });
 
+        const presetsWithEmptyTargets: [string | string[], string[]][] = [
+            [[''], ['all', 'test-app']],
+            ['', ['all', 'test-app']],
+            [['app', ''], ['app', 'test-app']]
+        ];
+        for (const [presetTargets, expected] of presetsWithEmptyTargets) {
+            test(`leaves out the empty target names of a build preset with targets ${JSON.stringify(presetTargets)} in a mixed selection`, async () => {
+                // CMakeProject.getDefaultBuildTargets returns the targets of the build preset, and a string as a list of one.
+                const { build } = await buildSelection(['wrapped', 'direct'], true, 0, typeof presetTargets === 'string' ? [presetTargets] : presetTargets);
+
+                expect(build.args).to.deep.eq([[expected, false, false]]);
+            });
+        }
+
         test('does not build a wrapped test when build-before-run is disabled', async () => {
             const { build, succeeded } = await buildSelection(['wrapped'], false);
 

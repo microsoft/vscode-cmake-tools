@@ -2442,7 +2442,8 @@ export class CTestDriver implements vscode.Disposable {
                 }
                 if (!buildTargets && resolution.targets.length > 0) {
                     // The project's default build can omit directly selected tests (for example with a pinned target).
-                    const defaultTargets = await project.getDefaultBuildTargets();
+                    // Empty target names in a build preset select no target (#5200), so they don't count as default targets.
+                    const defaultTargets = (await project.getDefaultBuildTargets())?.filter(target => target.length > 0);
                     const fallbackTargets = defaultTargets?.length ? defaultTargets : [await project.allTargetName];
                     buildTargets = [...new Set([...fallbackTargets, ...resolution.targets])];
                 }
