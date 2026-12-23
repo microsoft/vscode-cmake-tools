@@ -464,8 +464,9 @@ export async function getVcVarsBatScript(vsInstall: VSInstallation, hostArch: st
  * @param targetArch The toolset target architecture. If unspecified this defaults to `hostArch`
  * @param toolsetVersion The toolset version. If specified `inst` is assumed to have this toolset installed.
  * @param extraArguments The extra arguments passed to `vcvarsall.bat`.
+ * @param includeBundledNinja Whether to append the Ninja found with the bundled CMake.
  */
-export async function varsForVSInstallation(inst: VSInstallation, hostArch: string, targetArch?: string, toolsetVersion?: string, extraArguments?: string[]): Promise<Environment | null> {
+export async function varsForVSInstallation(inst: VSInstallation, hostArch: string, targetArch?: string, toolsetVersion?: string, extraArguments?: string[], includeBundledNinja = true): Promise<Environment | null> {
     log.trace(`varsForVSInstallation path:'${inst.installationPath}' version:${inst.installationVersion} host arch:${hostArch} - target arch:${targetArch} extraArguments:${JSON.stringify(extraArguments)}`);
     const commonDir = path.join(inst.installationPath, 'Common7', 'Tools');
     const majorVersion = parseInt(inst.installationVersion);
@@ -504,7 +505,7 @@ export async function varsForVSInstallation(inst: VSInstallation, hostArch: stri
         variables['CC'] = 'cl.exe';
         variables['CXX'] = 'cl.exe';
 
-        if (paths.ninjaPath) {
+        if (includeBundledNinja && paths.ninjaPath) {
             let envPATH = variables['PATH'];
             if (undefined !== envPATH) {
                 const envPaths = envPATH.split(';');
