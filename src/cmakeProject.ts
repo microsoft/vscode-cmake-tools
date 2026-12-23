@@ -2679,9 +2679,9 @@ export class CMakeProject {
         }
 
         let needsReconfigure: boolean = await drv.checkNeedsReconfigure();
-        if (!needsReconfigure && !await fs.exists(drv.binaryDir)) {
+        if (!needsReconfigure && !await fs.exists(drv.cachePath)) {
             needsReconfigure = true;
-            log.info(localize('cmake.cache.dir.missing', 'The folder containing the CMake cache is missing. The cache will be regenerated.'));
+            log.info(localize('cmake.cache.file.missing', 'The CMake cache file is missing. The cache will be regenerated.'));
         }
 
         const skipConfigureIfCachePresent = this.workspaceContext.config.skipConfigureIfCachePresent;

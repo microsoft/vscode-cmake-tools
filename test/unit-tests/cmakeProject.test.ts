@@ -12,8 +12,52 @@ import { CMakeFileApiDriver } from '@cmt/drivers/cmakeFileApiDriver';
 import { ExtensionManager } from '@cmt/extension';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsController } from '@cmt/presets/presetsController';
+import { fs as cmakeFs } from '@cmt/pr';
 import { ProjectController } from '@cmt/projectController';
 import rollbar from '@cmt/rollbar';
+
+suite('CMakeProject configure before build', () => {
+    async function configureCallCount(cachePresent: boolean, driverNeedsReconfigure: boolean, skipConfigureIfCachePresent: boolean): Promise<number> {
+        const sandbox = sinon.createSandbox();
+        try {
+            const binaryDir = __dirname;
+            const cachePath = path.join(binaryDir, 'CMakeCache.txt');
+            const exists = sandbox.stub(cmakeFs, 'exists').callThrough();
+            exists.withArgs(binaryDir).resolves(true);
+            exists.withArgs(cachePath).resolves(cachePresent);
+            const configure = sandbox.stub().resolves({ exitCode: 0 });
+            const project: CMakeProject = Object.create(CMakeProject.prototype, {
+                workspaceContext: { value: { config: { skipConfigureIfCachePresent } } },
+                getCMakeDriverInstance: {
+                    value: async () => ({ binaryDir, cachePath, checkNeedsReconfigure: async () => driverNeedsReconfigure })
+                },
+                maybeAutoSaveAll: { value: async () => true },
+                configureInternal: { value: configure }
+            });
+
+            expect((await project.ensureConfigured())?.exitCode).to.equal(0);
+            return configure.callCount;
+        } finally {
+            sandbox.restore();
+        }
+    }
+
+    test('Reconfigures when only the cache is missing', async () => {
+        expect(await configureCallCount(false, false, false)).to.equal(1);
+    });
+
+    test('Reconfigures when the cache is missing even if skip-if-present is enabled', async () => {
+        expect(await configureCallCount(false, false, true)).to.equal(1);
+    });
+
+    test('Does not reconfigure when the cache is present and the driver is up to date', async () => {
+        expect(await configureCallCount(true, false, false)).to.equal(0);
+    });
+
+    test('Skips reconfiguration when the cache is present and skip-if-present is enabled', async () => {
+        expect(await configureCallCount(true, true, true)).to.equal(0);
+    });
+});
 
 suite('CMakeProject useCMakePresets change', () => {
     test('An awaited doUseCMakePresetsChange returns only after a change already in progress has finished', async () => {
