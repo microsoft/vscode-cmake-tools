@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import { CMakeProject } from '@cmt/cmakeProject';
 import { CMakeDriver } from '@cmt/drivers/drivers';
+import { BuildDirectoryDeletionError, ConfigureResultType } from '@cmt/drivers/cmakeDriver';
 import { ConfigurePreset } from '@cmt/presets/preset';
 import { Strand } from '@cmt/strand';
 
@@ -33,13 +34,14 @@ function expandAfter(gates: Map<string, Gate>): Expand {
     };
 }
 
-function createProject(expand: Expand) {
+function createProject(expand: Expand, applyToDriver?: (preset: ConfigurePreset | null) => Promise<void>) {
     const applied: string[] = [];
     const saved: (string | null)[] = [];
     let active: ConfigurePreset | null = null;
 
     const driver = {
         async setConfigurePreset(preset: ConfigurePreset | null) {
+            await applyToDriver?.(preset);
             active = preset;
             applied.push(preset?.name ?? 'null');
         }
@@ -48,6 +50,9 @@ function createProject(expand: Expand) {
     let current: ConfigurePreset | null = null;
     const project: CMakeProject = Object.create(CMakeProject.prototype, {
         configurePresetStrand: { value: new Strand() },
+        _useCMakePresets: { value: true, writable: true },
+        isDisposed: { value: false, writable: true },
+        resetPresets: { value: async () => {} },
         _cmakeDriver: { value: Promise.resolve(driver), writable: true },
         _configurePreset: {
             value: {
@@ -74,6 +79,12 @@ function createProject(expand: Expand) {
     });
 
     return { project, applied, saved, active: () => active };
+}
+
+// The project's private state that the tests change, as setUseCMakePresets and dispose would.
+interface ProjectState {
+    _useCMakePresets: boolean;
+    isDisposed: boolean;
 }
 
 suite('Configure preset changes are applied in request order (#5242)', () => {
@@ -129,5 +140,57 @@ suite('Configure preset changes are applied in request order (#5242)', () => {
         expect(applied).to.deep.equal(['good']);
         expect(saved).to.deep.equal(['good']);
         expect(active()?.name).to.equal('good');
+    });
+    test('a change still queued when the project switches to kits is dropped', async () => {
+        const slow = gate();
+        const { project, applied, saved, active } = createProject(expandAfter(new Map([['running', slow]])));
+
+        const first = project.setConfigurePreset('running');
+        const queued = project.setConfigurePreset('queued');
+
+        // Switch to kits while the first change is still running and the second is waiting its turn.
+        await new Promise(resolve => setTimeout(resolve, 5));
+        (project as unknown as ProjectState)._useCMakePresets = false;
+        slow.open();
+        await first;
+
+        expect(await queued).to.equal(undefined);
+        expect(applied).to.deep.equal(['running']);
+        expect(saved).to.deep.equal(['running']);
+        expect(active()?.name).to.equal('running');
+    });
+
+    test('a change still queued when the project is disposed is dropped', async () => {
+        const slow = gate();
+        const { project, applied, saved } = createProject(expandAfter(new Map([['running', slow]])));
+
+        const first = project.setConfigurePreset('running');
+        const queued = project.setConfigurePreset('queued');
+
+        // Dispose while the first change is still running and the second is waiting its turn.
+        await new Promise(resolve => setTimeout(resolve, 5));
+        (project as unknown as ProjectState).isDisposed = true;
+        slow.open();
+        await first;
+
+        expect(await queued).to.equal(undefined);
+        expect(applied).to.deep.equal(['running']);
+        expect(saved).to.deep.equal(['running']);
+    });
+
+    test('a refused build directory cleanup still returns its result through the queue', async () => {
+        const { project, applied, saved } = createProject(
+            async name => ({ name, generator: 'Ninja', binaryDir: `/build/${name}` }),
+            async () => {
+                throw BuildDirectoryDeletionError.refused('The build directory contains the source folder.');
+            }
+        );
+
+        const result = await project.setConfigurePreset('workflow');
+
+        expect(result?.resultType).to.equal(ConfigureResultType.BuildDirectoryDeletionRefused);
+        expect(result?.exitCode).to.equal(-1);
+        expect(applied).to.deep.equal([]);
+        expect(saved).to.deep.equal([]);
     });
 });

@@ -398,10 +398,18 @@ export class CMakeProject {
     /**
      * Presets are loaded by PresetsController, so this function should only be called by PresetsController.
      * Overlapping calls are applied in the order they were made, so the most recent request is the one
-     * left active in the driver and remembered for the next session.
+     * left active in the driver and remembered for the next session. A change still queued when the project
+     * switches to kits or is disposed is dropped, so it can't overwrite the kit's generator.
      */
     async setConfigurePreset(configurePreset: string | null): Promise<ConfigureResult | undefined> {
-        return this.configurePresetStrand.execute(() => this.applyConfigurePreset(configurePreset));
+        const requestedWithPresets = this.useCMakePresets;
+        return this.configurePresetStrand.execute(async () => {
+            if (this.isDisposed || (requestedWithPresets && !this.useCMakePresets)) {
+                log.debug(localize('skipping.stale.config.preset', 'Skipping a queued configure preset change because the project no longer uses presets'));
+                return undefined;
+            }
+            return this.applyConfigurePreset(configurePreset);
+        });
     }
 
     private async applyConfigurePreset(configurePreset: string | null): Promise<ConfigureResult | undefined> {
