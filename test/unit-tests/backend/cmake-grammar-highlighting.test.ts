@@ -24,7 +24,10 @@ interface CMakeGrammar {
 }
 
 function loadGrammar(): CMakeGrammar {
-    const grammarPath = path.join(__dirname, '..', '..', '..', 'syntaxes', 'CMake.tmLanguage.json');
+    // The compiled tests live under out/test, while the grammar stays in the extension root.
+    const testRoot = path.resolve(__dirname, '..', '..', '..');
+    const extensionRoot = path.basename(testRoot) === 'out' ? path.dirname(testRoot) : testRoot;
+    const grammarPath = path.join(extensionRoot, 'syntaxes', 'CMake.tmLanguage.json');
     return JSON.parse(fs.readFileSync(grammarPath, 'utf8')) as CMakeGrammar;
 }
 
@@ -121,6 +124,17 @@ suite('[CMake grammar highlighting]', () => {
 
         const propertyNamePattern = namedPattern(scopedPropertyCommand, 'support.type.property.cmake');
         expect(propertyNamePattern.match).to.contain('EXPORT_FILE_NAME');
+    });
+
+    test('generic property commands only highlight whole property names (#5241)', () => {
+        const rule = loadGrammar().repository.scopedPropertyCommand;
+        const property = toJavaScriptRegex(namedPattern(rule, 'support.type.property.cmake'));
+
+        for (const name of ['COMPILE_OPTIONS-custom', 'COMPILE_OPTIONS.extra', 'TIMEOUT-ish', 'custom-TIMEOUT']) {
+            expect(` ${name} `, name).to.not.match(property);
+        }
+        expect('PROPERTY COMPILE_OPTIONS)').to.match(property);
+        expect('PROPERTIES TIMEOUT 5').to.match(property);
     });
 
     test('top-level command properties only match whole arguments and still match standalone keywords (#5083)', () => {
