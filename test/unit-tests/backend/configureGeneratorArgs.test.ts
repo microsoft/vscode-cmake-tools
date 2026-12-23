@@ -31,6 +31,25 @@ suite('Generator arguments passed to CMake on configure', () => {
         expect(generatorArgs({ useCMakePresets: true, selectedPreset })).to.deep.equal(['-T', 'v141', '-A', 'x64']);
     });
 
+    test('Without a generator, toolset and architecture objects without a strategy are treated as set', () => {
+        const selectedPreset: ConfigurePreset = {
+            name: 'nostrategy',
+            toolset: { value: 'v141' },
+            architecture: { value: 'Win32' }
+        };
+        expect(generatorArgs({ useCMakePresets: true, selectedPreset })).to.deep.equal(['-T', 'v141', '-A', 'Win32']);
+    });
+
+    test('With a generator, toolset and architecture objects without a strategy are not passed', () => {
+        const selectedPreset: ConfigurePreset = {
+            name: 'ninja',
+            generator: 'Ninja',
+            toolset: { value: 'v141' },
+            architecture: { value: 'x64' }
+        };
+        expect(generatorArgs({ useCMakePresets: true, selectedPreset })).to.deep.equal(['-G', 'Ninja']);
+    });
+
     test('Preset without a generator, toolset or architecture leaves them to CMake', () => {
         expect(generatorArgs({ useCMakePresets: true, selectedPreset: { name: 'default' } })).to.deep.equal([]);
     });

@@ -954,10 +954,21 @@ export abstract class CMakeDriver implements vscode.Disposable {
         let generator: Partial<CMakeGenerator> | null;
         const presetToUse = configurePreset ?? (this.useCMakePresets ? this._configurePreset : null);
         if (presetToUse) {
+            // Without a generator, CMake treats a toolset/architecture object without a strategy as `set`.
+            // With one, keep the previous behavior so presets that leave out the strategy (e.g. Ninja) aren't affected.
+            const valueOf = (v: string | preset.ValueStrategy | undefined) => {
+                if (!v) {
+                    return undefined;
+                }
+                if (!presetToUse.generator && typeof v === 'object' && !v.strategy) {
+                    return v.value;
+                }
+                return getValue(v);
+            };
             generator = {
                 name: presetToUse.generator,
-                platform: presetToUse.architecture ? getValue(presetToUse.architecture) : undefined,
-                toolset: presetToUse.toolset ? getValue(presetToUse.toolset) : undefined
+                platform: valueOf(presetToUse.architecture),
+                toolset: valueOf(presetToUse.toolset)
             };
         } else {
             generator = this.useCMakePresets ? null : this.generator;
