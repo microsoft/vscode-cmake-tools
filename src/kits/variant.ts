@@ -199,6 +199,12 @@ export class VariantManager implements vscode.Disposable {
      */
     private initialized: boolean = false;
 
+    /**
+     * The keyword settings of the active variant. The global state only saves them for the next session, because
+     * VS Code can replace the global state in memory with an older value after a newer save (#5206).
+     */
+    private _activeKeywordSetting: Map<string, string> | null = null;
+
     dispose() {
         for (const watcher of this._variantFileWatchers) {
             watcher.dispose();
@@ -306,7 +312,7 @@ export class VariantManager implements vscode.Disposable {
     }
 
     get haveVariant(): boolean {
-        return !!this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        return !!this._activeKeywordSetting;
     }
 
     variantConfigurationOptionsForKWs(keywordSetting: Map<string, string>): VariantOption[] | string {
@@ -355,7 +361,7 @@ export class VariantManager implements vscode.Disposable {
             short: 'Unknown',
             long: 'Unknown'
         };
-        const kws = this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        const kws = this._activeKeywordSetting;
         if (!kws) {
             return invalid_variant;
         }
@@ -427,6 +433,7 @@ export class VariantManager implements vscode.Disposable {
     }
 
     async publishActiveKeywordSettings(keywordSettings: Map<string, string>) {
+        this._activeKeywordSetting = keywordSettings;
         await this.stateManager.setActiveVariantSettings(this.folderName, keywordSettings, this.isMultiProject);
         this._activeVariantChanged.fire();
     }
@@ -436,7 +443,7 @@ export class VariantManager implements vscode.Disposable {
      * when `activeVariantOptions` falls back to them because the saved selection no longer exists.
      */
     public get activeKeywordSetting(): Map<string, string> | null {
-        const kws = this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        const kws = this._activeKeywordSetting;
         if (kws && typeof this.variantConfigurationOptionsForKWs(kws) === 'string') {
             const defaultKws = this.findDefaultChoiceCombination();
             if (typeof this.variantConfigurationOptionsForKWs(defaultKws) !== 'string') {
@@ -464,7 +471,8 @@ export class VariantManager implements vscode.Disposable {
     async initialize(folderName: string) {
         await this._reloadVariantsFile();
         this.folderName = folderName;
-        if (this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject) === null) {
+        this._activeKeywordSetting ??= this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        if (this._activeKeywordSetting === null) {
             const defaultChoices = this.findDefaultChoiceCombination();
             await this.publishActiveKeywordSettings(defaultChoices);
         }
