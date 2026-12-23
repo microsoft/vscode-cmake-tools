@@ -14,6 +14,7 @@ import { ConfigurationReader, checkBuildOverridesPresent, checkConfigureOverride
 import { CMakeBuildConsumer, CompileOutputConsumer } from '@cmt/diagnostics/build';
 import { CMakeOutputConsumer } from '@cmt/diagnostics/cmake';
 import { RawDiagnosticParser } from '@cmt/diagnostics/util';
+import { checkBuildDirectoryDeletion, isAbsoluteHostPath, readCacheForBuildDirectoryDeletion } from '@cmt/drivers/buildDirectoryGuard';
 import { ProgressMessage } from '@cmt/drivers/drivers';
 import * as expand from '@cmt/expand';
 import { CMakeGenerator, effectiveKitEnvironment, Kit, kitChangeNeedsClean, KitDetect, getKitDetect, getVsKitPreferredGenerator } from '@cmt/kits/kit';
@@ -47,6 +48,29 @@ export class NoGeneratorError extends Error {
     message: string = localize('no.usable.generator.found', 'No usable generator found.');
 }
 
+export class BuildDirectoryDeletionError extends Error {
+    constructor(message: string, readonly resultType = ConfigureResultType.Other) {
+        super(message);
+    }
+
+    static refused(message: string): BuildDirectoryDeletionError {
+        const remedy = localize('build.directory.deletion.remedy', 'Choose a separate build directory, or turn off cmake.deleteBuildDirOnCleanConfigure and run CMake: Delete Cache and Reconfigure.');
+        return new BuildDirectoryDeletionError(
+            localize('build.directory.deletion.with.remedy', '{0} {1}', message, remedy), ConfigureResultType.BuildDirectoryDeletionRefused
+        );
+    }
+
+    report(): void {
+        log.error(this.message);
+        void vscode.window.showErrorMessage(this.message);
+    }
+}
+
+interface BuildDirectoryDeletionOptions {
+    additionalProtectedDirectories?: readonly string[];
+    isCancelled?(): boolean;
+}
+
 export enum CMakePreconditionProblems {
     ConfigureIsAlreadyRunning,
     BuildIsAlreadyRunning,
@@ -70,11 +94,16 @@ export enum ConfigureResultType {
     BuildInProgress,
     NoCache,
     NoConfigurePreset,
-    Other
+    Other,
+    BuildDirectoryDeletionRefused
 }
 
 export interface ConfigureResult extends CommandResult {
     resultType: ConfigureResultType;
+}
+
+export function isBuildDirectoryDeletionRefusal(result: CommandResult & Partial<ConfigureResult>): result is ConfigureResult {
+    return result.resultType === ConfigureResultType.BuildDirectoryDeletionRefused;
 }
 
 export type CMakePreconditionProblemSolver = (e: CMakePreconditionProblems, config?: ConfigurationReader) => Promise<boolean>;
@@ -162,6 +191,11 @@ export function generatorMismatch(newGeneratorName: string | undefined, cachedGe
         return false;
     }
     return cachedGeneratorValue !== newGeneratorName;
+}
+
+function configurePresetSettingsEqual(a: preset.ConfigurePreset, b: preset.ConfigurePreset): boolean {
+    // __file points back to the merged include graph, whose effects are already reflected in the expanded preset.
+    return a === b || lodash.isEqual(lodash.omit(a, '__file'), lodash.omit(b, '__file'));
 }
 
 export abstract class CMakeDriver implements vscode.Disposable {
@@ -672,9 +706,13 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * Remove the prior CMake configuration files.
      */
     protected async _cleanPriorConfiguration() {
-        const build_dir = this.binaryDir;
+        if (this.config.deleteBuildDirOnCleanConfigure) {
+            await this._cleanBuildDirectory();
+            return;
+        }
+
         const cache = this.cachePath;
-        const cmake_files = this.config.deleteBuildDirOnCleanConfigure ? build_dir : path.join(build_dir, 'CMakeFiles');
+        const cmake_files = path.join(this.binaryDir, 'CMakeFiles');
         if (await fs.exists(cache)) {
             log.info(localize('removing', 'Removing {0}', encodeURI(cache)));
             try {
@@ -713,10 +751,88 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * Remove the entire build directory.
      */
     protected async _cleanBuildDirectory() {
-        const build_dir = this.binaryDir;
-        if (await fs.exists(build_dir)) {
-            log.info(localize('removing', 'Removing {0}', encodeURI(build_dir)));
-            await fs.rmdir(build_dir);
+        await CMakeDriver.deleteBuildDirectory(this.binaryDir, this.sourceDir, this.workspaceFolder, {
+            additionalProtectedDirectories: this.getProjectSourceDirectories?.()
+        });
+    }
+
+    getProjectSourceDirectories?: () => readonly string[];
+
+    static async deleteBuildDirectory(directory: string, sourceDirectory: string, workspaceFolder: string, options: BuildDirectoryDeletionOptions = {}): Promise<void> {
+        if (options.isCancelled?.()
+            || !await this.validateBuildDirectoryDeletion(directory, sourceDirectory, workspaceFolder, options.additionalProtectedDirectories)
+            || options.isCancelled?.()) {
+            return;
+        }
+
+        log.info(localize('removing', 'Removing {0}', directory));
+        try {
+            // Validate the resolved path, but do not follow a link at the deletion target itself.
+            await fs.rmdir(directory);
+        } catch (error) {
+            throw new BuildDirectoryDeletionError(localize('build.directory.deletion.failed', 'Failed to delete build directory "{0}": {1}', directory, String(error)));
+        }
+    }
+
+    private static async validateBuildDirectoryDeletion(directory: string, sourceDirectory: string, workspaceFolder: string, additionalProtectedDirectories: readonly string[] = []): Promise<boolean> {
+        const protectedDirectories = new Set([sourceDirectory, ...additionalProtectedDirectories]);
+        const workspaceFolders = vscode.workspace.workspaceFolders ?? [];
+        for (const folder of workspaceFolders) {
+            if (folder.uri.scheme === 'file') {
+                protectedDirectories.add(folder.uri.fsPath);
+            } else {
+                log.debug(localize('build.directory.deletion.non.file.workspace', 'Not checking non-file workspace folder "{0}" for build directory cleanup.', folder.uri.toString()));
+            }
+        }
+        if (workspaceFolder && !workspaceFolders.some(folder => folder.uri.fsPath === workspaceFolder)) {
+            protectedDirectories.add(workspaceFolder);
+        }
+        const check = await checkBuildDirectoryDeletion(directory, [...protectedDirectories], undefined, undefined,
+            async resolved => this.readBuildDirectoryCachedSource(directory, resolved));
+        switch (check.kind) {
+            case 'absent':
+                return false;
+            case 'allowed':
+                return true;
+            case 'unresolved':
+                throw BuildDirectoryDeletionError.refused(localize(
+                    'build.directory.deletion.unresolved',
+                    'Cannot delete build directory "{0}" because CMake Tools could not verify its relationship to "{1}". If this is a network path, close the network folder or use a local path.',
+                    directory, check.path
+                ));
+            case 'root':
+                throw BuildDirectoryDeletionError.refused(localize(
+                    'build.directory.deletion.root', 'Cannot delete build directory "{0}" because it resolves to the filesystem root "{1}".', directory, check.path
+                ));
+            case 'protected':
+                throw BuildDirectoryDeletionError.refused(localize(
+                    'build.directory.deletion.protected', 'Cannot delete build directory "{0}" because it is or contains a source or workspace folder "{1}".', directory, check.path
+                ));
+        }
+    }
+
+    private static async readBuildDirectoryCachedSource(directory: string, resolved: string): Promise<string | undefined> {
+        const cachePath = path.join(resolved, 'CMakeCache.txt');
+        try {
+            const contents = await readCacheForBuildDirectoryDeletion(cachePath, fs.readFile);
+            if (contents === undefined) {
+                return undefined;
+            }
+            const cache = CMakeCache.parseCache(contents);
+            const source = cache.get('CMAKE_HOME_DIRECTORY')?.as<unknown>();
+            return typeof source === 'string' && isAbsoluteHostPath(source) ? source : undefined;
+        } catch {
+            throw BuildDirectoryDeletionError.refused(localize(
+                'build.directory.deletion.cache.unreadable', 'Cannot delete build directory "{0}" because CMake Tools could not read the cache file "{1}".', directory, cachePath
+            ));
+        }
+    }
+
+    protected async cleanForGeneratorChange(): Promise<void> {
+        // Settings changes can reload the driver in kits mode without going through setKit().
+        // Preset switches handle this in setConfigurePreset.
+        if (!this.useCMakePresets && await this._hasGeneratorChanged(this._generator?.name)) {
+            await this._cleanPriorConfiguration();
         }
     }
 
@@ -733,14 +849,25 @@ export abstract class CMakeDriver implements vscode.Disposable {
             // and the CMake cache still exists on disk.
             // This avoids unnecessary reconfigures when reapplyPresets() is called
             // but preset files on disk are identical (see #4502).
-            if (this._configurePreset && lodash.isEqual(configurePreset, this._configurePreset) && await fs.exists(this.cachePath)) {
-                return;
+            const previousPreset = this._configurePreset;
+            let presetToApply = configurePreset;
+            if (previousPreset && configurePresetSettingsEqual(configurePreset, previousPreset)) {
+                // Refresh equivalent snapshots in request order, not cache lookup completion order.
+                this._configurePreset = configurePreset;
+                if (await fs.exists(this.cachePath)) {
+                    return;
+                }
+                const currentPreset = this._configurePreset;
+                if (!currentPreset || !configurePresetSettingsEqual(configurePreset, currentPreset)) {
+                    return;
+                }
+                presetToApply = currentPreset;
             }
 
-            const newBinaryDir = configurePreset.binaryDir;
-            const needs_clean = this.binaryDir === newBinaryDir && preset.configurePresetChangeNeedsClean(configurePreset, this._configurePreset);
+            const newBinaryDir = presetToApply.binaryDir;
+            const needs_clean = this.binaryDir === newBinaryDir && preset.configurePresetChangeNeedsClean(presetToApply, this._configurePreset);
             await this.doSetConfigurePreset(needs_clean, async () => {
-                await this._setConfigurePreset(configurePreset);
+                await this._setConfigurePreset(presetToApply);
             });
         } else {
             log.info(localize('unsetting.config.preset', 'Unsetting configure preset'));
@@ -941,12 +1068,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
     }
 
     private refreshExplicitKitsGenerator(): void {
-        if (this.useCMakePresets) {
+        const generator = this._generator;
+        if (this.useCMakePresets || !generator) {
             return;
         }
-        const generator = this._generator;
         const explicit = this.getExplicitKitsGenerator();
-        if (!generator || !explicit || generator.name !== explicit.name) {
+        if (!explicit || generator.name !== explicit.name) {
             return;
         }
 
@@ -1268,23 +1395,8 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * @param consumer The output consumer
      */
     public async cleanConfigure(trigger: ConfigureTrigger, extra_args: string[], consumer?: proc.OutputConsumer, cancelInformation?: ConfigureCancelInformation, debuggerInformation?: DebuggerInformation): Promise<ConfigureResult> {
-        if (this.isConfigInProgress) {
-            await this.preconditionHandler(CMakePreconditionProblems.ConfigureIsAlreadyRunning);
-            return { exitCode: -1, resultType: ConfigureResultType.ForcedCancel };
-        }
-        if (this.cmakeBuildRunner.isBuildInProgress()) {
-            await this.preconditionHandler(CMakePreconditionProblems.BuildIsAlreadyRunning);
-            return { exitCode: -1, resultType: ConfigureResultType.ConfigureInProgress };
-        }
-        this.isConfigInProgress = true;
-        try {
-            this.refreshExplicitKitsGenerator();
-            await this.doPreCleanConfigure();
-        } finally {
-            this.isConfigInProgress = false;
-        }
-
-        return this.configure(trigger, extra_args, consumer, cancelInformation, debuggerInformation);
+        const failed = await this.cleanBeforeConfigure(() => this.doPreCleanConfigure());
+        return failed ?? this.configure(trigger, extra_args, consumer, cancelInformation, debuggerInformation);
     }
 
     /**
@@ -1292,6 +1404,11 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * @param consumer The output consumer
      */
     public async fullCleanConfigure(trigger: ConfigureTrigger, extra_args: string[], consumer?: proc.OutputConsumer, cancelInformation?: ConfigureCancelInformation): Promise<ConfigureResult> {
+        const failed = await this.cleanBeforeConfigure(() => this.doPreFullCleanConfigure());
+        return failed ?? this.configure(trigger, extra_args, consumer, cancelInformation);
+    }
+
+    private async cleanBeforeConfigure(clean: () => Promise<void>): Promise<ConfigureResult | undefined> {
         if (this.isConfigInProgress) {
             await this.preconditionHandler(CMakePreconditionProblems.ConfigureIsAlreadyRunning);
             return { exitCode: -1, resultType: ConfigureResultType.ForcedCancel };
@@ -1303,12 +1420,16 @@ export abstract class CMakeDriver implements vscode.Disposable {
         this.isConfigInProgress = true;
         try {
             this.refreshExplicitKitsGenerator();
-            await this.doPreFullCleanConfigure();
+            await clean();
+        } catch (error) {
+            if (error instanceof BuildDirectoryDeletionError) {
+                error.report();
+                return { exitCode: -1, resultType: error.resultType, stderr: error.message };
+            }
+            throw error;
         } finally {
             this.isConfigInProgress = false;
         }
-
-        return this.configure(trigger, extra_args, consumer, cancelInformation);
     }
 
     // Known compiler base names, sorted longest-first so getCompilerAllowListEntry()
@@ -1557,18 +1678,10 @@ export abstract class CMakeDriver implements vscode.Disposable {
                 return { exitCode: -2, resultType: ConfigureResultType.Other };
             }
 
-            // Safety net for the kits/variants path: if a setting change
-            // (cmake.generator / cmake.preferredGenerators) reloaded the driver
-            // without going through setKit(), the cached CMAKE_GENERATOR may
-            // differ from this._generator. Clean the prior configuration here
-            // so CMake doesn't fail with a "generator changed" error.
-            // Presets handle this in setConfigurePreset via configurePresetChangeNeedsClean.
-            if (!this.useCMakePresets
-                && !showCommandOnly
+            if (!showCommandOnly
                 && !shouldUseCachedConfiguration
-                && trigger !== ConfigureTrigger.configureWithCache
-                && await this._hasGeneratorChanged(this._generator?.name)) {
-                await this._cleanPriorConfiguration();
+                && trigger !== ConfigureTrigger.configureWithCache) {
+                await this.cleanForGeneratorChange();
             }
 
             let expanded_flags: string[];
@@ -1734,7 +1847,11 @@ export abstract class CMakeDriver implements vscode.Disposable {
             telemetry.logEvent('configure', telemetryProperties, telemetryMeasures);
 
             return { exitCode: retc, resultType: ConfigureResultType.NormalOperation };
-        } catch {
+        } catch (error) {
+            if (error instanceof BuildDirectoryDeletionError) {
+                error.report();
+                return { exitCode: -1, resultType: error.resultType, stderr: error.message };
+            }
             log.info(localize('configure.failed', 'Failed to configure project'));
             return { exitCode: -1, resultType: ConfigureResultType.NormalOperation };
         } finally {
