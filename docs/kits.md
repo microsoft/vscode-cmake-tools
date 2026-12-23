@@ -217,13 +217,14 @@ The following additional options may be specified:
 
 > The absolute path to a script or a string in form of `"script path" [arg ...]`that modifies/adds environment variables for the kit. 
 Uses `call` on Windows and `source` in `bash` otherwise.
+For Visual Studio kits, new directories from the script are appended after the Visual Studio developer `PATH`, which includes your existing `PATH` and any CMake, Ninja, and vcpkg folders that Visual Studio adds. A tool or DLL found there is used before the script's copy. To put a folder first, add it at the start of `PATH` in the kit's `environmentVariables`.
 
 ### Kit environment and CMake executable resolution
 
 When using kits mode (not CMake Presets), the active kit's environment—including variables set via `environmentSetupScript` and `environmentVariables`—influences how CMake Tools resolves the CMake executable path:
 
 1. **Auto discovery (`cmake.cmakePath: auto` or `cmake`):**  
-   The active kit's `PATH` is searched first before falling back to the system `PATH`. This allows a kit's setup script to prepend a custom directory containing a CMake binary, and that binary will be discovered and used.
+   CMake Tools searches the active kit's `PATH` when available, or the system `PATH` otherwise. For Visual Studio kits, a `cmake` already on `PATH` or added to it by Visual Studio is found before one added by the setup script. For other kits, a setup script can prepend a directory to put its `cmake` first.
 
 2. **Environment variable substitution:**  
    If `cmake.cmakePath` uses `${env:VARIABLE_NAME}` syntax, the substitution resolves to values from the active kit's environment. For example, if a kit defines `MY_CMAKE_PATH` via `environmentVariables` or `environmentSetupScript`, you can set `"cmake.cmakePath": "${env:MY_CMAKE_PATH}/cmake"` and it will resolve using the kit-provided value.
