@@ -1760,7 +1760,7 @@ class ScopeSourceList extends SourceList {
             case 'HEADERS': return localize('fileset.headers.detail', '{0} will be used via a language\'s #include mechanism', file);
             case 'CXX_MODULES': return localize('fileset.cxx.modules.detail', '{0} contains C++ interface module or partition units.', file);
         }
-        throw Error('fileSetDetails() called on scope list with missing or unrecognized FILE_SET');
+        return localize('fileset.unresolved.detail', '{0} will be added to the file set.', file);
     }
 
     public get label(): string {
@@ -1808,15 +1808,18 @@ class ScopeSourceList extends SourceList {
     }
 
     private fileSetTypeCanContain(uri: vscode.Uri): boolean {
-        const hasFileSet = !!this.fileSet?.name;
-        if (isHeader(uri)) {
+        if (!this.fileSet) {
             return true;
-        } else if (isCxxModule(uri)) {
-            // "This file set type may not have an INTERFACE scope except on
-            // IMPORTED targets."
-            return !hasFileSet || this.scope !== 'INTERFACE';
-        } else {
-            return !hasFileSet;
+        }
+        switch (this.resolveFileSetType()) {
+            case 'HEADERS':
+                return isHeader(uri);
+            case 'CXX_MODULES':
+                // CXX_MODULES may only have INTERFACE scope on imported targets.
+                return this.scope !== 'INTERFACE' && isCxxModule(uri);
+            default:
+                // A later target_sources call can omit TYPE or use a variable.
+                return isHeader(uri) || (this.scope !== 'INTERFACE' && isCxxModule(uri));
         }
     }
 
