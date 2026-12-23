@@ -120,7 +120,23 @@ suite('Select debugger', () => {
         expect(stub.calledWith('gdb')).to.be.true;
     });
 
-    test('Create debug config from cache - GCC Apple', async () => {
+    test('Create debug config from cache - GCC on macOS finds LLDB-MI bundled with CppTools', async () => {
+        const extensionPath = path.join(here, 'CppTools');
+        const bundled = path.join(extensionPath, 'debugAdapters', 'lldb-mi', 'bin', 'lldb-mi');
+        const getExtension: sinon.SinonStub = sandbox.stub(vscode.extensions, 'getExtension');
+        getExtension.withArgs('ms-vscode.cpptools').returns({ extensionPath });
+        const stub = sandbox.stub(proc, 'execute').returns(createExecuteReturn(-1));
+        stub.withArgs(bundled).returns(createExecuteReturn(0));
+
+        const target = { name: 'Test', path: 'Target' };
+        const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
+        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'darwin');
+        expect(config?.['MIMode']).to.be.eq('lldb');
+        expect(config?.['miDebuggerPath']).to.be.eq(bundled);
+    });
+
+    test('Create debug config from cache - GCC Apple without CppTools', async () => {
+        sandbox.stub(vscode.extensions, 'getExtension').returns(undefined);
         const stub = sandbox.stub(proc, 'execute');
         stub.returns(createExecuteReturn(0));
 
