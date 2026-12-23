@@ -7,6 +7,7 @@ Features:
 - Add checkbox filters for advanced and internal variables in the CMake Cache Editor, hiding both by default and combining them with text search. [#2676](https://github.com/microsoft/vscode-cmake-tools/issues/2676) [@Trighap52](https://github.com/Trighap52)
 
 Improvements:
+- Highlight additional built-in variables and properties from CMake 4.5, including Android and Swift names. [#4431](https://github.com/microsoft/vscode-cmake-tools/issues/4431) [@mangeshraut712](https://github.com/mangeshraut712)
 - Allow `cmake.selectActiveFolder` to select one of several folders with the same name, by passing the folder path that `cmake.activeFolderPath` returns instead of the folder name. When workspace folders share a `cmake.sourceDirectory` array, the path selects the project that belongs to the workspace folder containing it. [#3538](https://github.com/microsoft/vscode-cmake-tools/issues/3538) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 - Select the configure preset automatically when a folder is opened, no configure preset was selected for it before, and it is the only one that can be selected, instead of asking the user to pick it. [#2711](https://github.com/microsoft/vscode-cmake-tools/issues/2711) [@DatenpflegeNordHL](https://github.com/DatenpflegeNordHL)
 
