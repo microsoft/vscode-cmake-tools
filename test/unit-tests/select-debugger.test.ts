@@ -45,7 +45,7 @@ suite('Select debugger', () => {
 
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache.txt'));
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'linux');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'linux');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -78,7 +78,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'linux');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'linux');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -97,7 +97,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
 
-        await expect(Debugger.getDebugConfigurationFromCache(cache, target, 'linux')).to.be.rejectedWith(Error);
+        await expect(Debugger.getDebugConfiguration(cache, target, 'linux')).to.be.rejectedWith(Error);
     });
 
     test('Create debug config from cache - GCC 5 fallback test', async () => {
@@ -108,7 +108,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'linux');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'linux');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -127,7 +127,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'darwin');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'darwin');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -146,7 +146,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-g++.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'linux');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'linux');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -162,7 +162,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-msvc-com-2017.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'win32');
+        const config = await Debugger.getDebugConfiguration(cache, target, 'win32');
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -180,7 +180,7 @@ suite('Select debugger', () => {
         const debuggerPath = getTestResourceFilePath(`../fakebin/gdb${process.platform === 'win32' ? '.exe' : ''}`);
         expect(debuggerPath).to.satisfy(fs.existsSync, `${debuggerPath} not found. Run 'yarn pretest-buildfakebin'.`);
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'darwin', Debugger.MIModes.gdb, debuggerPath);
+        const config = await Debugger.getDebugConfiguration(cache, target, 'darwin', Debugger.MIModes.gdb, debuggerPath);
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -198,7 +198,7 @@ suite('Select debugger', () => {
         const target = { name: 'Test', path: 'Target' };
         const cache = await CMakeCache.fromPath(getTestResourceFilePath('TestCMakeCache-gcc.txt'));
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'linux', Debugger.MIModes.lldb);
+        const config = await Debugger.getDebugConfiguration(cache, target, 'linux', Debugger.MIModes.lldb);
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();
@@ -230,7 +230,7 @@ suite('Select debugger', () => {
         const debuggerPath = getTestResourceFilePath(`../fakebin/lldb-mi${process.platform === 'win32' ? '.exe' : ''}`);
         expect(debuggerPath).to.satisfy(fs.existsSync, `${debuggerPath} not found. Run 'yarn pretest-buildfakebin'.`);
 
-        const config = await Debugger.getDebugConfigurationFromCache(cache, target, 'darwin', undefined, debuggerPath);
+        const config = await Debugger.getDebugConfiguration(cache, target, 'darwin', undefined, debuggerPath);
         expect(config).to.not.be.null;
         if (!config) {
             throw new Error();

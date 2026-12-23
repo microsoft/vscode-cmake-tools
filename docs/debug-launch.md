@@ -30,7 +30,7 @@ From there, you can press the play button by the `Launch` node to run it in term
 CMake Tools lets you start a debugger on a target without creating a `launch.json`.
 
 > **Note:**
-> By default, quick-debugging auto-detects the debugger from the CMake cache and uses Microsoft's `vscode-ms-vscode.cpptools` debug adapters (`cppdbg` / `cppvsdbg`). To use a different debug adapter, see [Customize the debug adapter](#customize-the-debug-adapter) below.
+> By default, quick-debugging and CTest debugging without a launch configuration use the CMake File API to look up the compiler, falling back to the CMake cache for the same language if the File API doesn't identify it. They use Microsoft's C/C++ debug adapters (`cppdbg` / `cppvsdbg`). To use a different debug adapter, see [Customize the debug adapter](#customize-the-debug-adapter) below.
 
 Start a debugging session on the active target by running the *CMake: Debug* command from the VS Code command palette, by selecting the Debug button in the status bar or CMake Tools sidebar Project Status View, or by pressing the keyboard shortcut (the default is **Shift+F5**).
 
@@ -84,7 +84,7 @@ You can also specify multiple Natvis files:
 }
 ```
 
-If you omit `type`, CMake Tools falls back to the original behavior: auto-detecting `cppdbg` or `cppvsdbg` from the CMake cache.
+If you omit `type`, CMake Tools auto-detects `cppdbg` or `cppvsdbg` from the project's toolchain and cache.
 
 ## Debug using a launch.json file
 
