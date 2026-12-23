@@ -41,6 +41,7 @@ Bug Fixes:
 - Fix duplicate tests in the Testing view after changing `cmake.ctest.testSuiteDelimiter` and refreshing tests. [#5210](https://github.com/microsoft/vscode-cmake-tools/issues/5210) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix highlighting built-in property names inside custom names such as `COMPILE_OPTIONS-custom` in property commands. [#5241](https://github.com/microsoft/vscode-cmake-tools/issues/5241) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix Modify Lists offering header sets for C++ module interfaces and module sets for headers. [#5262](https://github.com/microsoft/vscode-cmake-tools/issues/5262) [@mangeshraut712](https://github.com/mangeshraut712)
+- Fix an older configure preset sometimes ending up active, or remembered for the next session, when configure preset changes overlap, for example when a presets file change reapplies the selected preset while a workflow switches presets. Configure preset changes are now applied one at a time, in the order they were requested. [#5242](https://github.com/microsoft/vscode-cmake-tools/issues/5242) [@DashRam64](https://github.com/DashRam64)
 
 ## 1.25.10
 
