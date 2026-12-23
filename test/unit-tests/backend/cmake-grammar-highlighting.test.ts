@@ -236,6 +236,53 @@ suite('[CMake grammar highlighting]', () => {
         expect('foobar').to.not.match(expression);
     });
 
+    test('literal built-in variables keep their spelling and case (#4431)', () => {
+        const variables = toJavaScriptRegex(loadGrammar().repository.knownVariables);
+        for (const name of ['CMAKE_ANDROID_API', 'CMAKE_ADD_CUSTOM_COMMAND_DEPENDS_EXPLICIT_ONLY',
+            'CMAKE_Swift_NUM_THREADS', 'CTEST_TEST_PRESET', 'PROJECT_IS_TOP_LEVEL']) {
+            expect('${' + name + '}').to.match(variables);
+            expect(name.toLowerCase()).to.not.match(variables);
+            expect(name + '_LOCAL').to.not.match(variables);
+            expect('MY_' + name).to.not.match(variables);
+        }
+    });
+
+    test('literal properties are shared by the relevant command scopes (#4431)', () => {
+        const grammar = loadGrammar();
+        const target = grammar.repository.scopedSetTargetPropertiesCommand.patterns!;
+        const general = grammar.repository.scopedPropertyCommand.patterns!;
+        for (const [rule, names] of [
+            ['additionalTargetProperties', ['ALIASED_TARGET', 'ALIAS_GLOBAL', 'ANDROID_API', 'Swift_MODULE_NAME']],
+            ['additionalProperties', ['COST', 'DISABLED', 'TESTS']]
+        ] as const) {
+            const property = grammar.repository[rule];
+            expect(property.name).to.equal('support.type.property.cmake');
+            expectMatchesWholeArgumentsOnly(property, rule);
+            const expression = toJavaScriptRegex(property);
+            for (const name of names) {
+                expect('(' + name + ')').to.match(expression);
+                expect(name.toLowerCase()).to.not.match(expression);
+                expect(name + '.cpp').to.not.match(expression);
+                expect('MY_' + name).to.not.match(expression);
+            }
+            expect(includeOrder(grammar.patterns, '#' + rule)).to.be.greaterThan(-1);
+            expect(includeOrder(general, '#' + rule)).to.be.greaterThan(-1);
+            expect(includeOrder(target, '#' + rule) >= 0).to.equal(rule === 'additionalTargetProperties');
+        }
+    });
+
+    test('GLOBAL can name a rule property without replacing the scope keyword (#4431)', () => {
+        const patterns = loadGrammar().repository.scopedPropertyCommand.patterns!;
+        const pair = patterns.find(pattern => pattern.captures?.['2']?.name === 'support.type.property.cmake')!;
+        const keyword = patterns.find(pattern => pattern.name === 'keyword.other.cmake')!;
+        expect(patterns.indexOf(pair)).to.be.lessThan(patterns.indexOf(keyword));
+        const expression = toJavaScriptRegex(pair);
+        expect('get_property(v RULE r PROPERTY GLOBAL)').to.match(expression);
+        expect('get_property(v GLOBAL PROPERTY RULES)').to.not.match(expression);
+        expect('PROPERTY GLOBAL_CUSTOM').to.not.match(expression);
+        expect('GLOBAL').to.match(toJavaScriptRegex(keyword));
+    });
+
     test('built-in variable names are case-sensitive and keep their CMAKE_ prefix (#5235)', () => {
         const grammar = loadGrammar();
         const knownVariables = grammar.repository.knownVariables;
