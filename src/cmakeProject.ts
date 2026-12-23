@@ -49,6 +49,7 @@ import * as util from '@cmt/util';
 import { Environment, EnvironmentUtils } from '@cmt/environmentVariables';
 import { KitsController } from '@cmt/kits/kitsController';
 import { PresetsController } from '@cmt/presets/presetsController';
+import { waitForPreConfigureTask } from '@cmt/preConfigureTaskWait';
 import paths from '@cmt/paths';
 import { shouldUsePinnedVsInstanceCMake, vsBundledCMakePath } from '@cmt/vsInstanceCMake';
 import { ProjectController } from '@cmt/projectController';
@@ -2132,7 +2133,7 @@ export class CMakeProject {
     /**
      * Execute the preConfigureTask if configured
      */
-    private async executePreConfigureTask(configureType: ConfigureType): Promise<ConfigureResult> {
+    private async executePreConfigureTask(configureType: ConfigureType, cancellationToken?: vscode.CancellationToken): Promise<ConfigureResult> {
         const resultType = ConfigureResultType.NormalOperation;
 
         if (configureType === ConfigureType.ShowCommandOnly) {
@@ -2149,6 +2150,10 @@ export class CMakeProject {
         try {
             // Fetch all available tasks
             const tasks = await vscode.tasks.fetchTasks();
+            const cancelled = { exitCode: -1, stdout: '', stderr: '', resultType: ConfigureResultType.ForcedCancel };
+            if (cancellationToken?.isCancellationRequested) {
+                return cancelled;
+            }
 
             // Find the task by label
             const task = tasks.find(t => t.name === preConfigureTask);
@@ -2162,20 +2167,18 @@ export class CMakeProject {
 
             log.info(localize('executing.pre.configure.task', 'Executing pre-configure task: {0}', preConfigureTask));
 
-            const taskExecution = await vscode.tasks.executeTask(task);
-
             const start = new Date();
-
-            const endEvent = await new Promise<vscode.TaskProcessEndEvent>(resolve => {
-                const disposable = vscode.tasks.onDidEndTaskProcess(e => {
-                    if (e.execution === taskExecution) {
-                        disposable.dispose();
-                        resolve(e);
-                    }
-                });
-            });
-
-            const exitCode = endEvent.exitCode ?? -1;
+            const exitCode = await waitForPreConfigureTask(vscode.tasks, () => vscode.tasks.executeTask(task), cancellationToken);
+            if (exitCode === 'cancelled' || cancellationToken?.isCancellationRequested) {
+                return cancelled;
+            }
+            if (exitCode === 'unknown') {
+                const errorMsg = localize('pre.configure.task.unknown.exit.status',
+                    'Pre-configure task "{0}" ended without a known exit status. CMake configuration was not started.', preConfigureTask);
+                void vscode.window.showErrorMessage(errorMsg);
+                log.error(errorMsg);
+                return { exitCode: -1, stdout: '', stderr: errorMsg, resultType };
+            }
             const elapsed = (new Date().getTime() - start.getTime()) / 1000;
             if (exitCode === 0) {
                 log.info(localize('executed.pre.configure.task', 'Executed pre-configure task: {0} ({1}s)', preConfigureTask, elapsed));
@@ -2237,11 +2240,19 @@ export class CMakeProject {
 
     async configureInternal(trigger: ConfigureTrigger = ConfigureTrigger.api, extraArgs: string[] = [], type: ConfigureType = ConfigureType.Normal, debuggerInformation?: DebuggerInformation, cancellationToken?: vscode.CancellationToken): Promise<ConfigureResult> {
         const drv: CMakeDriver | null = await this.getCMakeDriverInstance();
+        const runPreConfigureTask = async (token?: vscode.CancellationToken) => {
+            const result = await this.executePreConfigureTask(type, token);
+            if (result.exitCode !== 0) {
+                debuggerInformation?.debuggerStoppedDueToPreconditions(result.stderr ||
+                    localize('pre.configure.task.cancelled', 'The pre-configure task was canceled.'));
+            }
+            return result;
+        };
 
         // Don't show a progress bar when the extension is using Cache for configuration.
         // Using cache for configuration happens only one time.
         if (drv && drv.shouldUseCachedConfiguration(trigger)) {
-            const preConfigureResult  = await this.executePreConfigureTask(type);
+            const preConfigureResult = await runPreConfigureTask(cancellationToken);
             if (preConfigureResult.exitCode !== 0) {
                 return preConfigureResult;
             }
@@ -2322,6 +2333,11 @@ export class CMakeProject {
                     return this.doConfigure(type, progress, async consumer => {
                         const isConfiguringKey = 'cmake:isConfiguring';
                         if (drv) {
+                            progress.report({message: localize('checking.preconfigure', 'Checking pre-configure task')});
+                            const preConfigureResult = await runPreConfigureTask(combinedCancelToken);
+                            if (preConfigureResult.exitCode !== 0) {
+                                return preConfigureResult;
+                            }
                             let oldProgress = 0;
                             const progressSub = drv.onProgress(pr => {
                                 const newProgress = 100 * (pr.progressCurrent - pr.progressMinimum) / (pr.progressMaximum - pr.progressMinimum);
@@ -2331,11 +2347,6 @@ export class CMakeProject {
                                     progress.report({ increment });
                                 }
                             });
-                            progress.report({message: localize('checking.preconfigure', 'Checking pre-configure task')});
-                            const preConfigureResult  = await this.executePreConfigureTask(type);
-                            if (preConfigureResult.exitCode !== 0) {
-                                return preConfigureResult;
-                            }
                             const driverOperation = this.startDriverOperation(drv, debuggerInformation);
                             if (!driverOperation) {
                                 progressSub.dispose();
