@@ -40,7 +40,7 @@ class FakeProject {
     }
     async ctest() {
         this.runs.push(`test:${this.testPreset?.name}`);
-        return 0;
+        return { exitCode: 0 };
     }
     async cpack() {
         this.runs.push(`package:${this.packagePreset?.name}`);
