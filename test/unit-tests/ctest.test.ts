@@ -661,6 +661,125 @@ suite('CTest test', () => {
         ]);
     });
 
+    suite('Test Explorer build before run', () => {
+        async function buildSelection(selectedTests: string[], buildBeforeRun = true, exitCode = 0, defaultTargets?: string[]) {
+            const programs = new Map([
+                ['direct', path.join('build', 'test-app')],
+                ['wrapped', path.join('tools', 'cmake')]
+            ]);
+            const cTestController = new CTestDriver({} as any);
+            (cTestController as any)._tests = {
+                kind: 'ctestInfo',
+                tests: [
+                    { name: 'direct', command: [programs.get('direct')] },
+                    { name: 'wrapped', command: [programs.get('wrapped')] },
+                    // CTest lists a test without a command until its executable is built.
+                    { name: 'notBuilt' }
+                ]
+            };
+            const build = sinon.stub().resolves({ exitCode });
+            const project = {
+                allTargetName: Promise.resolve('all'),
+                build,
+                executableTargets: Promise.resolve([{ name: 'test-app', path: programs.get('direct') }]),
+                cTestController,
+                getDefaultBuildTargets: async () => defaultTargets
+            };
+            const projectRoot = { id: 'project' };
+            const tests = selectedTests.map(id => ({ id, parent: projectRoot, children: { size: 0 } }));
+            const run = { errored: sinon.spy() };
+            const driver = new CTestDriver(
+                { config: { buildBeforeRun } } as any,
+                { getProjectForFolder: async () => project } as any
+            );
+            const succeeded = await (driver as any).buildTests(tests, run);
+            return { build, run, succeeded, tests };
+        }
+
+        test('builds the project default for a wrapped test', async () => {
+            const { build, succeeded } = await buildSelection(['wrapped']);
+
+            expect(succeeded).to.eq(true);
+            expect(build.args).to.deep.eq([[undefined, false, false]]);
+        });
+
+        test('still builds only the selected executable target for a direct test', async () => {
+            const { build } = await buildSelection(['direct']);
+
+            expect(build.args).to.deep.eq([[['test-app'], false, false]]);
+        });
+
+        test('builds the pinned target and the directly selected test in a mixed selection', async () => {
+            const { build } = await buildSelection(['wrapped', 'direct'], true, 0, ['pinned']);
+
+            expect(build.args).to.deep.eq([[['pinned', 'test-app'], false, false]]);
+        });
+
+        test('includes the generator default in a mixed selection when the preset has no targets', async () => {
+            const { build } = await buildSelection(['wrapped', 'direct']);
+
+            expect(build.args).to.deep.eq([[['all', 'test-app'], false, false]]);
+        });
+
+        const presetsWithEmptyTargets: [string | string[], string[]][] = [
+            [[''], ['all', 'test-app']],
+            ['', ['all', 'test-app']],
+            [['app', ''], ['app', 'test-app']]
+        ];
+        for (const [presetTargets, expected] of presetsWithEmptyTargets) {
+            test(`leaves out the empty target names of a build preset with targets ${JSON.stringify(presetTargets)} in a mixed selection`, async () => {
+                // CMakeProject.getDefaultBuildTargets returns the targets of the build preset, and a string as a list of one.
+                const { build } = await buildSelection(['wrapped', 'direct'], true, 0, typeof presetTargets === 'string' ? [presetTargets] : presetTargets);
+
+                expect(build.args).to.deep.eq([[expected, false, false]]);
+            });
+        }
+
+        test('does not build a wrapped test when build-before-run is disabled', async () => {
+            const { build, succeeded } = await buildSelection(['wrapped'], false);
+
+            expect(succeeded).to.eq(true);
+            expect(build.called).to.eq(false);
+        });
+
+        test('builds the project default for a test that CTest lists without a command', async () => {
+            const { build, run, succeeded } = await buildSelection(['notBuilt']);
+
+            expect(succeeded).to.eq(true);
+            expect(run.errored.called).to.eq(false);
+            expect(build.args).to.deep.eq([[undefined, false, false]]);
+        });
+
+        test('builds the pinned target and the directly selected test when another test has no command yet', async () => {
+            const { build, run } = await buildSelection(['notBuilt', 'direct'], true, 0, ['pinned']);
+
+            expect(run.errored.called).to.eq(false);
+            expect(build.args).to.deep.eq([[['pinned', 'test-app'], false, false]]);
+        });
+
+        test('does not build a test without a command when build-before-run is disabled', async () => {
+            const { build, succeeded } = await buildSelection(['notBuilt'], false);
+
+            expect(succeeded).to.eq(true);
+            expect(build.called).to.eq(false);
+        });
+
+        test('still reports a test that CTest does not list', async () => {
+            const { build, run, succeeded, tests } = await buildSelection(['unknown']);
+
+            expect(succeeded).to.eq(false);
+            expect(run.errored.firstCall?.args[0]).to.eq(tests[0]);
+            expect(build.called).to.eq(false);
+        });
+
+        test('reports a failed default build as a Test Explorer error', async () => {
+            const { run, succeeded, tests } = await buildSelection(['wrapped'], true, 1);
+
+            expect(succeeded).to.eq(false);
+            expect(run.errored.firstCall?.args[0]).to.eq(tests[0]);
+        });
+    });
+
     suite('fillDriverMap resolves driver info once per project', () => {
         const sandbox = sinon.createSandbox();
 
