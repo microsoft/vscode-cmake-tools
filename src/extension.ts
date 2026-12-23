@@ -1742,6 +1742,15 @@ export class ExtensionManager implements vscode.Disposable {
         return this.runCMakeCommand(cmakeProject => cmakeProject.editCacheUI());
     }
 
+    saveCacheUI() {
+        for (const project of this.projectController.getAllCMakeProjects()) {
+            const cacheEditor = project.activeCacheEditor;
+            if (cacheEditor) {
+                return cacheEditor.persistCacheEntries();
+            }
+        }
+    }
+
     build(folder?: vscode.WorkspaceFolder, name?: string, sourceDir?: string, showCommandOnly?: boolean, isBuildCommand?: boolean) {
         telemetry.logEvent("build", { all: "false"});
         return this.runCMakeCommand(async cmakeProject => {
@@ -2787,6 +2796,7 @@ async function setup(context: vscode.ExtensionContext, progress?: ProgressHandle
         'configureAll',
         'configureAllWithDebugger',
         'editCacheUI',
+        'saveCacheUI',
         'ctest',
         'ctestAll',
         'cpack',
