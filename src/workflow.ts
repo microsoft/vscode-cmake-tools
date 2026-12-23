@@ -34,6 +34,8 @@ async function didImplicitBuildRefuseCleanup(run: () => Promise<unknown>): Promi
  */
 export class WorkflowDriver implements vscode.Disposable {
     static readonly cleanupRefused = -1;
+    /** Result of a workflow that stopped because the project switched from presets to kits while it ran. */
+    static readonly switchedToKits = -4;
 
     /**
      * Creates an instance of WorkflowDriver.
@@ -102,6 +104,7 @@ export class WorkflowDriver implements vscode.Disposable {
         const workflowSteps = workflowPreset?.steps || [];
         let cleanWorkflowConfigure: boolean = false;
         let cleanupRefused = false;
+        let switchedToKits = false;
         // Like cmake --workflow, return the first failing step's result.
         let stepResult = 0;
         for (const step of workflowSteps) {
@@ -117,6 +120,12 @@ export class WorkflowDriver implements vscode.Disposable {
                         );
                         if (switchResult?.resultType === ConfigureResultType.BuildDirectoryDeletionRefused) {
                             cleanupRefused = true;
+                            break;
+                        }
+                        // A change still queued when the project switches to kits is dropped, so the workflow's
+                        // preset was never applied. Stop rather than configure the kit in its place.
+                        if (!prj.useCMakePresets) {
+                            switchedToKits = true;
                             break;
                         }
                         // If the workflow configure preset is different than the current project configure preset
@@ -214,9 +223,15 @@ export class WorkflowDriver implements vscode.Disposable {
 
                     break;
             }
-            if (cleanupRefused || stepResult !== 0) {
+            if (cleanupRefused || switchedToKits || stepResult !== 0) {
                 break;
             }
+        }
+
+        if (switchedToKits) {
+            // Restoring the original presets would apply them while the project uses kits.
+            log.error(localize('workflow.switched.to.kits', 'Workflow stopped because the project switched to kits before its {0} configure preset was applied.', newConfigurePreset?.name));
+            return WorkflowDriver.switchedToKits;
         }
 
         if (
