@@ -193,6 +193,50 @@ export function generatorMismatch(newGeneratorName: string | undefined, cachedGe
     return cachedGeneratorValue !== newGeneratorName;
 }
 
+/**
+ * The current File API reply index of a build directory. CMake writes an index-*.json file when it generates the build
+ * directory and, since CMake 4.1, an error-*.json file when generating fails.
+ */
+interface ReplyIndex {
+    readonly succeeded: boolean;
+    /** The file name without its index- or error- prefix. The current index has the greatest one. */
+    readonly name: string;
+}
+
+/**
+ * The failed configure of a build directory, with the reply index that was current when it failed: null when there was
+ * none, undefined while it is read or when the reply directory could not be read.
+ */
+export interface ConfigureFailure {
+    replyIndex?: ReplyIndex | null;
+}
+
+/**
+ * The current reply index of a build directory: null when it has no reply directory or no index, undefined when the
+ * reply directory cannot be read.
+ */
+async function currentReplyIndex(binaryDir: string): Promise<ReplyIndex | null | undefined> {
+    let files: string[];
+    try {
+        files = await fs.readdir(path.join(binaryDir, '.cmake', 'api', 'v1', 'reply'));
+    } catch (e: any) {
+        return e?.code === 'ENOENT' ? null : undefined;
+    }
+    let current: ReplyIndex | null = null;
+    for (const file of files) {
+        const match = /^(index|error)-(.+\.json)$/.exec(file);
+        if (!match) {
+            continue;
+        }
+        // The whole file name after the prefix is compared, and an error index wins a tie.
+        const succeeded = match[1] === 'index';
+        if (!current || match[2] > current.name || (match[2] === current.name && !succeeded)) {
+            current = { succeeded, name: match[2] };
+        }
+    }
+    return current;
+}
+
 function configurePresetSettingsEqual(a: preset.ConfigurePreset, b: preset.ConfigurePreset): boolean {
     // __file points back to the merged include graph, whose effects are already reflected in the expanded preset.
     return a === b || lodash.isEqual(lodash.omit(a, '__file'), lodash.omit(b, '__file'));
@@ -218,6 +262,70 @@ export abstract class CMakeDriver implements vscode.Disposable {
      */
     public async checkNeedsReconfigure(): Promise<boolean> {
         return this._needsReconfigure;
+    }
+
+    /**
+     * Build directories whose last configure failed. The CMake project gives every driver it starts the same map, so a
+     * driver started later, for example after a generator change, still knows about earlier failures.
+     */
+    private failedConfigureBinaryDirs = new Map<string, ConfigureFailure>();
+
+    /**
+     * Remember whether the last configure of a build directory failed. A failed configure leaves the files of the
+     * last successful one in the build directory, such as its CTest test list.
+     */
+    protected async recordConfigureResult(binaryDir: string, succeeded: boolean): Promise<void> {
+        if (!binaryDir) {
+            return;
+        }
+        const key = util.platformNormalizePath(binaryDir);
+        if (succeeded) {
+            this.failedConfigureBinaryDirs.delete(key);
+            return;
+        }
+        // Recorded before the reply directory is read, so the failure counts even when reading it fails.
+        const failure: ConfigureFailure = {};
+        this.failedConfigureBinaryDirs.set(key, failure);
+        failure.replyIndex = await currentReplyIndex(binaryDir);
+    }
+
+    /**
+     * True when the last generation of the current build directory failed: its last configure failed and CMake has not
+     * generated it successfully since, or its current File API reply index is an error index. A build can generate the
+     * directory again, for example when Ninja reruns CMake after a CMakeLists.txt edit. Throws an error that asks to try
+     * again when the build directory or its record keeps changing while it is checked.
+     */
+    public async checkLastConfigureFailed(): Promise<boolean> {
+        for (let attempt = 1; attempt <= 5; attempt++) {
+            const binaryDir = this.binaryDir;
+            if (!binaryDir) {
+                return false;
+            }
+            const key = util.platformNormalizePath(binaryDir);
+            const failure = this.failedConfigureBinaryDirs.get(key);
+            const current = await currentReplyIndex(binaryDir);
+            if (this.binaryDir !== binaryDir || this.failedConfigureBinaryDirs.get(key) !== failure) {
+                // The build directory or its record changed while the reply directory was read, so read them again.
+                continue;
+            }
+            if (current && !current.succeeded) {
+                // A newer failed generation replaces the record, so a check that read the older record reads again.
+                if (!failure?.replyIndex || failure.replyIndex.succeeded || failure.replyIndex.name !== current.name) {
+                    this.failedConfigureBinaryDirs.set(key, { replyIndex: current });
+                }
+                return true;
+            }
+            if (!failure) {
+                return false;
+            }
+            // Only a successful generation newer than the failure clears it. A failure whose reply index is unknown is kept.
+            if (current && failure.replyIndex !== undefined && (failure.replyIndex === null || current.name > failure.replyIndex.name)) {
+                this.failedConfigureBinaryDirs.delete(key);
+                return false;
+            }
+            return true;
+        }
+        throw new Error(localize('configure.check.changing', 'Could not check the last configure of {0} because it kept changing while the tests started. Run the tests again.', this.binaryDir));
     }
 
     protected async doPreCleanConfigure(): Promise<void> {
@@ -2278,7 +2386,12 @@ export abstract class CMakeDriver implements vscode.Disposable {
         testPreset: preset.TestPreset | null,
         packagePreset: preset.PackagePreset | null,
         workflowPreset: preset.WorkflowPreset | null,
-        preferredGenerators: CMakeGenerator[]): Promise<T> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<T> {
+        if (failedConfigureBinaryDirs) {
+            // Before initialization, which can already configure.
+            inst.failedConfigureBinaryDirs = failedConfigureBinaryDirs;
+        }
         await inst._baseInit(useCMakePresets, kit, configurePreset, buildPreset, testPreset, packagePreset, workflowPreset, preferredGenerators);
         return inst;
     }

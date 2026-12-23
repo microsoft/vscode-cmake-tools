@@ -1,11 +1,11 @@
-import { CTestDriver, readTestResultsFile, searchOutputForFailures, getMinimalRegexFragments, getTestFailureMessage } from "@cmt/ctest";
+import { CTestDriver, deIntegrateTestExplorer, readTestResultsFile, searchOutputForFailures, getMinimalRegexFragments, getTestFailureMessage } from "@cmt/ctest";
 import { CodeModelContent } from "@cmt/drivers/codeModel";
 import { expect, getTestResourceFilePath } from "@test/util";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as sinon from "sinon";
-import { Range, TestMessage, Uri } from "vscode";
+import { CancellationTokenSource, Range, TestController, TestItem, TestMessage, TestRunRequest, Uri } from "vscode";
 
 suite('CTest test', () => {
     test('CTest discovery uses the selected test preset environment', async () => {
@@ -280,6 +280,88 @@ suite('CTest test', () => {
             expect(resolved).to.equal(true);
             expect(errored).to.deep.equal([]);
             expect(foundTarget.get(project2)?.get(project2Program)).to.deep.equal([leaf]);
+        });
+    });
+
+    suite('Test Explorer runs without a build after a failed configure (#5204)', () => {
+        const sandbox = sinon.createSandbox();
+        const makeProject = (sourceDir: string, lastConfigureFailed: boolean) => ({
+            sourceDir,
+            getCMakeDriverInstance: async () => ({ checkLastConfigureFailed: async () => lastConfigureFailed })
+        });
+        let ctestDriver: CTestDriver;
+        let failedTest: TestItem;
+        let healthyTest: TestItem;
+        const ids = (tests: readonly TestItem[]) => tests.map(t => t.id);
+
+        // Two projects share the Test Explorer: the last configure of '/failed' failed and '/healthy' is fine.
+        const setupTestExplorer = (buildBeforeRun: boolean, failedProject: object = makeProject('/failed', true)) => {
+            const projects = new Map<string, object>([['/failed', failedProject], ['/healthy', makeProject('/healthy', false)]]);
+            const projectController = { getProjectForFolder: async (folder: string) => projects.get(folder), getAllCMakeProjects: () => [] };
+            ctestDriver = new CTestDriver({ config: { buildBeforeRun } } as any, projectController as any);
+            const controller: TestController = (ctestDriver as any).ensureTestExplorerInitialized();
+            const addTest = (root: string, id: string) => {
+                const rootItem = controller.createTestItem(root, root);
+                controller.items.add(rootItem);
+                const testItem = controller.createTestItem(id, id);
+                rootItem.children.add(testItem);
+                return testItem;
+            };
+            failedTest = addTest('/failed', 'failed_test');
+            healthyTest = addTest('/healthy', 'healthy_test');
+        };
+
+        teardown(() => {
+            sandbox.restore();
+            deIntegrateTestExplorer();
+        });
+
+        const handlers = [
+            { name: 'Run', helper: 'runCTestHelper', handle: (request: TestRunRequest) => (ctestDriver as any).runTestHandler(request, new CancellationTokenSource().token) },
+            { name: 'Run with coverage', helper: 'coverageCTestHelper', handle: (request: TestRunRequest) => (ctestDriver as any).runTestHandler(request, new CancellationTokenSource().token, true) },
+            { name: 'Debug', helper: 'debugCTestHelper', handle: (request: TestRunRequest) => (ctestDriver as any).debugTestHandler(request, new CancellationTokenSource().token, true) }
+        ];
+        for (const { name, helper, handle } of handlers) {
+            test(`${name} marks only the tests of the failed project as errored and still runs the other project's tests`, async () => {
+                setupTestExplorer(false);
+                const runTests = sandbox.stub(ctestDriver as any, helper).resolves(0);
+                const errored = sandbox.spy(ctestDriver as any, 'ctestErrored');
+
+                await handle(new TestRunRequest([failedTest, healthyTest]));
+
+                expect(runTests.callCount).to.equal(1);
+                expect(ids(runTests.firstCall.args[0] as TestItem[])).to.deep.equal(['healthy_test']);
+                expect(errored.getCalls().map(call => (call.args[0] as TestItem).id)).to.deep.equal(['failed_test']);
+            });
+        }
+
+        test('A project whose driver lookup fails gets that error and the other project\'s tests still run', async () => {
+            const lookupFails = {
+                sourceDir: '/failed',
+                getCMakeDriverInstance: async () => {
+                    throw new Error('driver lookup failed');
+                }
+            };
+            setupTestExplorer(false, lookupFails);
+            const runTests = sandbox.stub(ctestDriver as any, 'runCTestHelper').resolves(0);
+            const errored = sandbox.spy(ctestDriver as any, 'ctestErrored');
+
+            await (ctestDriver as any).runTestHandler(new TestRunRequest([failedTest, healthyTest]), new CancellationTokenSource().token);
+
+            expect(runTests.callCount).to.equal(1);
+            expect(ids(runTests.firstCall.args[0] as TestItem[])).to.deep.equal(['healthy_test']);
+            expect(errored.getCalls().map(call => [(call.args[0] as TestItem).id, (call.args[2] as TestMessage).message])).to.deep.equal([['failed_test', 'driver lookup failed']]);
+        });
+
+        test('With cmake.buildBeforeRun on, the build decides and no test is skipped', async () => {
+            setupTestExplorer(true);
+            const errored: string[] = [];
+            const run = { appendOutput: () => {}, errored: (t: TestItem) => errored.push(t.id) };
+
+            const testsToRun: TestItem[] = await (ctestDriver as any).skipTestsOfFailedConfigures([failedTest, healthyTest], run);
+
+            expect(ids(testsToRun)).to.deep.equal(['failed_test', 'healthy_test']);
+            expect(errored).to.deep.equal([]);
         });
     });
 

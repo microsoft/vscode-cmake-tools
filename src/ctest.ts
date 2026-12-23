@@ -1821,13 +1821,14 @@ export class CTestDriver implements vscode.Disposable {
         const run = testExplorer.createTestRun(request);
         try {
             this.ctestsEnqueued(tests, run);
-            const buildSucceeded = await this.buildTests(tests, run);
+            const testsToRun = await this.skipTestsOfFailedConfigures(tests, run);
+            const buildSucceeded = await this.buildTests(testsToRun, run);
             if (buildSucceeded) {
                 if (isCoverageRun) {
-                    await this.coverageCTestHelper(tests, run, cancellation);
+                    await this.coverageCTestHelper(testsToRun, run, cancellation);
 
                 } else {
-                    await this.runCTestHelper(tests, run, cancellation, undefined, undefined, undefined, false, undefined, undefined, RunCTestHelperEntryPoint.TestExplorer);
+                    await this.runCTestHelper(testsToRun, run, cancellation, undefined, undefined, undefined, false, undefined, undefined, RunCTestHelperEntryPoint.TestExplorer);
                 }
             } else {
                 log.info(localize('test.skip.run.build.failure', "Not running tests due to build failure."));
@@ -2327,9 +2328,10 @@ export class CTestDriver implements vscode.Disposable {
         const run = testExplorer.createTestRun(request);
         try {
             this.ctestsEnqueued(tests, run);
-            const buildSucceeded = await this.buildTests(tests, run);
+            const testsToDebug = await this.skipTestsOfFailedConfigures(tests, run);
+            const buildSucceeded = await this.buildTests(testsToDebug, run);
             if (buildSucceeded) {
-                await this.debugCTestHelper(tests, run, cancellation, useLaunchJson);
+                await this.debugCTestHelper(testsToDebug, run, cancellation, useLaunchJson);
             } else {
                 log.info(localize('test.skip.debug.build.failure', "Not debugging tests due to build failure."));
             }
@@ -2367,6 +2369,51 @@ export class CTestDriver implements vscode.Disposable {
         }
 
         return this.buildTestTargets(foundTarget, run);
+    }
+
+    /**
+     * Without a build before the run, nothing configures a project again, and after a failed configure its build
+     * directory still lists the tests of its last successful configure. Mark the tests of such projects as errored
+     * and return the other tests, which still run.
+     */
+    private async skipTestsOfFailedConfigures(tests: vscode.TestItem[], run: vscode.TestRun): Promise<vscode.TestItem[]> {
+        if (this.ws.config.buildBeforeRun) {
+            return tests;
+        }
+
+        const testsToRun: vscode.TestItem[] = [];
+        const errorByFolder = new Map<string, string | undefined>();
+        for (const test of tests) {
+            const folder = this.getTestRootFolder(test);
+            if (!errorByFolder.has(folder)) {
+                errorByFolder.set(folder, await this.lastConfigureFailure(folder));
+            }
+            const error = errorByFolder.get(folder);
+            if (error) {
+                this.ctestErrored(test, run, { message: error });
+            } else {
+                testsToRun.push(test);
+            }
+        }
+        return testsToRun;
+    }
+
+    /**
+     * The error for the tests of a folder that must not run without a build: its last configure failed, or looking
+     * up its project or driver failed. Returns undefined when the tests can run.
+     */
+    private async lastConfigureFailure(folder: string): Promise<string | undefined> {
+        try {
+            const project = await this.projectController?.getProjectForFolder(folder);
+            const driver = await project?.getCMakeDriverInstance();
+            if (!project || !driver || !await driver.checkLastConfigureFailed()) {
+                return undefined;
+            }
+            log.error(localize('test.skip.run.configure.failure', 'Not running the tests of {0} because its last configure failed.', project.sourceDir));
+            return localize('test.configure.failed', 'The last configure failed. Fix the configure errors and configure the project again to run its tests.');
+        } catch (e) {
+            return (e as Error)?.message ?? String(e);
+        }
     }
 
     /**

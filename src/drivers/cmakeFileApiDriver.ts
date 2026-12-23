@@ -12,6 +12,7 @@ import {
     CMakeDriver,
     generatorMismatch,
     CMakePreconditionProblemSolver,
+    ConfigureFailure,
     ExecutableTarget,
     Index,
     RichTarget,
@@ -69,7 +70,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
         workflowPreset: WorkflowPreset | null,
         workspaceRootPath: string,
         preconditionHandler: CMakePreconditionProblemSolver,
-        preferredGenerators: CMakeGenerator[]): Promise<CMakeFileApiDriver> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<CMakeFileApiDriver> {
         log.debug(localize('creating.instance.of', 'Creating instance of {0}', "CMakeFileApiDriver"));
         return this.createDerived(new CMakeFileApiDriver(cmake, config, sourceDir, isMultiProject, workspaceRootPath, preconditionHandler),
             useCMakePresets,
@@ -79,7 +81,8 @@ export class CMakeFileApiDriver extends CMakeDriver {
             testPreset,
             packagePreset,
             workflowPreset,
-            preferredGenerators);
+            preferredGenerators,
+            failedConfigureBinaryDirs);
     }
 
     /**
@@ -332,6 +335,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
 
             const result = await child.result;
             this.configureProcess = null;
+            await this.recordConfigureResult(binaryDir, result.retc === 0);
             if (result.retc === 0) {
                 if (!configurePreset || (configurePreset && defaultConfigurePresetName && configurePreset.name === defaultConfigurePresetName)) {
                     this._needsReconfigure = false;

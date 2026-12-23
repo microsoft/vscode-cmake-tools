@@ -7,6 +7,7 @@ import {
     CMakeDriver,
     CMakePreconditionProblemSolver,
     CMakeServerClient,
+    ConfigureFailure,
     ConfigureResult,
     ExecutableTarget,
     GlobalSettingsContent,
@@ -213,6 +214,9 @@ export class CMakeServerDriver extends CMakeDriver {
         if (!cl || this._cleanConfigureCancellation?.canceled) {
             return -1;
         }
+        // A variant change can move the build directory and start another cmake-server while this one starts or configures,
+        // so the result belongs to the build directory of this cmake-server.
+        const binaryDir = cl.binaryDir;
         const sub = this.onMessage(msg => {
             if (consumer) {
                 for (const line of msg.split('\n')) {
@@ -225,12 +229,17 @@ export class CMakeServerDriver extends CMakeDriver {
             log.showChannel();
             log.info(proc.buildCmdStr(this.cmake.path, args));
         } else {
+            // Only the configure and generate steps of this cmake-server decide whether the configure failed. The refresh
+            // after them can reach another cmake-server after a variant change, and its errors must not mark this one.
+            let generated = false;
             try {
                 if (!configurePreset) {
                     this._hadConfigurationChanged = false;
                 }
                 await cl.configure({ cacheArguments: args });
                 await cl.compute();
+                generated = true;
+                await this.recordConfigureResult(binaryDir, true);
                 await this._refreshPostConfigure();
             } catch (e) {
                 if (e instanceof ServerError) {
@@ -241,6 +250,9 @@ export class CMakeServerDriver extends CMakeDriver {
                     if (cl.ended) {
                         // The configure was canceled or cmake-server crashed, so the next build has to configure again.
                         this._hadConfigurationChanged = true;
+                    }
+                    if (!generated) {
+                        await this.recordConfigureResult(binaryDir, false);
                     }
                     return 1;
                 } else {
@@ -535,7 +547,8 @@ export class CMakeServerDriver extends CMakeDriver {
         workflowPreset: WorkflowPreset | null,
         workspaceFolder: string,
         preconditionHandler: CMakePreconditionProblemSolver,
-        preferredGenerators: CMakeGenerator[]): Promise<CMakeServerDriver> {
+        preferredGenerators: CMakeGenerator[],
+        failedConfigureBinaryDirs?: Map<string, ConfigureFailure>): Promise<CMakeServerDriver> {
         return this.createDerived(new CMakeServerDriver(cmake, config, sourceDir, isMultiProject, workspaceFolder, preconditionHandler),
             useCMakePresets,
             kit,
@@ -544,7 +557,8 @@ export class CMakeServerDriver extends CMakeDriver {
             testPreset,
             packagePreset,
             workflowPreset,
-            preferredGenerators);
+            preferredGenerators,
+            failedConfigureBinaryDirs);
     }
 
 }
