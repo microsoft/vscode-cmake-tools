@@ -522,6 +522,12 @@ set_target_properties(exe1 PROPERTIES EXPORT_FILE_NAME "exports.h" DEBUG_POSTFIX
 set_target_properties(exe1 PROPERTIES OUTPUT_NAME proj RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set_target_properties(t PROPERTIES OUTPUT_NAME version.exe FOLDER libs/bin)
 
+# Issue #5241: only the standalone property names should be highlighted.
+get_target_property(opts t COMPILE_OPTIONS)
+get_target_property(opts t COMPILE_OPTIONS-custom)
+set_source_files_properties(a.c PROPERTIES COMPILE_OPTIONS.extra x)
+set_tests_properties(t PROPERTIES TIMEOUT 5 TIMEOUT-ish 10)
+
 # Issue #5083 follow-up: generic top-level keyword lists must not split filenames or
 # paths whose basename collides with a command/property keyword outside the special
 # add_library()/set_target_properties() command rules.
