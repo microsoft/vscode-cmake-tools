@@ -20,6 +20,7 @@ import {
 import * as logging from '@cmt/logging';
 import { fs } from '@cmt/pr';
 import rollbar from '@cmt/rollbar';
+import { Strand } from '@cmt/strand';
 import { ProgressHandle, reportProgress } from '@cmt/util';
 import { ConfigurationType } from 'vscode-cmake-tools';
 import * as which from 'which';
@@ -119,7 +120,11 @@ export class KitsController {
     folderKits: Kit[] = [];
     additionalKits: Kit[] = [];
 
-    private constructor(readonly project: CMakeProject, private readonly _kitsWatchers: vscode.Disposable[]) {}
+    private readonly _kitsWatchers: vscode.Disposable[] = [];
+    private readonly _kitUpdates = new Strand();
+    private _additionalKitsSubscription?: vscode.Disposable;
+
+    private constructor(readonly project: CMakeProject) {}
 
     static async init(project: CMakeProject) {
         if (KitsController.userKits.length === 0) {
@@ -127,13 +132,25 @@ export class KitsController {
             await KitsController.readUserKits(project);
         }
 
-        const expandedAdditionalKitFiles: string[] = await project.getExpandedAdditionalKitFiles();
-        const folderKitsFiles: string[] = [KitsController._workspaceKitsPath(project.workspaceFolder)].concat(expandedAdditionalKitFiles);
+        const kitsController = new KitsController(project);
+        const refresh = () => kitsController._kitUpdates.execute(() => kitsController.watchKitFiles());
+        kitsController._additionalKitsSubscription = project.workspaceContext.config.onChange('additionalKits', refresh);
+        await refresh();
+        return kitsController;
+    }
 
-        const kitsWatchers: vscode.Disposable[] = [];
-        const kitsController = new KitsController(project, kitsWatchers);
+    private async watchKitFiles() {
+        const expandedAdditionalKitFiles: string[] = await this.project.getExpandedAdditionalKitFiles();
+        if (!this._additionalKitsSubscription) {
+            return;
+        }
+        for (const watcher of this._kitsWatchers.splice(0)) {
+            watcher.dispose();
+        }
+
+        const folderKitsFiles: string[] = [KitsController._workspaceKitsPath(this.workspaceFolder)].concat(expandedAdditionalKitFiles);
         const rereadHandler = () => rollbar.takePromise(localize('rereading.kits', 'Re-reading folder kits'), {},
-            kitsController.readKits(KitsReadMode.folderKits));
+            this._kitUpdates.execute(() => this._additionalKitsSubscription && this.readKits(KitsReadMode.folderKits)));
         for (const kitFile of folderKitsFiles) {
             const dirUri = vscode.Uri.file(path.dirname(kitFile));
             const pattern = new vscode.RelativePattern(dirUri, path.basename(kitFile));
@@ -141,15 +158,14 @@ export class KitsController {
             watcher.onDidChange(rereadHandler);
             watcher.onDidCreate(rereadHandler);
             watcher.onDidDelete(rereadHandler);
-            kitsWatchers.push(watcher);
+            this._kitsWatchers.push(watcher);
         }
-        project.workspaceContext.config.onChange('additionalKits', () => kitsController.readKits(KitsReadMode.folderKits));
-
-        await kitsController.readKits(KitsReadMode.folderKits);
-        return kitsController;
+        await this.readKits(KitsReadMode.folderKits);
     }
 
     dispose() {
+        this._additionalKitsSubscription?.dispose();
+        this._additionalKitsSubscription = undefined;
         if (this._pickKitCancellationTokenSource) {
             this._pickKitCancellationTokenSource.dispose();
         }
