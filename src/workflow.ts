@@ -5,6 +5,7 @@ import * as nls from 'vscode-nls';
 import { ConfigureType } from '@cmt/cmakeProject';
 import { WorkflowPreset, ConfigurePreset, BuildPreset, TestPreset, PackagePreset, getPresetByName, allConfigurePresets, allBuildPresets, allTestPresets, allPackagePresets } from '@cmt/presets/preset';
 import * as proc from '@cmt/proc';
+import * as util from '@cmt/util';
 import { ProjectController } from '@cmt/projectController';
 
 nls.config({ messageFormat: nls.MessageFormat.bundle, bundleFormat: nls.BundleFormat.standalone })();
@@ -164,7 +165,11 @@ export class WorkflowDriver implements vscode.Disposable {
                             step.name
                         )
                     );
-                    const buildResult = await prj.runBuild();
+                    // Build the targets of the step's build preset, like `cmake --workflow` does, instead of
+                    // the target selected in the side bar. A preset without targets (or with an empty string)
+                    // keeps the old behavior.
+                    const presetTargets = prj.buildPreset?.targets;
+                    const buildResult = await prj.runBuild(util.isString(presetTargets) ? (presetTargets ? [presetTargets] : undefined) : presetTargets);
                     stepResult = buildResult.exitCode;
                     cleanupRefused = isBuildDirectoryDeletionRefusal(buildResult);
 
