@@ -362,7 +362,28 @@ export abstract class CMakeDriver implements vscode.Disposable {
         if (extraEnvironmentVariables) {
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(extraEnvironmentVariables, envs)]);
         }
-        return this.useCMakePresets ? envs : this.honorRequestedToolsetVersion(envs);
+        return envs;
+    }
+
+    /**
+     * Get the environment for the CMake configure command that runs with the given (expanded) arguments.
+     * In kits mode, it also makes MSBuild honor the toolset version requested with `-T version=...`.
+     */
+    protected async getConfigureCommandEnvironment(args: string[], configurePreset?: preset.ConfigurePreset | null, extraEnvironmentVariables?: Environment): Promise<Environment> {
+        const env = await this.getConfigureEnvironment(configurePreset, extraEnvironmentVariables);
+        if (this.useCMakePresets) {
+            return env;
+        }
+        // CMake uses the last -T it gets
+        let toolset: string | undefined;
+        args.forEach((arg, index) => {
+            if (arg === '-T') {
+                toolset = args[index + 1];
+            } else if (arg.startsWith('-T')) {
+                toolset = arg.substring(2);
+            }
+        });
+        return this.honorRequestedToolsetVersion(env, toolset);
     }
 
     /**
@@ -371,20 +392,11 @@ export abstract class CMakeDriver implements vscode.Disposable {
      * and builds with that MSVC version instead of the one requested with `-T version=...`.
      * When a version is requested, ask MSBuild to clear them, unless the environment already decides it.
      */
-    private honorRequestedToolsetVersion(env: Environment): Environment {
+    private honorRequestedToolsetVersion(env: Environment, toolset: string | undefined): Environment {
         if (!this.generator?.name?.startsWith('Visual Studio')) {
             return env;
         }
-        const toolsets = [this.generator.toolset];
-        const configureArgs = this.config.configureArgs;
-        configureArgs.forEach((arg, index) => {
-            if (arg === '-T') {
-                toolsets.push(configureArgs[index + 1]);
-            } else if (arg.startsWith('-T')) {
-                toolsets.push(arg.substring(2));
-            }
-        });
-        const requestsVersion = toolsets.some(toolset => toolset?.split(',').some(field => /^version=./.test(field)));
+        const requestsVersion = toolset?.split(',').some(field => /^version=./.test(field));
         const decidedByEnv = env['ClearDevCommandPromptEnvVars'] !== undefined
             || ['UseEnv', 'DisableRegistryUse'].some(name => env[name]?.toLowerCase() === 'true');
         return requestsVersion && !decidedByEnv ? EnvironmentUtils.merge([env, { ClearDevCommandPromptEnvVars: 'true' }]) : env;
@@ -404,7 +416,13 @@ export abstract class CMakeDriver implements vscode.Disposable {
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this.config.environment, envs)]);
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this.config.buildEnvironment, envs)]);
             envs = EnvironmentUtils.merge([envs, await this.computeExpandedEnvironment(this._variantEnv, envs)]);
-            return this.honorRequestedToolsetVersion(envs);
+            if (!this.generator?.name?.startsWith('Visual Studio')) {
+                return envs;
+            }
+            // The toolset CMake recorded in the cache of the build directory being built. The in-memory
+            // cache can belong to another directory after a variant switch, so read this directory's file.
+            const cache = await CMakeCache.fromPath(this.cachePath);
+            return this.honorRequestedToolsetVersion(envs, cache.get('CMAKE_GENERATOR_TOOLSET')?.value);
         }
     }
 
