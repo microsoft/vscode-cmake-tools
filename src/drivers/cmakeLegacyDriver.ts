@@ -120,7 +120,7 @@ export class CMakeLegacyDriver extends CMakeDriver {
         } else {
             log.debug(localize('invoking.cmake.with.arguments', 'Invoking CMake {0} with arguments {1}', cmake, JSON.stringify(args)));
             const child = this.executeCommand(cmake, args, outputConsumer, {
-                environment: await this.getConfigureEnvironment(configurePreset, options?.environment),
+                environment: await this.getConfigureCommandEnvironment(args, configurePreset, options?.environment),
                 cwd: options?.cwd ?? binaryDir
             });
             this.configureProcess = child;

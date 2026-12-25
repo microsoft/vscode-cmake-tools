@@ -41,6 +41,7 @@ Bug Fixes:
 - Fix duplicate tests in the Testing view after changing `cmake.ctest.testSuiteDelimiter` and refreshing tests. [#5210](https://github.com/microsoft/vscode-cmake-tools/issues/5210) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix highlighting built-in property names inside custom names such as `COMPILE_OPTIONS-custom` in property commands. [#5241](https://github.com/microsoft/vscode-cmake-tools/issues/5241) [@mangeshraut712](https://github.com/mangeshraut712)
 - Fix Modify Lists offering header sets for C++ module interfaces and module sets for headers. [#5262](https://github.com/microsoft/vscode-cmake-tools/issues/5262) [@mangeshraut712](https://github.com/mangeshraut712)
+- Fix Visual Studio kits building with the kit's MSVC version instead of the one requested with `-T version=...` (for example `"cmake.toolset": "version=14.42"`). [#4316](https://github.com/microsoft/vscode-cmake-tools/issues/4316) [@krishmittal1301](https://github.com/krishmittal1301)
 
 ## 1.25.10
 

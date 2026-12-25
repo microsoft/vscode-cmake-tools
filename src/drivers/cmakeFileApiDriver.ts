@@ -300,7 +300,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
         } else {
             log.debug(`Configuring using ${this.useCMakePresets ? 'preset' : 'kit'}`);
             log.debug('Invoking CMake', cmake, 'with arguments', JSON.stringify(args));
-            const env = await this.getConfigureEnvironment(configurePreset, options?.environment);
+            const env = await this.getConfigureCommandEnvironment(args, configurePreset, options?.environment);
 
             const child = this.executeCommand(cmake, args, outputConsumer, {
                 environment: env,
