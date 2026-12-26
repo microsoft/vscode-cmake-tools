@@ -522,9 +522,33 @@ set_target_properties(exe1 PROPERTIES EXPORT_FILE_NAME "exports.h" DEBUG_POSTFIX
 set_target_properties(exe1 PROPERTIES OUTPUT_NAME proj RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set_target_properties(t PROPERTIES OUTPUT_NAME version.exe FOLDER libs/bin)
 
+# Issue #5241: only the standalone property names should be highlighted.
+get_target_property(opts t COMPILE_OPTIONS)
+get_target_property(opts t COMPILE_OPTIONS-custom)
+set_source_files_properties(a.c PROPERTIES COMPILE_OPTIONS.extra x)
+set_tests_properties(t PROPERTIES TIMEOUT 5 TIMEOUT-ish 10)
+
 # Issue #5083 follow-up: generic top-level keyword lists must not split filenames or
 # paths whose basename collides with a command/property keyword outside the special
 # add_library()/set_target_properties() command rules.
 target_sources(mylib PRIVATE test.cpp Log.cpp)
 my_function(test.cpp Log.cpp type.cpp value.h)
 install(FILES test.cpp Log.cpp DESTINATION bin)
+
+# Issue #5235: CMake variable names are case-sensitive, so only the names CMake defines,
+# in their exact case, are highlighted as built-in variables. build_type, install_prefix,
+# BUILD_TYPE, msvc and linux are ordinary user variables, while MSVC, LINUX and
+# CMAKE_BUILD_TYPE stay highlighted.
+set(build_type Release)
+message(STATUS "${build_type} ${install_prefix} ${BUILD_TYPE}")
+message(STATUS "${CMAKE_BUILD_TYPE} ${CMAKE_INSTALL_PREFIX}")
+if(msvc OR linux)
+endif()
+if(MSVC OR LINUX)
+endif()
+
+# Issue #5235: these target properties are still highlighted as properties in property commands.
+set_target_properties(t PROPERTIES Fortran_FORMAT FREE Fortran_MODULE_DIRECTORY mod COMPILE_PDB_OUTPUT_DIRECTORY pdb)
+set_target_properties(t PROPERTIES LINK_DEPENDS_NO_SHARED ON LINK_INTERFACE_LIBRARIES "")
+set_property(TARGET t PROPERTY LINK_INTERFACE_LIBRARIES "")
+get_target_property(fmt t Fortran_FORMAT)
