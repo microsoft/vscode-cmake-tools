@@ -228,7 +228,6 @@ export class CMakeCache {
             const found = content.match(re);
 
             if (found && found.length >= 3) {
-                const line = found[0];
                 const type = found[1];
 
                 // FIXME: How can `value` be boolean desipte being marked as string in the signature?
@@ -241,7 +240,9 @@ export class CMakeCache {
                     }
                 }
                 const newValueLine = entry.serializedKey + type + (util.isBoolean(value) ? (value ? "TRUE" : "FALSE") : value);
-                return content.replace(line, newValueLine);
+                // Replace the match itself, since an earlier line can contain the same text (e.g. `ABSL_BUILD_TESTING` and
+                // `BUILD_TESTING`). Using a function keeps any `$` in the value as it is.
+                return content.replace(re, () => newValueLine);
             }
         }
         return content;
