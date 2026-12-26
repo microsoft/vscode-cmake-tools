@@ -182,6 +182,58 @@ suite('[preset expansion with VS Code settings environment]', () => {
         expect(errorHandler.tempErrorList).to.be.empty;
     });
 
+    test('an escaped dollar in a setting stays literal and is not expanded as a macro', async () => {
+        const errorHandler = createErrorHandler();
+
+        const expanded = await expandConfigurePreset({
+            name: 'escapedDollar',
+            binaryDir: '${sourceDir}/build',
+            generator: 'Ninja',
+            environment: {
+                ALIAS: '$env{ESCAPED}'
+            },
+            cacheVariables: {
+                DIRECT: '$env{ESCAPED}',
+                VIA_ALIAS: '$env{ALIAS}',
+                VIA_PENV: '$penv{ESCAPED}'
+            }
+        }, [{ ESCAPED: '${dollar}{buildType}' }], errorHandler);
+
+        expect(expanded.cacheVariables).to.deep.equal({
+            DIRECT: '${buildType}',
+            VIA_ALIAS: '${buildType}',
+            VIA_PENV: '${buildType}'
+        });
+        expect(errorHandler.errorList).to.be.empty;
+        expect(errorHandler.tempErrorList).to.be.empty;
+    });
+
+    test('a build preset that inherits an alias of an escaped dollar setting stays literal', async () => {
+        const errorHandler = createErrorHandler();
+        const settings = [{ ESCAPED: '${dollar}{buildType}' }];
+        const configurePreset: ConfigurePreset = {
+            name: 'configure',
+            binaryDir: path.join(sourceDir, 'build'),
+            generator: 'Ninja',
+            environment: { ALIAS: '$env{ESCAPED}' }
+        };
+        seedPresets([configurePreset], [{
+            name: 'build',
+            configurePreset: 'configure',
+            targets: ['$env{ALIAS}']
+        }]);
+
+        const expandedConfigure = await expandConfigurePresetVariables(configurePreset, folder, 'configure', workspaceFolder, sourceDir, false, true, errorHandler, settings);
+        setExpandedPresets(folder, { version: 8, __path: presetsPath, configurePresets: [expandedConfigure], buildPresets: [] });
+        const inherited = await getBuildPresetInherits(folder, 'build', workspaceFolder, sourceDir, undefined, undefined, false, undefined, true);
+        expect(inherited, 'build preset should resolve').to.not.equal(null);
+        const expanded = await expandBuildPresetVariables(inherited!, 'build', workspaceFolder, sourceDir, errorHandler, settings);
+
+        expect(expanded.targets).to.deep.equal(['${buildType}']);
+        expect(errorHandler.errorList).to.be.empty;
+        expect(errorHandler.tempErrorList).to.be.empty;
+    });
+
     test('settings values that are not strings are handled like when CMake runs', async () => {
         const expanded = await expandConfigurePreset({
             name: 'nonStringValues',

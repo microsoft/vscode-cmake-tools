@@ -807,6 +807,21 @@ function usesUnresolvableVariable(value: string, vars: ExpansionOptions['vars'])
 }
 
 /**
+ * Expanded environment values have `${dollar}` decoded. Encode it again for values that are substituted into other
+ * strings, so that a literal `$` such as `${buildType}` isn't expanded as a macro a second time.
+ */
+function encodeDollarInEnvironment(env: EnvironmentWithNull | undefined): EnvironmentWithNull | undefined {
+    if (!env) {
+        return env;
+    }
+    const result = EnvironmentUtils.createPreserveNull();
+    for (const [key, value] of Object.entries(env)) {
+        result[key] = util.isString(value) ? util.replaceAll(value, '$', '${dollar}') : value;
+    }
+    return result;
+}
+
+/**
  * Returns the parent environment to use when expanding `preset`, with the environment variables from
  * VS Code settings layered on top. This lets `$env{}` and `$penv{}` resolve those variables the same way
  * the CMake command line does when they are set in the calling shell.
@@ -837,7 +852,9 @@ async function getParentEnvironmentWithSettings(workspaceFolder: string, sourceD
                 log.debug(localize('settings.env.var.not.visible.in.presets', 'Environment variable {0} from settings is not visible to $env{} and $penv{} in presets because its value uses a macro that is not available in presets: {1}', key, value));
                 continue;
             }
-            expandedLayer[key] = await expandString(value, expansionOpts);
+            // expandString decodes ${dollar}. Encode it again so that a literal `$` isn't expanded a second time when the
+            // value is substituted by $env{} or $penv{}; the final expansion decodes it.
+            expandedLayer[key] = util.replaceAll(await expandString(value, expansionOpts), '$', '${dollar}');
         }
         parentEnv = EnvironmentUtils.mergePreserveNull([parentEnv, expandedLayer]);
     }
@@ -1373,7 +1390,7 @@ export async function expandConfigurePresetVariables(preset: ConfigurePreset, fo
         }
     }
 
-    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, expandedPreset.environment]);
+    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, encodeDollarInEnvironment(expandedPreset.environment)]);
 
     expandedPreset.binaryDir = preset.binaryDir;
 
@@ -1728,7 +1745,7 @@ async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset,
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, encodeDollarInEnvironment(expandedConfigurePreset.environment)]);
             inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
         }
     }
@@ -1762,7 +1779,7 @@ export async function expandBuildPresetVariables(preset: BuildPreset, name: stri
         }
     }
 
-    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, expandedPreset.environment]);
+    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, encodeDollarInEnvironment(expandedPreset.environment)]);
 
     // Expand other fields
     if (preset.targets) {
@@ -1907,7 +1924,7 @@ async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, w
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, encodeDollarInEnvironment(expandedConfigurePreset.environment)]);
             inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
         }
     }
@@ -1940,7 +1957,7 @@ export async function expandTestPresetVariables(preset: TestPreset, name: string
         }
     }
 
-    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, expandedPreset.environment]);
+    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, encodeDollarInEnvironment(expandedPreset.environment)]);
 
     // Expand other fields
     if (preset.overwriteConfigurationFile) {
@@ -2135,7 +2152,7 @@ async function getPackagePresetInheritsHelper(folder: string, preset: PackagePre
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, encodeDollarInEnvironment(expandedConfigurePreset.environment)]);
             inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
         }
     }
@@ -2169,7 +2186,7 @@ export async function expandPackagePresetVariables(preset: PackagePreset, name: 
         }
     }
 
-    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, expandedPreset.environment]);
+    expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, encodeDollarInEnvironment(expandedPreset.environment)]);
 
     if (preset.condition) {
         expandedPreset.condition = await expandCondition(preset.condition, expansionOpts, errorHandler);
