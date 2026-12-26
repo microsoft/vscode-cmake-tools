@@ -124,6 +124,37 @@ suite('[cacheView]', () => {
         }
     });
 
+    test('saves an edit to the edited entry when an earlier entry contains the same text', async () => {
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-cache-save-entry-'));
+        const cachePath = path.join(tempDir, 'CMakeCache.txt');
+        try {
+            fs.writeFileSync(cachePath, 'ABSL_BUILD_TESTING:BOOL=OFF\nBUILD_TESTING:BOOL=OFF\n');
+            const webview = new ConfigurationWebview(cachePath, async () => {});
+            const options = await webview.getConfigurationOptions();
+            const buildTesting = options.find(option => option.key === 'BUILD_TESTING')!;
+            buildTesting.value = true;
+            await webview.saveCmakeCache([buildTesting]);
+            expect(fs.readFileSync(cachePath, 'utf8')).to.equal('ABSL_BUILD_TESTING:BOOL=OFF\nBUILD_TESTING:BOOL=TRUE\n');
+        } finally {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
+    test('saves dollar signs in a value unchanged', async () => {
+        const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-cache-save-dollar-'));
+        const cachePath = path.join(tempDir, 'CMakeCache.txt');
+        try {
+            fs.writeFileSync(cachePath, 'CMAKE_EXE_LINKER_FLAGS:STRING=\n');
+            const webview = new ConfigurationWebview(cachePath, async () => {});
+            const [linkerFlags] = await webview.getConfigurationOptions();
+            linkerFlags.value = '-Wl,-rpath,$$ORIGIN/../lib';
+            await webview.saveCmakeCache([linkerFlags]);
+            expect(fs.readFileSync(cachePath, 'utf8')).to.equal('CMAKE_EXE_LINKER_FLAGS:STRING=-Wl,-rpath,$$ORIGIN/../lib\n');
+        } finally {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+        }
+    });
+
     test('refreshes a visible clean cache editor after external cache changes', async () => {
         const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cmt-cache-view-'));
         const cachePath = path.join(tempDir, 'CMakeCache.txt');
