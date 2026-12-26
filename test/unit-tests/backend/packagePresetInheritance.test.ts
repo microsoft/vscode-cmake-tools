@@ -12,6 +12,7 @@ import {
     setPresetsPlusIncluded,
     setUserPresetsPlusIncluded
 } from '@cmt/presets/preset';
+import { getHostSystemNameMemo } from '@cmt/util';
 
 const workspaceFolder = path.join(path.sep, 'cmake-tools-tests');
 const folder = path.join(workspaceFolder, 'test', 'package-preset-inheritance');
@@ -166,5 +167,56 @@ suite('[package preset inheritance]', () => {
             CPACK_ARCHIVE_COMPONENT_INSTALL: 'ON',
             CPACK_COMPONENTS_GROUPING: 'IGNORE'
         });
+    });
+
+    // Each field that CMake expands, with a different macro in it.
+    function createMacroPreset(): PackagePreset {
+        return {
+            name: 'macros',
+            configurePreset: 'configureBase',
+            environment: { DIST: 'dist' },
+            variables: {
+                CPACK_PACKAGE_FILE_NAME: '${sourceDirName}-${presetName}',
+                CPACK_PACKAGE_CHECKSUM: 'SHA256'
+            },
+            configFile: '${fileDir}/${presetName}.cmake',
+            packageName: 'demo-${presetName}',
+            packageVersion: '1.$penv{BUILD_NUMBER}',
+            packageDirectory: '${sourceDir}/$env{DIST}/${presetName}',
+            vendorName: 'vendor-${hostSystemName}'
+        };
+    }
+
+    function createConfigurePresetWithParentEnvironment(): ConfigurePreset {
+        return { ...createConfigurePreset(), __parentEnvironment: { BUILD_NUMBER: '42' } };
+    }
+
+    test('expands macros in the package fields that CMake expands', async () => {
+        const expandedPreset = await resolvePackagePreset('macros', [createConfigurePresetWithParentEnvironment()], [createMacroPreset()]);
+
+        expect(expandedPreset.variables).to.deep.equal({
+            CPACK_PACKAGE_FILE_NAME: 'cmake-tools-tests-macros',
+            CPACK_PACKAGE_CHECKSUM: 'SHA256'
+        });
+        expect(expandedPreset.configFile).to.equal(`${path.dirname(presetsPath)}/macros.cmake`);
+        expect(expandedPreset.packageName).to.equal('demo-macros');
+        expect(expandedPreset.packageVersion).to.equal('1.42');
+        expect(expandedPreset.packageDirectory).to.equal(`${sourceDir}/dist/macros`);
+        expect(expandedPreset.vendorName).to.equal(`vendor-${await getHostSystemNameMemo()}`);
+    });
+
+    test('expands inherited package fields with the name and environment of the inheriting preset', async () => {
+        const expandedPreset = await resolvePackagePreset('child', [createConfigurePresetWithParentEnvironment()], [
+            createMacroPreset(),
+            {
+                name: 'child',
+                inherits: 'macros',
+                environment: { DIST: 'child-dist' }
+            }
+        ]);
+
+        expect(expandedPreset.packageDirectory).to.equal(`${sourceDir}/child-dist/child`);
+        expect(expandedPreset.packageName).to.equal('demo-child');
+        expect(expandedPreset.variables!['CPACK_PACKAGE_FILE_NAME']).to.equal('cmake-tools-tests-child');
     });
 });

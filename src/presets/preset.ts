@@ -2086,12 +2086,36 @@ export async function expandPackagePresetVariables(preset: PackagePreset, name: 
 
     expansionOpts.envOverride = EnvironmentUtils.mergePreserveNull([env, expandedPreset.environment]);
 
+    // Expand other fields
+    if (preset.variables) {
+        expandedPreset.variables = {};
+        for (const key in preset.variables) {
+            const value = preset.variables[key];
+            expandedPreset.variables[key] = value ? await expandString(value, expansionOpts, errorHandler) : value;
+        }
+    }
+    if (preset.configFile) {
+        expandedPreset.configFile = await expandString(preset.configFile, expansionOpts, errorHandler);
+    }
+    if (preset.packageName) {
+        expandedPreset.packageName = await expandString(preset.packageName, expansionOpts, errorHandler);
+    }
+    if (preset.packageVersion) {
+        expandedPreset.packageVersion = await expandString(preset.packageVersion, expansionOpts, errorHandler);
+    }
+    if (preset.packageDirectory) {
+        expandedPreset.packageDirectory = await expandString(preset.packageDirectory, expansionOpts, errorHandler);
+    }
+    if (preset.vendorName) {
+        expandedPreset.vendorName = await expandString(preset.vendorName, expansionOpts, errorHandler);
+    }
+
     if (preset.condition) {
         expandedPreset.condition = await expandCondition(preset.condition, expansionOpts, errorHandler);
     }
 
     errorHandlerHelper(preset.name, errorHandler);
-    // According to CMake docs, no other fields support macro expansion in a package preset.
+    // CMake doesn't expand macros in the other fields of a package preset, so they can be copied by reference.
     merge(expandedPreset, preset);
 
     return expandedPreset;
