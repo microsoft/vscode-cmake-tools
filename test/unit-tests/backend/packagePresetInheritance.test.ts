@@ -1,4 +1,6 @@
 import { expect } from 'chai';
+import { promises as fs } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import type { ExpansionErrorHandler } from '@cmt/expand';
 import {
@@ -8,11 +10,15 @@ import {
     expandPackagePresetVariables,
     getPackagePresetInherits,
     packageArgs,
+    packagePresets,
     setExpandedPresets,
     setExpandedUserPresetsFile,
     setPresetsPlusIncluded,
-    setUserPresetsPlusIncluded
+    setUserPresetsPlusIncluded,
+    updateCachedExpandedPreset,
+    userPackagePresets
 } from '@cmt/presets/preset';
+import { PresetsParser } from '@cmt/presets/presetsParser';
 import { getHostSystemNameMemo } from '@cmt/util';
 
 const workspaceFolder = path.join(path.sep, 'cmake-tools-tests');
@@ -236,5 +242,62 @@ suite('[package preset inheritance]', () => {
 
         expect(errorHandler.errorList).to.deep.equal([]);
         expect(expandedPreset.variables).to.deep.equal({ CPACK_PACKAGE_FILE_NAME: 'commented' });
+    });
+
+    async function withParsedPresets(projectPreset: PackagePreset, userPresets: PackagePreset[], check: (root: string) => Promise<void>) {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'package-presets-'));
+        try {
+            const writePresets = (file: string, contents: PresetsFile) => fs.writeFile(path.join(root, file), JSON.stringify(contents));
+            await writePresets('CMakePresets.json', { version: 8, configurePresets: [createConfigurePreset()], packagePresets: [projectPreset] });
+            // This file includes CMakePresets.json implicitly.
+            await writePresets('CMakeUserPresets.json', { version: 8, packagePresets: userPresets });
+
+            const errors: string[] = [];
+            const reportErrors = async (_file: string, expansionErrors: ExpansionErrorHandler) => {
+                errors.push(...expansionErrors.errorList.map(error => error.join(': ')));
+            };
+            const noop = () => {};
+            await new PresetsParser(root, root, root, reportErrors, async () => {}, noop, noop, noop).resetPresetsFiles(new Map(), false, false);
+
+            expect(errors).to.deep.equal([]);
+            await check(root);
+        } finally {
+            await fs.rm(root, { recursive: true, force: true });
+        }
+    }
+
+    test('expands project package presets only once when a user presets file exists', async () => {
+        const projectPreset: PackagePreset = {
+            name: 'project',
+            configurePreset: 'configureBase',
+            packageDirectory: '${sourceDir}/${dollar}{nope}',
+            variables: { CPACK_PACKAGE_FILE_NAME: '${dollar}{nope}' }
+        };
+
+        await withParsedPresets(projectPreset, [], async root => {
+            for (const [preset] of [packagePresets(root), userPackagePresets(root)]) {
+                expect(preset.packageDirectory).to.equal(`${root}/\${nope}`);
+                expect(preset.variables).to.deep.equal({ CPACK_PACKAGE_FILE_NAME: '${nope}' });
+            }
+        });
+    });
+
+    test('expands fields that a user package preset inherits from the project file with its own name and environment', async () => {
+        const projectPreset: PackagePreset = {
+            name: 'project',
+            configurePreset: 'configureBase',
+            environment: { DIST: 'dist' },
+            packageDirectory: '${sourceDir}/$env{DIST}/${presetName}'
+        };
+
+        await withParsedPresets(projectPreset, [{ name: 'user', inherits: 'project', environment: { DIST: 'user-dist' } }], async root => {
+            expect(packagePresets(root).map(preset => preset.packageDirectory)).to.deep.equal([`${root}/dist/project`]);
+            expect(userPackagePresets(root).map(preset => preset.packageDirectory)).to.deep.equal([`${root}/dist/project`, `${root}/user-dist/user`]);
+
+            // Selecting a package preset after the load still picks up the environment of the selected configure preset.
+            updateCachedExpandedPreset(root, createConfigurePresetWithParentEnvironment(), 'configurePresets');
+            const selected = await getPackagePresetInherits(root, 'user', root, root, undefined, true);
+            expect(selected?.__parentEnvironment).to.deep.equal({ BUILD_NUMBER: '42' });
+        });
     });
 });
