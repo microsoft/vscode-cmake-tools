@@ -1161,35 +1161,40 @@ export async function tryApplyVsDevEnv(preset: ConfigurePreset, workspaceFolder:
  * calling configurePresets() or userConfigurePresets(). Getting the presets plus included map is useful on Select Preset when we want to be able to
  * apply the Vs Dev Env to the preset and want the entire list of unexpanded presets, including the inlcuded presets.
  */
-export async function getConfigurePresetInherits(folder: string, name: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler): Promise<ConfigurePreset | null> {
+export async function getConfigurePresetInherits(folder: string, name: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler, lookup?: ConfigurePresetLookup): Promise<ConfigurePreset | null> {
     // TODO: We likely need to refactor to include these refs, for configure, build, test, etc Presets.
-    const refs = referencedConfigurePresets.get(folder);
-    if (!refs) {
-        referencedConfigurePresets.set(folder, new Set());
-    } else {
+    const refs = (lookup ? undefined : referencedConfigurePresets.get(folder)) ?? new Set<string>();
+    if (!lookup) {
         refs.clear();
+        referencedConfigurePresets.set(folder, refs);
     }
 
-    const preset = await getConfigurePresetInheritsImpl(folder, name, allowUserPreset, usePresetsPlusIncluded, errorHandler);
+    const preset = await getConfigurePresetInheritsImpl(folder, name, refs, allowUserPreset, usePresetsPlusIncluded, errorHandler, undefined, lookup);
     errorHandlerHelper(name, errorHandler);
 
     return preset;
 }
 
-async function getConfigurePresetInheritsImpl(folder: string, name: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: ConfigurePreset): Promise<ConfigurePreset | null> {
-    let preset = getPresetByName(configurePresets(folder, usePresetsPlusIncluded), name);
+interface ConfigurePresetLookup {
+    project: ConfigurePreset[];
+    user: ConfigurePreset[];
+}
+
+async function getConfigurePresetInheritsImpl(folder: string, name: string, refs: Set<string>, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: ConfigurePreset, lookup?: ConfigurePresetLookup): Promise<ConfigurePreset | null> {
+    const projectPresets = lookup?.project ?? configurePresets(folder, usePresetsPlusIncluded);
+    let preset = getPresetByName(projectPresets, name);
     if (preset) {
-        const presetList = inheritedByPreset ? inheritedByPreset.__file!.configurePresets : configurePresets(folder, usePresetsPlusIncluded);
+        const presetList = inheritedByPreset ? inheritedByPreset.__file!.configurePresets : projectPresets;
         const validInherit = presetList !== undefined && presetList.filter(p => p.name === name).length > 0;
         if (validInherit) {
-            return getConfigurePresetInheritsHelper(folder, preset, false, usePresetsPlusIncluded, errorHandler);
+            return getConfigurePresetInheritsHelper(folder, preset, refs, false, usePresetsPlusIncluded, errorHandler, lookup);
         }
     }
 
     if (allowUserPreset) {
-        preset = getPresetByName(userConfigurePresets(folder, usePresetsPlusIncluded), name);
+        preset = getPresetByName(lookup?.user ?? userConfigurePresets(folder, usePresetsPlusIncluded), name);
         if (preset) {
-            return getConfigurePresetInheritsHelper(folder, preset, true, usePresetsPlusIncluded, errorHandler);
+            return getConfigurePresetInheritsHelper(folder, preset, refs, true, usePresetsPlusIncluded, errorHandler, lookup);
         }
     }
 
@@ -1199,7 +1204,7 @@ async function getConfigurePresetInheritsImpl(folder: string, name: string, allo
 }
 
 // This function modifies the preset parameter in-place. This means that the cache will be updated if the preset was retreived from the cache and not cloned.
-async function getConfigurePresetInheritsHelper(folder: string, preset: ConfigurePreset, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler) {
+async function getConfigurePresetInheritsHelper(folder: string, preset: ConfigurePreset, refs: Set<string>, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = false, errorHandler?: ExpansionErrorHandler, lookup?: ConfigurePresetLookup) {
     if (preset.__expanded) {
         return preset;
     }
@@ -1219,8 +1224,6 @@ async function getConfigurePresetInheritsHelper(folder: string, preset: Configur
             }
         }
     }
-
-    const refs = referencedConfigurePresets.get(folder)!;
 
     if (refs.has(preset.name) && !preset.__expanded) {
         // Referenced this preset before, but it still hasn't been expanded. So this is a circular inheritance.
@@ -1246,7 +1249,7 @@ async function getConfigurePresetInheritsHelper(folder: string, preset: Configur
             preset.inherits = [preset.inherits];
         }
         for (const parentName of preset.inherits) {
-            const parent = await getConfigurePresetInheritsImpl(folder, parentName, allowUserPreset, usePresetsPlusIncluded, errorHandler, preset);
+            const parent = await getConfigurePresetInheritsImpl(folder, parentName, refs, allowUserPreset, usePresetsPlusIncluded, errorHandler, preset, lookup);
             if (parent) {
                 // Inherit environment
                 inheritedEnv = EnvironmentUtils.mergePreserveNull([parent.environment, inheritedEnv]);
@@ -1539,7 +1542,10 @@ function getConfigurePresetForPresetHelper(folder: string, preset: BuildPreset |
     return null;
 }
 
-export async function getBuildPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: BuildPreset): Promise<BuildPreset | null> {
+export type ConfigurePresetEnvironment = Pick<ConfigurePreset, 'environment' | '__parentEnvironment'>;
+type ConfigurePresetEnvironments = ReadonlyMap<string, ConfigurePresetEnvironment>;
+
+export async function getBuildPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: BuildPreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<BuildPreset | null> {
     const refs = referencedBuildPresets.get(folder);
     if (!refs) {
         referencedBuildPresets.set(folder, new Set());
@@ -1547,26 +1553,26 @@ export async function getBuildPresetInherits(folder: string, name: string, works
         refs.clear();
     }
 
-    const preset = await getBuildPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset);
+    const preset = await getBuildPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset, configureEnvironments);
     errorHandlerHelper(name, errorHandler);
 
     return preset;
 }
 
-async function getBuildPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: BuildPreset): Promise<BuildPreset | null> {
+async function getBuildPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: BuildPreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<BuildPreset | null> {
     let preset = getPresetByName(buildPresets(folder, usePresetsPlusIncluded), name);
     if (preset) {
         const presetList = inheritedByPreset ? inheritedByPreset.__file!.buildPresets : buildPresets(folder, usePresetsPlusIncluded);
         const validInherit = presetList !== undefined && presetList.filter(p => p.name === name).length > 0;
         if (validInherit) {
-            return getBuildPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler);
+            return getBuildPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
     if (allowUserPreset) {
         preset = getPresetByName(userBuildPresets(folder, usePresetsPlusIncluded), name);
         if (preset) {
-            return getBuildPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler);
+            return getBuildPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
@@ -1587,7 +1593,7 @@ async function getBuildPresetInheritsImpl(folder: string, name: string, workspac
     return null;
 }
 
-async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler) {
+async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset, workspaceFolder: string, sourceDir: string, parallelJobs?: number, preferredGeneratorName?: string, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, configureEnvironments?: ConfigurePresetEnvironments) {
     if (preset.__expanded) {
         return preset;
     }
@@ -1618,7 +1624,7 @@ async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset,
             preset.inherits = [preset.inherits];
         }
         for (const parentName of preset.inherits) {
-            const parent = await getBuildPresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, allowUserPreset, undefined, usePresetsPlusIncluded, errorHandler, preset);
+            const parent = await getBuildPresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, parallelJobs, preferredGeneratorName, allowUserPreset, undefined, usePresetsPlusIncluded, errorHandler, preset, configureEnvironments);
             if (parent) {
                 // Inherit environment
                 inheritedEnv = EnvironmentUtils.mergePreserveNull([parent.environment, inheritedEnv]);
@@ -1652,8 +1658,9 @@ async function getBuildPresetInheritsHelper(folder: string, preset: BuildPreset,
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
-            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
+            const configureEnvironment = configureEnvironments?.get(preset.configurePreset) ?? expandedConfigurePreset;
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, configureEnvironment.environment]);
+            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, configureEnvironment.__parentEnvironment]);
         }
     }
 
@@ -1718,7 +1725,7 @@ export async function expandBuildPresetVariables(preset: BuildPreset, name: stri
 // Map<fsPath, Set<referencedPresets>>
 const referencedTestPresets: Map<string, Set<string>> = new Map();
 
-export async function getTestPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: TestPreset): Promise<TestPreset | null> {
+export async function getTestPresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: TestPreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<TestPreset | null> {
     const refs = referencedTestPresets.get(folder);
     if (!refs) {
         referencedTestPresets.set(folder, new Set());
@@ -1726,26 +1733,26 @@ export async function getTestPresetInherits(folder: string, name: string, worksp
         refs.clear();
     }
 
-    const preset = await getTestPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset);
+    const preset = await getTestPresetInheritsImpl(folder, name, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset, configureEnvironments);
     errorHandlerHelper(name, errorHandler);
 
     return preset;
 }
 
-async function getTestPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: TestPreset): Promise<TestPreset | null> {
+async function getTestPresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: TestPreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<TestPreset | null> {
     let preset = getPresetByName(testPresets(folder, usePresetsPlusIncluded), name);
     if (preset) {
         const presetList = inheritedByPreset ? inheritedByPreset.__file!.testPresets : testPresets(folder, usePresetsPlusIncluded);
         const validInherit = presetList !== undefined && presetList.filter(p => p.name === name).length > 0;
         if (validInherit) {
-            return getTestPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler);
+            return getTestPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
     if (allowUserPreset) {
         preset = getPresetByName(userTestPresets(folder, usePresetsPlusIncluded), name);
         if (preset) {
-            return getTestPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler);
+            return getTestPresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
@@ -1765,7 +1772,7 @@ async function getTestPresetInheritsImpl(folder: string, name: string, workspace
     return null;
 }
 
-async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, workspaceFolder: string, sourceDir: string, preferredGeneratorName: string | undefined, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler) {
+async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, workspaceFolder: string, sourceDir: string, preferredGeneratorName: string | undefined, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, configureEnvironments?: ConfigurePresetEnvironments) {
     if (preset.__expanded) {
         return preset;
     }
@@ -1794,7 +1801,7 @@ async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, w
             preset.inherits = [preset.inherits];
         }
         for (const parentName of preset.inherits) {
-            const parent = await getTestPresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset,  undefined, usePresetsPlusIncluded, errorHandler, preset);
+            const parent = await getTestPresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, undefined, usePresetsPlusIncluded, errorHandler, preset, configureEnvironments);
             if (parent) {
                 // Inherit environment
                 inheritedEnv = EnvironmentUtils.mergePreserveNull([parent.environment, inheritedEnv]);
@@ -1828,8 +1835,9 @@ async function getTestPresetInheritsHelper(folder: string, preset: TestPreset, w
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
-            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
+            const configureEnvironment = configureEnvironments?.get(preset.configurePreset) ?? expandedConfigurePreset;
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, configureEnvironment.environment]);
+            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, configureEnvironment.__parentEnvironment]);
         }
     }
 
@@ -1932,7 +1940,7 @@ export async function expandTestPresetVariables(preset: TestPreset, name: string
 // Map<fsPath, Set<referencedPresets>>
 const referencedPackagePresets: Map<string, Set<string>> = new Map();
 
-export async function getPackagePresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: PackagePreset): Promise<PackagePreset | null> {
+export async function getPackagePresetInherits(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: PackagePreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<PackagePreset | null> {
     const refs = referencedPackagePresets.get(folder);
     if (!refs) {
         referencedPackagePresets.set(folder, new Set());
@@ -1940,26 +1948,26 @@ export async function getPackagePresetInherits(folder: string, name: string, wor
         refs.clear();
     }
 
-    const preset = await getPackagePresetInheritsImpl(folder, name, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset);
+    const preset = await getPackagePresetInheritsImpl(folder, name, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, configurePreset, usePresetsPlusIncluded, errorHandler, inheritedByPreset, configureEnvironments);
     errorHandlerHelper(name, errorHandler);
 
     return preset;
 }
 
-async function getPackagePresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: PackagePreset): Promise<PackagePreset | null> {
+async function getPackagePresetInheritsImpl(folder: string, name: string, workspaceFolder: string, sourceDir: string, preferredGeneratorName?: string, allowUserPreset: boolean = false, configurePreset?: string, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, inheritedByPreset?: PackagePreset, configureEnvironments?: ConfigurePresetEnvironments): Promise<PackagePreset | null> {
     let preset = getPresetByName(packagePresets(folder, usePresetsPlusIncluded), name);
     if (preset) {
         const presetList = inheritedByPreset ? inheritedByPreset.__file!.packagePresets : packagePresets(folder, usePresetsPlusIncluded);
         const validInherit = presetList !== undefined && presetList.filter(p => p.name === name).length > 0;
         if (validInherit) {
-            return getPackagePresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler);
+            return getPackagePresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, false, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
     if (allowUserPreset) {
         preset = getPresetByName(userPackagePresets(folder, usePresetsPlusIncluded), name);
         if (preset) {
-            return getPackagePresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler);
+            return getPackagePresetInheritsHelper(folder, preset, workspaceFolder, sourceDir, preferredGeneratorName, true, usePresetsPlusIncluded, errorHandler, configureEnvironments);
         }
     }
 
@@ -1979,7 +1987,7 @@ async function getPackagePresetInheritsImpl(folder: string, name: string, worksp
     return null;
 }
 
-async function getPackagePresetInheritsHelper(folder: string, preset: PackagePreset, workspaceFolder: string, sourceDir: string, preferredGeneratorName: string | undefined, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler) {
+async function getPackagePresetInheritsHelper(folder: string, preset: PackagePreset, workspaceFolder: string, sourceDir: string, preferredGeneratorName: string | undefined, allowUserPreset: boolean = false, usePresetsPlusIncluded: boolean = true, errorHandler?: ExpansionErrorHandler, configureEnvironments?: ConfigurePresetEnvironments) {
     if (preset.__expanded) {
         return preset;
     }
@@ -2011,7 +2019,7 @@ async function getPackagePresetInheritsHelper(folder: string, preset: PackagePre
             preset.inherits = [preset.inherits];
         }
         for (const parentName of preset.inherits) {
-            const parent = await getPackagePresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, undefined, usePresetsPlusIncluded, errorHandler, preset);
+            const parent = await getPackagePresetInheritsImpl(folder, parentName, workspaceFolder, sourceDir, preferredGeneratorName, allowUserPreset, undefined, usePresetsPlusIncluded, errorHandler, preset, configureEnvironments);
             if (parent) {
                 // Inherit environment
                 inheritedEnv = EnvironmentUtils.mergePreserveNull([parent.environment, inheritedEnv]);
@@ -2053,8 +2061,9 @@ async function getPackagePresetInheritsHelper(folder: string, preset: PackagePre
         preset.__generator = expandedConfigurePreset.generator;
 
         if (preset.inheritConfigureEnvironment !== false) { // Check false explicitly since defaults to true
-            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, expandedConfigurePreset.environment]);
-            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, expandedConfigurePreset.__parentEnvironment]);
+            const configureEnvironment = configureEnvironments?.get(preset.configurePreset) ?? expandedConfigurePreset;
+            inheritedEnv = EnvironmentUtils.mergePreserveNull([inheritedEnv, configureEnvironment.environment]);
+            inheritedParentEnv = EnvironmentUtils.mergePreserveNull([inheritedParentEnv, configureEnvironment.__parentEnvironment]);
         }
     }
 

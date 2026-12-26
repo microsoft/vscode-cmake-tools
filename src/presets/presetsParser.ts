@@ -678,6 +678,29 @@ export class PresetsParser {
         setFile(presetsFile.packagePresets);
     }
 
+    private async getConfigureEnvironmentsForListing(presetsFile: preset.PresetsFile) {
+        // Resolve inheritance as 1.25.10 did for listing, without changing the cache read by tasks
+        // and preset selection. Inheritance replaces the environment, but mutates cacheVariables.
+        const currentPresets = (presetsFile.configurePresets || []).map(p => ({
+            ...p,
+            cacheVariables: p.cacheVariables && { ...p.cacheVariables }
+        }));
+        const isUserFile = presetsFile.__path === this.userPresetsPath;
+        const lookup = {
+            project: isUserFile ? preset.configurePresets(this.folderPath) : currentPresets,
+            user: isUserFile ? currentPresets : []
+        };
+        const environments = new Map<string, preset.ConfigurePresetEnvironment>();
+        for (const { name } of currentPresets) {
+            const errors: ExpansionErrorHandler = { errorList: [], tempErrorList: [] };
+            const inherited = await preset.getConfigurePresetInherits(this.folderPath, name, true, false, errors, lookup);
+            if (inherited && !errors.errorList.length) {
+                environments.set(name, { environment: inherited.environment, __parentEnvironment: inherited.__parentEnvironment });
+            }
+        }
+        return environments;
+    }
+
     /**
      * Returns the expanded presets file if there are no errors, otherwise returns undefined
      * Does not apply vsdevenv to the presets file
@@ -697,6 +720,9 @@ export class PresetsParser {
                 presetsFile?.__path || ""
             )
         );
+
+        const configureEnvironments = presetsFile.buildPresets?.length || presetsFile.testPresets?.length || presetsFile.packagePresets?.length
+            ? await this.getConfigureEnvironmentsForListing(presetsFile) : undefined;
 
         const expandedConfigurePresets: preset.ConfigurePreset[] = [];
         for (const configurePreset of presetsFile?.configurePresets || []) {
@@ -744,7 +770,9 @@ export class PresetsParser {
                 true,
                 buildPreset.configurePreset,
                 false,
-                expansionErrors
+                expansionErrors,
+                undefined,
+                configureEnvironments
             );
             if (inheritedPreset) {
                 expandedBuildPresets.push(
@@ -770,7 +798,9 @@ export class PresetsParser {
                 true,
                 testPreset.configurePreset,
                 false,
-                expansionErrors
+                expansionErrors,
+                undefined,
+                configureEnvironments
             );
             if (inheritedPreset) {
                 expandedTestPresets.push(
@@ -796,7 +826,9 @@ export class PresetsParser {
                 true,
                 packagePreset.configurePreset,
                 false,
-                expansionErrors
+                expansionErrors,
+                undefined,
+                configureEnvironments
             );
             if (inheritedPreset) {
                 expandedPackagePresets.push(
