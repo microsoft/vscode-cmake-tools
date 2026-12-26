@@ -1,5 +1,6 @@
 import { expect } from 'chai';
 import * as path from 'path';
+import type { ExpansionErrorHandler } from '@cmt/expand';
 import {
     type ConfigurePreset,
     type PackagePreset,
@@ -218,5 +219,22 @@ suite('[package preset inheritance]', () => {
         expect(expandedPreset.packageDirectory).to.equal(`${sourceDir}/child-dist/child`);
         expect(expandedPreset.packageName).to.equal('demo-child');
         expect(expandedPreset.variables!['CPACK_PACKAGE_FILE_NAME']).to.equal('cmake-tools-tests-child');
+    });
+
+    test('skips $comment in package variables', async () => {
+        const preset: PackagePreset = {
+            name: 'commented',
+            configurePreset: 'configureBase',
+            variables: {
+                $comment: 'Do not use ${nope} here',
+                CPACK_PACKAGE_FILE_NAME: '${presetName}'
+            }
+        };
+        const errorHandler: ExpansionErrorHandler = { errorList: [], tempErrorList: [] };
+
+        const expandedPreset = await expandPackagePresetVariables(preset, preset.name, workspaceFolder, sourceDir, errorHandler);
+
+        expect(errorHandler.errorList).to.deep.equal([]);
+        expect(expandedPreset.variables).to.deep.equal({ CPACK_PACKAGE_FILE_NAME: 'commented' });
     });
 });

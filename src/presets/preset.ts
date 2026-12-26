@@ -2090,6 +2090,10 @@ export async function expandPackagePresetVariables(preset: PackagePreset, name: 
     if (preset.variables) {
         expandedPreset.variables = {};
         for (const key in preset.variables) {
+            // Skip $comment keys as they are only for documentation purposes
+            if (key === '$comment') {
+                continue;
+            }
             const value = preset.variables[key];
             expandedPreset.variables[key] = value ? await expandString(value, expansionOpts, errorHandler) : value;
         }
