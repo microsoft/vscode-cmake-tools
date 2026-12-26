@@ -1867,12 +1867,14 @@ export async function expandTestPresetVariables(preset: TestPreset, name: string
             expandedPreset.overwriteConfigurationFile[index] = await expandString(preset.overwriteConfigurationFile[index], expansionOpts, errorHandler);
         }
     }
-    if (preset.output?.outputLogFile) {
-        expandedPreset.output = { outputLogFile: util.lightNormalizePath(await expandString(preset.output.outputLogFile, expansionOpts, errorHandler)) };
-        merge(expandedPreset.output, preset.output);
-    }
-    if (preset.output?.outputJUnitFile) {
-        expandedPreset.output = { outputJUnitFile: util.lightNormalizePath(await expandString(preset.output.outputJUnitFile, expansionOpts, errorHandler)) };
+    if (preset.output) {
+        expandedPreset.output = {};
+        if (preset.output.outputLogFile) {
+            expandedPreset.output.outputLogFile = util.lightNormalizePath(await expandString(preset.output.outputLogFile, expansionOpts, errorHandler));
+        }
+        if (preset.output.outputJUnitFile) {
+            expandedPreset.output.outputJUnitFile = util.lightNormalizePath(await expandString(preset.output.outputJUnitFile, expansionOpts, errorHandler));
+        }
         merge(expandedPreset.output, preset.output);
     }
     if (preset.filter) {
@@ -1881,6 +1883,9 @@ export async function expandTestPresetVariables(preset: TestPreset, name: string
             expandedPreset.filter.include = {};
             if (preset.filter.include.name) {
                 expandedPreset.filter.include.name = await expandString(preset.filter.include.name, expansionOpts, errorHandler);
+            }
+            if (preset.filter.include.label) {
+                expandedPreset.filter.include.label = await expandString(preset.filter.include.label, expansionOpts, errorHandler);
             }
             if (util.isString(preset.filter.include.index)) {
                 expandedPreset.filter.include.index = await expandString(preset.filter.include.index, expansionOpts, errorHandler);
