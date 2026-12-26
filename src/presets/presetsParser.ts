@@ -785,6 +785,15 @@ export class PresetsParser {
             }
         }
 
+        // When the user file is expanded, the package presets of the project file are already expanded in the cache.
+        // Resolve from unexpanded copies of them, so that their macros aren't expanded twice. Copies, because resolving
+        // marks a preset as expanded, and selecting it later would then miss the updated environment of its configure preset.
+        const cachedPackagePresets = presetsFile.__path === this.userPresetsPath ? preset.packagePresets(this.folderPath) : [];
+        const projectPackagePresets = [...cachedPackagePresets];
+        if (projectPackagePresets.length > 0) {
+            cachedPackagePresets.splice(0, cachedPackagePresets.length, ...lodash.cloneDeep(preset.packagePresets(this.folderPath, true)));
+        }
+
         const expandedPackagePresets: preset.PackagePreset[] = [];
         for (const packagePreset of presetsFile?.packagePresets || []) {
             const inheritedPreset = await preset.getPackagePresetInherits(
@@ -810,6 +819,8 @@ export class PresetsParser {
                 );
             }
         }
+
+        cachedPackagePresets.splice(0, cachedPackagePresets.length, ...projectPackagePresets);
 
         const expandedWorkflowPresets: preset.WorkflowPreset[] = [];
         for (const workflowPreset of presetsFile?.workflowPresets || []) {
