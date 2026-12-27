@@ -431,8 +431,19 @@ export class VariantManager implements vscode.Disposable {
         this._activeVariantChanged.fire();
     }
 
+    /**
+     * The keyword settings of the variant in use, for `${variant:...}`: the saved selection, or the default choices
+     * when `activeVariantOptions` falls back to them because the saved selection no longer exists.
+     */
     public get activeKeywordSetting(): Map<string, string> | null {
-        return this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        const kws = this.stateManager.getActiveVariantSettings(this.folderName, this.isMultiProject);
+        if (kws && typeof this.variantConfigurationOptionsForKWs(kws) === 'string') {
+            const defaultKws = this.findDefaultChoiceCombination();
+            if (typeof this.variantConfigurationOptionsForKWs(defaultKws) !== 'string') {
+                return defaultKws;
+            }
+        }
+        return kws;
     }
 
     transformChoiceCombinationToKeywordSettings(choiceCombination: { settingKey: string; settingValue: string }[]): Map<string, string> {

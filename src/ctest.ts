@@ -1429,8 +1429,9 @@ export class CTestDriver implements vscode.Disposable {
             return;
         }
 
-        // Keep track of all currently active test ids to remove the invalid ones afterwards
-        const activeTestIDs = new Set<string>();
+        // A test keeps its ID when it moves to a different suite, but only
+        // the item under its current parent should survive this refresh.
+        const activeTests = new Set<vscode.TestItem>();
 
         if (!ctestArgs) {
             // Happens when testPreset is not selected
@@ -1442,8 +1443,9 @@ export class CTestDriver implements vscode.Disposable {
         if (testType === "LegacyCTest" && this.legacyTests !== undefined) {
             // Legacy CTest tests
             for (const test of this.legacyTests) {
-                testExplorerRoot.children.add(initializedTestExplorer.createTestItem(test.name, test.name));
-                activeTestIDs.add(test.name);
+                const testItem = initializedTestExplorer.createTestItem(test.name, test.name);
+                testExplorerRoot.children.add(testItem);
+                activeTests.add(testItem);
             }
         } else if (testType === "CTestInfo" && this.tests !== undefined) {
             if (this.tests && this.tests.kind === 'ctestInfo') {
@@ -1481,7 +1483,7 @@ export class CTestDriver implements vscode.Disposable {
                         testItem.tags = [...testItem.tags, ...testTags];
                     }
                     parentSuiteItem.children.add(testItem);
-                    activeTestIDs.add(testItem.id);
+                    activeTests.add(testItem);
                 });
             };
         }
@@ -1491,7 +1493,7 @@ export class CTestDriver implements vscode.Disposable {
                 if (item.children.size > 0) {
                     removeDeletedTests(item.children);
                 }
-                if (item.children.size === 0 && !activeTestIDs.has(item.id)) {
+                if (item.children.size === 0 && !activeTests.has(item)) {
                     collection.delete(item.id);
                 }
             });

@@ -199,6 +199,7 @@ export class CMakeServerDriver extends CMakeDriver {
         const shutdown = this.shutdownClient();
         const cleanup = (async () => {
             await shutdown;
+            this._hadConfigurationChanged = true;
             await clean();
             return null; // getClient() will handshake with the refreshed generator.
         })();
