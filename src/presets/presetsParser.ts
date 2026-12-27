@@ -38,6 +38,7 @@ export class PresetsParser {
     private presetsChangedHandler: (presets: preset.PresetsFile | undefined) => void;
     private userPresetsChangedHandler: (presets: preset.PresetsFile | undefined) => void;
     private _settingsEnvironment: Environment = {};
+    private _presetSettingsEnvironments?: preset.SettingsEnvironments;
 
     /**
      * Constructs the PresetsParser object
@@ -83,6 +84,14 @@ export class PresetsParser {
      */
     set settingsEnvironment(env: Environment) {
         this._settingsEnvironment = env;
+    }
+
+    /**
+     * Sets the environment variables from VS Code settings (e.g. cmake.environment, cmake.buildEnvironment) that
+     * $env{} and $penv{} macros see as part of the parent environment when each preset type is expanded.
+     */
+    set presetSettingsEnvironments(envs: preset.SettingsEnvironments | undefined) {
+        this._presetSettingsEnvironments = envs;
     }
 
     get presetsFileExists(): boolean {
@@ -717,7 +726,8 @@ export class PresetsParser {
                         this._sourceDir,
                         true,
                         true,
-                        expansionErrors
+                        expansionErrors,
+                        this._presetSettingsEnvironments?.configure
                     )
                 );
             }
@@ -753,7 +763,8 @@ export class PresetsParser {
                         buildPreset.name,
                         this.workspaceFolder,
                         this._sourceDir,
-                        expansionErrors
+                        expansionErrors,
+                        this._presetSettingsEnvironments?.build
                     )
                 );
             }
@@ -779,7 +790,8 @@ export class PresetsParser {
                         testPreset.name,
                         this.workspaceFolder,
                         this._sourceDir,
-                        expansionErrors
+                        expansionErrors,
+                        this._presetSettingsEnvironments?.test
                     )
                 );
             }
@@ -805,7 +817,8 @@ export class PresetsParser {
                         packagePreset.name,
                         this.workspaceFolder,
                         this._sourceDir,
-                        expansionErrors
+                        expansionErrors,
+                        this._presetSettingsEnvironments?.package
                     )
                 );
             }
@@ -821,7 +834,8 @@ export class PresetsParser {
                 true, // should this always be true?
                 undefined, // should this always be undefined?
                 false,
-                expansionErrors
+                expansionErrors,
+                this._presetSettingsEnvironments?.configure
             );
             if (inheritedPreset && inheritedPreset !== null) {
                 expandedWorkflowPresets.push(inheritedPreset);
