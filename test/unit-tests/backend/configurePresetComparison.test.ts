@@ -241,7 +241,7 @@ suite('Configure preset comparison', () => {
             };
             const noop = () => {};
             const parser = new PresetsParser(folder, folder, folder, fail, fail, noop, noop, noop);
-            const project = { folderPath: folder, _sourceDir: folder, sourceDir: folder };
+            const project = { folderPath: folder, _sourceDir: folder, sourceDir: folder, workspaceContext: { config: {} } };
             const parseAndExpand = async () => {
                 await parser.resetPresetsFiles(new Map(), false, false);
                 const expanded = await CMakeProject.prototype.expandConfigPresetbyName.call(project, 'dev');
