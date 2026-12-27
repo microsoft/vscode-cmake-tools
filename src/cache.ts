@@ -154,14 +154,14 @@ export class CMakeCache {
                     continue;
                 }
                 log.trace(localize('read.line.in.cache', 'Read line in cache with {0}={1}, {2}={3}, {4}={5}', 'name', name, 'typename', typeName, 'valuestr', value));
-                if (name.endsWith('-ADVANCED')) {
+                if (typeName === 'INTERNAL' && name.endsWith('-ADVANCED')) {
                     if (util.isTruthy(value)) {
                         const entryName = name.substr(0, name.lastIndexOf('-'));
                         advancedNames.push(entryName);
                     }
-                } else if (name.endsWith('-MODIFIED')) {
+                } else if (typeName === 'INTERNAL' && name.endsWith('-MODIFIED')) {
                     // ignore irrelevant entry property
-                } else if (name.endsWith('-STRINGS')) {
+                } else if (typeName === 'INTERNAL' && name.endsWith('-STRINGS')) {
                     choices.set(name.substr(0, name.lastIndexOf('-')), value.split(';'));
                 } else {
                     const key = name;

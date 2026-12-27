@@ -92,6 +92,7 @@ export class CMakeFileApiDriver extends CMakeDriver {
     private _cmakeFiles: string[] | null = null;
     private _generatorInformation: Index.GeneratorInformation | null = null;
     private _target_map: Map<string, Target[]> = new Map();
+    private staleCachePath?: string;
 
     async getGeneratorFromCache(cache_file_path: string): Promise<string | undefined> {
         const cache = await CMakeCache.fromPath(cache_file_path);
@@ -136,19 +137,10 @@ export class CMakeFileApiDriver extends CMakeDriver {
                 await this.doConfigure([], undefined, undefined);
             }
         } else {
-            // Do not delete the cache if configureOnOpen is false, which signals a project that may be
-            // expected to be configured from outside VSCode and deleting the cache breaks that scenario.
-            // Since this setting will prevent configure anyway (until a configure command is invoked
-            // or build/test will trigger automatic configuring), there is no need to delete the cache now
-            // even if this is not a project configured from outside VSCode.
+            // With configureOnOpen disabled, respect the cache of a project configured outside VS Code.
             if (cacheExists && this.config.configureOnOpen) {
-                // No need to remove the other CMake files for the generator change to work properly
-                log.info(localize('removing', 'Removing {0}', this.cachePath));
-                try {
-                    await fs.unlink(this.cachePath);
-                } catch {
-                    log.warning(localize('unlink.failed', 'Failed to remove cache file {0}', this.cachePath));
-                }
+                // Don't invalidate the cache before a requested clean has checked its target.
+                this.staleCachePath = this.cachePath;
             }
 
             this._generatorInformation = this.generator;
@@ -161,6 +153,23 @@ export class CMakeFileApiDriver extends CMakeDriver {
             log.debug(`Reload CMake cache: ${this.cachePath} changed`);
             rollbar.invokeAsync('Reloading CMake Cache', () => this.updateCodeModel());
         });
+    }
+
+    protected async cleanForGeneratorChange(): Promise<void> {
+        const cachePath = this.cachePath;
+        if (this.staleCachePath !== cachePath) {
+            return super.cleanForGeneratorChange();
+        }
+        // A startup generator change only needs to discard the stale cache.
+        if (await this._hasGeneratorChanged(this.generator?.name)) {
+            log.info(localize('removing', 'Removing {0}', cachePath));
+            try {
+                await fs.unlink(cachePath);
+            } catch {
+                log.warning(localize('unlink.failed', 'Failed to remove cache file {0}', cachePath));
+            }
+        }
+        this.staleCachePath = undefined;
     }
 
     async doConfigureSettingsChange(): Promise<void> {

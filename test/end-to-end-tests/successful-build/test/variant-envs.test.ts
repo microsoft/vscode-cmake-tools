@@ -5,6 +5,7 @@ import { CMakeProject } from '@cmt/cmakeProject';
 import { clearExistingKitConfigurationFile, DefaultEnvironment, expect, getFirstSystemKit } from '@test/util';
 import { fs } from '@cmt/pr';
 import * as path from 'path';
+import * as vscode from 'vscode';
 
 suite('Environment Variables in Variants', () => {
     let cmakeProject: CMakeProject;
@@ -26,11 +27,12 @@ suite('Environment Variables in Variants', () => {
     });
 
     teardown(async function (this: Mocha.Context) {
-        const variantFileBackup = path.join(testEnv.projectFolder.location, '.vscode', 'cmake-variants.json');
+        const variantFileBackup = path.join(testEnv.projectFolder.location, '.vscode', 'cmake-variants.json.backup');
         if (await fs.exists(variantFileBackup)) {
             const variantFile = path.join(testEnv.projectFolder.location, '.vscode', 'cmake-variants.json');
             await fs.rename(variantFileBackup, variantFile);
         }
+        await vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri).update('defaultVariants', undefined, vscode.ConfigurationTarget.Global);
 
         this.timeout(30000);
         await cmakeProject.asyncDispose();
@@ -43,25 +45,23 @@ suite('Environment Variables in Variants', () => {
         await fs.rename(variantFile, variantFileBackup);
         expect(await fs.exists(variantFile)).to.be.false;
 
-        // Set fake settings
-        testEnv.config.updatePartial({
-            defaultVariants: {
-                buildType: {
-                    default: 'debug-label',
-                    choices: {
-                        'debug-label': { short: 'debug-label short', buildType: 'Debug' },
-                        'not-debug': { short: 'not-debug short', buildType: 'Release' }
-                    }
-                },
-                otherVariant: {
-                    default: 'option1',
-                    choices: {
-                        option1: { short: 'option1 short', env: { TEST_VARIANT_ENV: '0xCAFE' } },
-                        option2: { short: 'option2 short' }
-                    }
+        // Use the real setting, which VS Code merges with the built-in variants. The teardown removes it.
+        await vscode.workspace.getConfiguration('cmake', vscode.workspace.workspaceFolders![0].uri).update('defaultVariants', {
+            buildType: {
+                default: 'debug-label',
+                choices: {
+                    'debug-label': { short: 'debug-label short', buildType: 'Debug' },
+                    'not-debug': { short: 'not-debug short', buildType: 'Release' }
+                }
+            },
+            otherVariant: {
+                default: 'option1',
+                choices: {
+                    option1: { short: 'option1 short', env: { TEST_VARIANT_ENV: '0xCAFE' } },
+                    option2: { short: 'option2 short' }
                 }
             }
-        });
+        }, vscode.ConfigurationTarget.Global);
 
         // Give enough time for the file watcher to kick in and update the variant manager
         await new Promise<void>(resolve => {
@@ -70,22 +70,19 @@ suite('Environment Variables in Variants', () => {
             }, 2000);
         });
 
-        try {
-            // Configure
-            expect((await cmakeProject.configure()).exitCode).to.be.eq(0, '[variantEnv] configure failed');
-            expect(testEnv.projectFolder.buildDirectory.isCMakeCachePresent).to.eql(true, 'expected cache not present');
-            const cache = await CMakeCache.fromPath(await cmakeProject.cachePath);
+        // Configure
+        expect((await cmakeProject.configure()).exitCode).to.be.eq(0, '[variantEnv] configure failed');
+        expect(testEnv.projectFolder.buildDirectory.isCMakeCachePresent).to.eql(true, 'expected cache not present');
+        const cache = await CMakeCache.fromPath(await cmakeProject.cachePath);
 
-            const cacheEntry_ = cache.get('variantEnv');
-            expect(cacheEntry_).to.not.be.eq(null, '[variantEnv] Cache entry was not present');
-            const cacheEntry = cacheEntry_!;
-            expect(cacheEntry.type).to.eq(CacheEntryType.String, '[variantEnv] unexpected cache entry type');
-            expect(cacheEntry.key).to.eq('variantEnv', '[variantEnv] unexpected cache entry key name');
-            expect(typeof cacheEntry.value).to.eq('string', '[variantEnv] unexpected cache entry value type');
-            expect(cacheEntry.as<string>()).to.eq('0xCAFE', '[variantEnv] incorrect environment variable');
-        } finally {
-            // Restore the vairants file to before the test
-            await fs.rename(variantFileBackup, variantFile);
-        }
+        const cacheEntry_ = cache.get('variantEnv');
+        expect(cacheEntry_).to.not.be.eq(null, '[variantEnv] Cache entry was not present');
+        const cacheEntry = cacheEntry_!;
+        expect(cacheEntry.type).to.eq(CacheEntryType.String, '[variantEnv] unexpected cache entry type');
+        expect(cacheEntry.key).to.eq('variantEnv', '[variantEnv] unexpected cache entry key name');
+        expect(typeof cacheEntry.value).to.eq('string', '[variantEnv] unexpected cache entry value type');
+        expect(cacheEntry.as<string>()).to.eq('0xCAFE', '[variantEnv] incorrect environment variable');
+
+        expect(await cmakeProject.setVariant('Debug + option1 short')).to.eq(1, 'the built-in build types should not be offered');
     }).timeout(100000);
 });
