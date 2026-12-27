@@ -586,13 +586,7 @@ export class CMakeListsModifier implements vscode.Disposable {
 
                 // Follow any ${IDENT} references in this invocation's own args to their
                 // assignment and look for the deleted file there too
-                const idents = Array.from(new Set(
-                    invocation.ast.args.map(variableReferenceIdent).filter((v): v is string => v !== undefined)));
-                for (const ident of idents) {
-                    const assignment = findPrecedingVariableAssignment(ident, allTopLevelInvocations, invocation);
-                    if (!assignment) {
-                        continue;
-                    }
+                for (const { ident, assignment } of referencedAssignments(invocation, allTopLevelInvocations, settings)) {
                     const key = `${assignment.document.fileName}:${assignment.offset}`;
                     if (seen.has(key)) {
                         continue;
@@ -1585,6 +1579,31 @@ export function isSharedVariable(
         !(platformPathEquivalent(inv.document.fileName, reference.document.fileName) && inv.offset === reference.offset) &&
         sourceCommands.includes(inv.command) &&
         inv.ast.args.some(arg => variableReferenceIdent(arg) === ident));
+}
+
+/**
+ * The assignments that the whole-token ${IDENT} arguments of `invocation`
+ * refer to, for removal. Empty when `cmake.modifyLists.variableSelection` is
+ * `never`, which only looks at source commands.
+ */
+export function referencedAssignments(
+    invocation: CommandInvocation,
+    allTopLevelInvocations: CommandInvocation[],
+    settings: ModifyListsSettings
+): { ident: string; assignment: CommandInvocation }[] {
+    if (settings.variableSelection === 'never') {
+        return [];
+    }
+    const idents = Array.from(new Set(
+        invocation.ast.args.map(variableReferenceIdent).filter((v): v is string => v !== undefined)));
+    const result: { ident: string; assignment: CommandInvocation }[] = [];
+    for (const ident of idents) {
+        const assignment = findPrecedingVariableAssignment(ident, allTopLevelInvocations, invocation);
+        if (assignment) {
+            result.push({ ident, assignment });
+        }
+    }
+    return result;
 }
 
 /**

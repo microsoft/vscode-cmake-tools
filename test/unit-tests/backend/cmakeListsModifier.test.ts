@@ -3,7 +3,7 @@ import {
     resolveNormalized, compareSortKeys, quoteArgument,
     CommandInvocation, topLevelInvocations, variableReferenceIdent, findPrecedingVariableAssignment,
     isGlobAssignment, globExpressionsOf, fileMatchesGlobAssignment,
-    isInsideConditional, isSharedVariable, CMakeListsModifier
+    isInsideConditional, isSharedVariable, referencedAssignments, CMakeListsModifier
 } from '@cmt/cmakeListsModifier';
 import { platformNormalizePath, platformPathEquivalent, splitPath } from '@cmt/util';
 import { CMakeParser, Token } from '@cmt/cmakeParser';
@@ -531,6 +531,23 @@ suite('cmakeListsModifier pure functions', () => {
             const result = resolve('if(FALSE)\nfile(GLOB S "*.c")\nendif()\nadd_executable(demo ${S})', 'auto', '/project/new.c');
             expect(result.globbed).to.be.false;
             expect(result.candidates).to.be.empty;
+        });
+    });
+
+    suite('referencedAssignments (removal)', () => {
+        const text = 'set(S a.c)\nadd_executable(demo ${S} b.c)';
+
+        test('Follows ${VAR} to its assignment with variableSelection "auto"', () => {
+            const invocations = invocationsOf(text);
+            const result = referencedAssignments(invocations[1], invocations, { variableSelection: 'auto' } as any);
+            expect(result).to.have.lengthOf(1);
+            expect(result[0].ident).to.equal('S');
+            expect(result[0].assignment).to.equal(invocations[0]);
+        });
+
+        test('Does not follow ${VAR} with variableSelection "never" (default)', () => {
+            const invocations = invocationsOf(text);
+            expect(referencedAssignments(invocations[1], invocations, { variableSelection: 'never' } as any)).to.be.empty;
         });
     });
 });
