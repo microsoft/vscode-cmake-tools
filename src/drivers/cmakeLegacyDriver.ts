@@ -16,7 +16,7 @@ import rollbar from '@cmt/rollbar';
 import * as util from '@cmt/util';
 import { ConfigurationReader } from '@cmt/config';
 import * as nls from 'vscode-nls';
-import { BuildPreset, ConfigurePreset, getValue, TestPreset, PackagePreset, WorkflowPreset } from '@cmt/presets/preset';
+import { BuildPreset, ConfigurePreset, TestPreset, PackagePreset, WorkflowPreset } from '@cmt/presets/preset';
 import { CodeModelContent } from '@cmt/drivers/codeModel';
 import { ConfigureTrigger } from '@cmt/cmakeProject';
 import { onConfigureSettingsChange } from '@cmt/ui/util';
@@ -91,26 +91,7 @@ export class CMakeLegacyDriver extends CMakeDriver {
         const args = Array.from(args_);
         args.push(util.lightNormalizePath(this.sourceDir));
 
-        const generator = (configurePreset) ? {
-            name: configurePreset.generator,
-            platform: configurePreset.architecture ? getValue(configurePreset.architecture) : undefined,
-            toolset: configurePreset.toolset ? getValue(configurePreset.toolset) : undefined
-
-        } : this.generator;
-        if (generator) {
-            if (generator.name) {
-                args.push('-G');
-                args.push(generator.name);
-            }
-            if (generator.toolset) {
-                args.push('-T');
-                args.push(generator.toolset);
-            }
-            if (generator.platform) {
-                args.push('-A');
-                args.push(generator.platform);
-            }
-        }
+        args.push(...this.getGeneratorArgsForConfigure(configurePreset));
 
         const cmake = this.cmake.path;
         if (showCommandOnly) {
