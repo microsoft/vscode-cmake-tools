@@ -18,10 +18,10 @@ export interface CompileCommand {
 }
 
 export class CompilationDatabase {
-    private readonly infoByFilePath: Map<string, CompileCommand>;
+    private readonly infosByFilePath: Map<string, CompileCommand[]>;
     constructor(infos: CompileCommand[]) {
-        this.infoByFilePath = infos.reduce(
-            (acc, cur) => acc.set(util.platformNormalizePath(cur.file), {
+        this.infosByFilePath = infos.reduce(
+            (acc, cur) => acc.set(util.platformNormalizePath(cur.file), [...(acc.get(util.platformNormalizePath(cur.file)) ?? []), {
                 directory: cur.directory,
                 file: cur.file,
                 output: cur.output,
@@ -29,13 +29,15 @@ export class CompilationDatabase {
                 // compile_commands.json "command" entries are shell-escaped strings;
                 // convert them to raw argv before runCompileCommand() spawns directly.
                 arguments: cur.arguments ? cur.arguments : [...shlex.splitCommandLine(cur.command)]
-            }),
-            new Map<string, CompileCommand>()
+            }]),
+            new Map<string, CompileCommand[]>()
         );
     }
 
-    get(fsPath: string) {
-        return this.infoByFilePath.get(util.platformNormalizePath(fsPath));
+    get(fsPath: string, buildType?: string): CompileCommand | undefined {
+        const infos = this.infosByFilePath.get(util.platformNormalizePath(fsPath)) ?? [];
+        const matching = infos.filter(info => info.arguments?.some(arg => arg.endsWith(`CMAKE_INTDIR="${buildType}"`)));
+        return matching.pop() ?? infos[infos.length - 1];
     }
 
     public static async fromFilePaths(databasePaths: string[]): Promise<CompilationDatabase | null> {
@@ -71,6 +73,6 @@ export class CompilationDatabase {
             return '[]';
         }
 
-        return JSON.stringify([...database.infoByFilePath.values()].map(({ file, command, directory }) => ({ file, command, directory })));
+        return JSON.stringify([...database.infosByFilePath.values()].map(infos => infos[infos.length - 1]).map(({ file, command, directory }) => ({ file, command, directory })));
     }
 }
