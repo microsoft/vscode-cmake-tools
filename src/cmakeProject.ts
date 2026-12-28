@@ -3018,15 +3018,16 @@ export class CMakeProject {
             // Config failed?
             return null;
         }
+        const drv = await this.getCMakeDriverInstance();
+        if (!drv) {
+            return null;
+        }
+        const buildType = await this.currentBuildType() ?? drv.currentBuildType;
         if (!this.compilationDatabase) {
             return null;
         }
-        const cmd = this.compilationDatabase.get(filePath);
+        const cmd = this.compilationDatabase.get(filePath, buildType);
         if (!cmd) {
-            return null;
-        }
-        const drv = await this.getCMakeDriverInstance();
-        if (!drv) {
             return null;
         }
         return drv.runCompileCommand(cmd);
