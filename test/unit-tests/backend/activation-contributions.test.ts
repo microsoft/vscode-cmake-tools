@@ -36,6 +36,16 @@ function findExtensionManifest(): any {
     throw new Error('CMake Tools package.json (with a `cmake` language contribution) was not found');
 }
 
+suite('[activation-contributions] launch target substitutions', () => {
+    test('can activate the extension with either form of each launch target command', () => {
+        const { activationEvents } = findExtensionManifest();
+        for (const suffix of ['Path', 'Directory', 'Filename', 'Name']) {
+            expect(activationEvents).to.include(`onCommand:cmake.launchTarget${suffix}`);
+            expect(activationEvents).to.include(`onCommand:cmake.getLaunchTarget${suffix}`);
+        }
+    });
+});
+
 const INITIALIZING_KEY = 'cmake:isInitializing';
 const FULL_FEATURE_KEY = 'cmake:enableFullFeatureSet';
 const CONTAINER_WHEN = 'cmake:isInitializing || cmake:enableFullFeatureSet';
