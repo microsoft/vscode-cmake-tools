@@ -1,6 +1,7 @@
 import { expect } from 'chai';
 import * as path from 'path';
-import { findProjectByFolder } from '@cmt/util';
+import { Uri } from 'vscode';
+import { findProjectByFolder, findProjectForFile } from '@cmt/util';
 
 /**
  * Tests for findProjectByFolder() from src/util.ts, which resolves the argument
@@ -127,5 +128,28 @@ suite('findProjectByFolder', () => {
         const project = projectStub(path.join(root, 'app'));
 
         expect(findProjectByFolder([project], path.join(root, 'other'))).to.be.undefined;
+    });
+});
+
+suite('findProjectForFile', () => {
+    const outer = projectStub(root);
+    const child = projectStub(path.join(root, 'app'), root);
+    const nested = projectStub(path.join(root, 'app', 'lib'), root);
+
+    test('selects the innermost source directory regardless of configuration order', () => {
+        const file = Uri.file(path.join(nested.folderPath, 'CMakeLists.txt'));
+        expect(findProjectForFile([outer, child, nested], file)).to.equal(nested);
+        expect(findProjectForFile([nested, outer, child], file)).to.equal(nested);
+    });
+
+    test('switches back to the parent for a file outside the nested source directory', () => {
+        const file = Uri.file(path.join(child.folderPath, 'main.cpp'));
+        expect(findProjectForFile([outer, child, nested], file)).to.equal(child);
+    });
+
+    test('does not match a sibling with the same name prefix', () => {
+        const file = Uri.file(path.join(root, 'app2', 'main.cpp'));
+        expect(findProjectForFile([outer, child], file)).to.equal(outer);
+        expect(findProjectForFile([child, nested], file)).to.equal(undefined);
     });
 });

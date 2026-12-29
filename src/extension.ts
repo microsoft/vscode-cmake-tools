@@ -939,9 +939,11 @@ export class ExtensionManager implements vscode.Disposable {
                 folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
             }
             if (folder) {
-                if (!this.activeCMakeWorkspaceFolder() || folder.uri.fsPath !== this.activeFolderPath()) {
-                    // active folder changed.
-                    await this.updateActiveProject(folder, editor);
+                // The editor can move between projects without changing workspace folders.
+                const project = this.projectController.resolveActiveProject(folder, editor);
+                if (project !== this.getActiveProject()) {
+                    await this.projectController.setActiveProject(project, this.workspaceConfig.options);
+                    await this.postUpdateActiveProject();
                 }
             } else if (!folder && !this.activeCMakeWorkspaceFolder() && vscode.workspace.workspaceFolders.length >= 1) {
                 await this.updateActiveProject(vscode.workspace.workspaceFolders[0], editor);
