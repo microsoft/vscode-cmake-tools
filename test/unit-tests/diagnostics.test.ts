@@ -1602,6 +1602,62 @@ suite('Diagnostics', () => {
         coll.dispose();
     });
 
+    test('Repeated header warnings appear once during and after a build', async () => {
+        const coll = vscode.languages.createDiagnosticCollection('test-repeated-header');
+        const filepath = path.resolve('shared.hpp');
+        const uri = vscode.Uri.file(filepath);
+        const warning = `${filepath}:3:14: warning: unused parameter 'i' [-Wunused-parameter]`;
+        try {
+            build_consumer.onDiagnostic(({ source, diagnostic }) => {
+                const diag = new vscode.Diagnostic(diagnostic.location, diagnostic.message, vscode.DiagnosticSeverity.Warning);
+                diag.source = source;
+                addDiagnosticToCollection(coll, { filepath, diag });
+            });
+            feedLines(build_consumer, [], [warning, warning]);
+            expect(coll.get(uri)).to.have.length(1);
+
+            populateCollection(coll, await build_consumer.resolveDiagnostics(process.cwd()));
+            expect(coll.get(uri)).to.have.length(1);
+            expect(coll.get(uri)![0].source).to.eq('cmake GCC');
+        } finally {
+            coll.dispose();
+        }
+    });
+
+    test('Only identical diagnostics for the same file are collapsed', () => {
+        const coll = vscode.languages.createDiagnosticCollection('test-distinct-diagnostics');
+        const filepath = '/test/file.cpp';
+        const other = '/test/other.cpp';
+        const warning = () => new vscode.Diagnostic(new vscode.Range(0, 0, 0, 10), 'warning', vscode.DiagnosticSeverity.Warning);
+        const related = (line: number) => new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(vscode.Uri.file(other), new vscode.Position(line, 0)), 'required from here');
+        const distinct = [
+            warning(),
+            Object.assign(warning(), { code: 'W1' }),
+            Object.assign(warning(), { source: 'other' }),
+            Object.assign(warning(), { severity: vscode.DiagnosticSeverity.Error }),
+            Object.assign(warning(), { message: 'other warning' }),
+            Object.assign(warning(), { range: new vscode.Range(0, 0, 0, 11) }),
+            Object.assign(warning(), { relatedInformation: [related(1)] }),
+            Object.assign(warning(), { relatedInformation: [related(2)] })
+        ];
+        const entries = distinct.map(diag => ({ filepath, diag }));
+        entries.push({ filepath, diag: warning() }, { filepath: other, diag: warning() });
+        try {
+            for (const entry of entries) {
+                addDiagnosticToCollection(coll, entry);
+            }
+            expect(coll.get(vscode.Uri.file(filepath))).to.deep.equal(distinct);
+            expect(coll.get(vscode.Uri.file(other))).to.have.length(1);
+
+            populateCollection(coll, entries);
+            expect(coll.get(vscode.Uri.file(filepath))).to.deep.equal(distinct);
+            expect(coll.get(vscode.Uri.file(other))).to.have.length(1);
+        } finally {
+            coll.dispose();
+        }
+    });
+
     test('CompileOutputConsumer fires onDiagnostic event with source', () => {
         const consumer = new diags.CompileOutputConsumer(new ConfigurationReader({
             enabledOutputParsers: ['gcc']
