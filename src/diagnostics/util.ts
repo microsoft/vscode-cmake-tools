@@ -2,7 +2,6 @@
  * Types and utilities for diagnostic parsing and handling
  */
 
-import { reduce } from '@cmt/util';
 import * as vscode from 'vscode';
 
 /**
@@ -79,6 +78,12 @@ export function diagnosticSeverity(severity: string): vscode.DiagnosticSeverity 
     return undefined;
 }
 
+// Multiple translation units can report the same warning in a shared header.
+// Include related locations so different template instantiations stay distinct.
+function diagnosticKey(diag: vscode.Diagnostic): string {
+    return JSON.stringify([diag.range, diag.message, diag.severity, diag.source, diag.code, diag.tags, diag.relatedInformation]);
+}
+
 /**
  * Inserts a list of `FileDiagnostic` instances into a diagnostic collection.
  * @param coll The `vscode.DiagnosticCollecion` to populate.
@@ -89,17 +94,17 @@ export function diagnosticSeverity(severity: string): vscode.DiagnosticSeverity 
 export function populateCollection(coll: vscode.DiagnosticCollection, fdiags: Iterable<FileDiagnostic>) {
     // Clear the collection
     coll.clear();
-    // Collect the diagnostics and associate them with their respective files
-    const diags_by_file = reduce(fdiags, new Map<string, vscode.Diagnostic[]>(), (by_file, fdiag) => {
-        if (!by_file.has(fdiag.filepath)) {
-            by_file.set(fdiag.filepath, []);
+    const byFile = new Map<string, Map<string, vscode.Diagnostic>>();
+    for (const { filepath, diag } of fdiags) {
+        let diagnostics = byFile.get(filepath);
+        if (!diagnostics) {
+            diagnostics = new Map();
+            byFile.set(filepath, diagnostics);
         }
-        by_file.get(fdiag.filepath)!.push(fdiag.diag);
-        return by_file;
-    });
-    // Insert the diags into the collection
-    diags_by_file.forEach((diags, filepath) => {
-        coll.set(vscode.Uri.file(filepath), diags);
+        diagnostics.set(diagnosticKey(diag), diag);
+    }
+    byFile.forEach((diagnostics, filepath) => {
+        coll.set(vscode.Uri.file(filepath), Array.from(diagnostics.values()));
     });
 }
 
@@ -111,6 +116,9 @@ export function populateCollection(coll: vscode.DiagnosticCollection, fdiags: It
 export function addDiagnosticToCollection(coll: vscode.DiagnosticCollection, fdiag: FileDiagnostic) {
     const uri = vscode.Uri.file(fdiag.filepath);
     const existing = coll.get(uri);
+    if (existing?.some(diag => diag.range.isEqual(fdiag.diag.range) && diagnosticKey(diag) === diagnosticKey(fdiag.diag))) {
+        return;
+    }
     const diags = existing ? [...existing, fdiag.diag] : [fdiag.diag];
     coll.set(uri, diags);
 }
