@@ -102,32 +102,23 @@ export class ProjectController implements vscode.Disposable {
     }
 
     private activeProject: CMakeProject | undefined;
-    async updateActiveProject(workspaceFolder?: vscode.WorkspaceFolder, openEditor?: vscode.TextEditor, options?: OptionConfig): Promise<void> {
-        const projects: CMakeProject[] | undefined = this.getProjectsForWorkspaceFolder(workspaceFolder);
-        if (projects && projects.length > 0) {
-            if (openEditor) {
-                for (const project of projects) {
-                    if (util.isFileInsideFolder(openEditor.document.uri, project.folderPath)) {
-                        await this.setActiveProject(project, options);
-                        break;
-                    }
-                }
-                if (!this.activeProject) {
-                    if (util.isFileInsideFolder(openEditor.document.uri, projects[0].workspaceFolder.uri.fsPath)) {
-                        await this.setActiveProject(projects[0], options);
-                    }
-                }
-                // If active project is found, return.
-                if (this.activeProject) {
-                    return;
-                }
-            } else {
-                // Set a default active project.
-                await this.setActiveProject(projects[0], options);
-                return;
-            }
+
+    resolveActiveProject(workspaceFolder?: vscode.WorkspaceFolder, openEditor?: vscode.TextEditor): CMakeProject | undefined {
+        const projects = this.getProjectsForWorkspaceFolder(workspaceFolder);
+        if (!projects?.length || !openEditor) {
+            return projects?.[0];
         }
-        await this.setActiveProject(undefined);
+        const file = openEditor.document.uri;
+        const match = util.findProjectForFile(projects, file);
+        // Files outside all source directories should not change the active project.
+        if (match || this.activeProject) {
+            return match ?? this.activeProject;
+        }
+        return util.isFileInsideFolder(file, projects[0].workspaceFolder.uri.fsPath) ? projects[0] : undefined;
+    }
+
+    async updateActiveProject(workspaceFolder?: vscode.WorkspaceFolder, openEditor?: vscode.TextEditor, options?: OptionConfig): Promise<void> {
+        await this.setActiveProject(this.resolveActiveProject(workspaceFolder, openEditor), options);
     }
 
     async setActiveProject(project?: CMakeProject, options?: OptionConfig): Promise<void> {

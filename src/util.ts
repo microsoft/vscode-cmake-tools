@@ -165,6 +165,21 @@ export function heavyNormalizePath(p: string): string {
     return normalizePath(p, { normCase: 'always', normUnicode: 'always' });
 }
 
+// Source directories in a workspace may be nested. The deepest one owns
+// the open file, regardless of the order in cmake.sourceDirectory.
+export function findProjectForFile<T extends { folderPath: string }>(projects: T[], file: vscode.Uri): T | undefined {
+    let match: T | undefined;
+    let longest = -1;
+    for (const project of projects) {
+        const length = platformNormalizePath(project.folderPath).length;
+        if (length > longest && isFileInsideFolder(file, project.folderPath)) {
+            match = project;
+            longest = length;
+        }
+    }
+    return match;
+}
+
 /**
  * Finds the project for the folder given to `cmake.selectActiveFolder`.
  * Folder names are not unique across workspace folders, so the folder path is
