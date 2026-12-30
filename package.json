@@ -51,7 +51,7 @@
     "onCommand:cmake.getLaunchTargetPath",
     "onCommand:cmake.getLaunchTargetDirectory",
     "onCommand:cmake.getLaunchTargetFilename",
-    "onCommand:cmake.getlaunchTargetName",
+    "onCommand:cmake.getLaunchTargetName",
     "onCommand:cmake.buildType",
     "onCommand:cmake.buildDirectory",
     "onCommand:cmake.executableTargets",

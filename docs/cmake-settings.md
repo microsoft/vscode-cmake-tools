@@ -171,11 +171,11 @@ Supported commands for substitution:
 |`cmake.getLaunchTargetPath`|The full path to the target executable, including the filename. The existence of the target is not validated.|
 |`cmake.getLaunchTargetDirectory`|The full path to the target executable's directory. The existence of the directory is not validated.|
 |`cmake.getLaunchTargetFilename`|The name of the target executable file without any path information. The existence of the target is not validated.|
-|`cmake.getLaunchTargetName`|The name to the target. The existence of the target is not validated.|
+|`cmake.getLaunchTargetName`|The executable filename without its directory or final extension. The existence of the target is not validated.|
 |`cmake.launchTargetPath`|The full path to the target executable, including the filename. If `cmake.buildBeforeRun` is true, invoking this substitution will also start a build.|
 |`cmake.launchTargetDirectory`|The full path to the target executable's directory. If `cmake.buildBeforeRun` is true, invoking this substitution will also start a build.|
 |`cmake.launchTargetFilename`|The name of the target executable file without any path information. If `cmake.buildBeforeRun` is true, invoking this substitution will also start a build.|
-|`cmake.launchTargetName`|The name of the target. If `cmake.buildBeforeRun` is true, invoking this substitution will also start a build.|
+|`cmake.launchTargetName`|The executable filename without its directory or final extension. If `cmake.buildBeforeRun` is true, invoking this substitution will also start a build.|
 |`cmake.buildTargetName`|The current target selected for build.|
 |`cmake.buildType`|Same as `${buildType}`. The current CMake build type.|
 |`cmake.buildKit`|Same as `${buildKit}`. The current CMake kit name.|
@@ -186,6 +186,8 @@ Supported commands for substitution:
 |`cmake.activeConfigurePresetName`|The name of the active configure preset.|
 |`cmake.activeBuildPresetName`|The name of the active build preset.|
 |`cmake.activeTestPresetName`|The name of the active test preset.|
+
+For example, if the selected target produces `firmware.debug.elf`, `${command:cmake.getLaunchTargetFilename}` returns `firmware.debug.elf` and `${command:cmake.getLaunchTargetName}` returns `firmware.debug`. To refer to a matching map file next to the executable in `tasks.json`, use `${command:cmake.getLaunchTargetDirectory}/${command:cmake.getLaunchTargetName}.map`.
 
 ### Test debug placeholders
 
