@@ -4,6 +4,8 @@ CMake Tools introduces the concept of _CMake variants_, which are a way to group
 
 The main way to create a variant is via a `cmake-variants.json` or `cmake-variants.yaml` file.
 
+In kits mode, run **CMake: Edit Variants File** to open the existing JSON or YAML file in the active workspace folder or its `.vscode` directory. If neither directory contains a variants file, the command creates `cmake-variants.json` in the workspace folder using the current `cmake.defaultVariants` settings. You can then add a build type without losing the existing choices.
+
 Variants are a different concept than toolchains or toolsets. Those are handled by [CMake kits](kits.md).
 
 By default, if a variants file isn't present, CMake Tools loads five options. Four options are variants that correspond to the default CMake build types: **Release**, **Debug**, **MinSizeRel**, and **RelWithDebInfo**. One **Unspecified** option lets CMake select the build type itself. The options do the following:

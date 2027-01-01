@@ -28,6 +28,7 @@
     "cmake-tools.command.cmake.scanForKits.title": "Scan for Kits",
     "cmake-tools.command.cmake.scanForCompilers.title": "Scan for Compilers",
     "cmake-tools.command.cmake.selectKit.title": "Select a Kit",
+    "cmake-tools.command.cmake.editVariants.title": "Edit Variants File",
     "cmake-tools.command.cmake.setVariant.title": "Select Variant",
     "cmake-tools.command.cmake.setVariantAll.title": "Select Variant for All Projects",
     "cmake-tools.command.cmake.configure.title": "Configure",

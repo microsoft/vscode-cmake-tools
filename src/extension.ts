@@ -1772,6 +1772,10 @@ export class ExtensionManager implements vscode.Disposable {
         return this.runCMakeCommand(cmakeProject => cmakeProject.setDefaultTarget(name), folder, undefined, undefined, sourceDir);
     }
 
+    editVariants(folder?: vscode.WorkspaceFolder) {
+        return this.getProjectFromFolder(folder)?.editVariants();
+    }
+
     setVariant(folder?: vscode.WorkspaceFolder, name?: string) {
         return this.runCMakeCommand(cmakeProject => cmakeProject.setVariant(name), folder);
     }
@@ -2762,6 +2766,7 @@ async function setup(context: vscode.ExtensionContext, progress?: ProgressHandle
         'showBuildCommand',
         'buildAll',
         'buildWithTarget',
+        'editVariants',
         'setVariant',
         'setVariantAll',
         'install',
