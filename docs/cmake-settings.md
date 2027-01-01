@@ -179,6 +179,8 @@ Supported commands for substitution:
 |`cmake.buildTargetName`|The current target selected for build.|
 |`cmake.buildType`|Same as `${buildType}`. The current CMake build type.|
 |`cmake.buildKit`|Same as `${buildKit}`. The current CMake kit name.|
+|`cmake.buildKitCCompiler`|The C compiler specified in the active kit's `compilers.C` field. Unavailable in presets mode or if the field is missing.|
+|`cmake.buildKitCXXCompiler`|The C++ compiler specified in the active kit's `compilers.CXX` field. Unavailable in presets mode or if the field is missing.|
 |`cmake.buildDirectory`|The full path to the directory where CMake cache files are located.|
 |`cmake.tasksBuildCommand`|The CMake command used to build your project based on the currently selected Kit + Variant + Target. Suitable for use within `tasks.json`.|
 |`cmake.activeFolderName`|The name of the active folder (e.g. in a multi-root workspace)|

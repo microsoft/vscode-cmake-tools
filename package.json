@@ -56,6 +56,8 @@
     "onCommand:cmake.buildDirectory",
     "onCommand:cmake.executableTargets",
     "onCommand:cmake.buildKit",
+    "onCommand:cmake.buildKitCCompiler",
+    "onCommand:cmake.buildKitCXXCompiler",
     "onCommand:cmake.tasksBuildCommand",
     "onDebugResolve:cmake",
     "onDebugInitialConfigurations",

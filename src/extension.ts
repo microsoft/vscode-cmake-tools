@@ -2204,6 +2204,16 @@ export class ExtensionManager implements vscode.Disposable {
         return this.queryCMakeProject(cmakeProject => cmakeProject.buildKit(), folder);
     }
 
+    buildKitCCompiler(folder?: vscode.WorkspaceFolder | string) {
+        telemetry.logEvent("substitution", { command: "buildKitCCompiler" });
+        return this.queryCMakeProject(async project => project.useCMakePresets ? null : project.activeKit?.compilers?.C ?? null, folder);
+    }
+
+    buildKitCXXCompiler(folder?: vscode.WorkspaceFolder | string) {
+        telemetry.logEvent("substitution", { command: "buildKitCXXCompiler" });
+        return this.queryCMakeProject(async project => project.useCMakePresets ? null : project.activeKit?.compilers?.CXX ?? null, folder);
+    }
+
     executableTargets(folder?: vscode.WorkspaceFolder | string) {
         telemetry.logEvent("substitution", { command: "executableTargets" });
         return this.queryCMakeProject(async cmakeProject => (await cmakeProject.executableTargets).map(target => target.name), folder);
@@ -2813,6 +2823,8 @@ async function setup(context: vscode.ExtensionContext, progress?: ProgressHandle
         'getLaunchTargetName',
         'buildTargetName',
         'buildKit',
+        'buildKitCCompiler',
+        'buildKitCXXCompiler',
         'buildType',
         'buildDirectory',
         'executableTargets',
