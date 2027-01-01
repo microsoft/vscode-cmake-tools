@@ -3637,6 +3637,11 @@ export class CMakeProject {
         }, () => false);
     }
 
+    async editVariants() {
+        const file = await this.variantManager.getOrCreateVariantsFile();
+        return vscode.window.showTextDocument(vscode.Uri.file(file));
+    }
+
     /**
      * Implementation of `cmake.setVariant`
      */

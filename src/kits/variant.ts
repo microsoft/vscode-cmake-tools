@@ -244,10 +244,7 @@ export class VariantManager implements vscode.Disposable {
         }
     }
 
-    private async _reloadVariantsFile(filepath?: string) {
-        this.customVariantsFileExists = false;
-        const validate = await loadSchema('./schemas/variants-schema.json');
-
+    private async findVariantsFile(filepath?: string): Promise<string | undefined> {
         // Variants file should be one of these four options
         const workspaceFolder: string = this.workspaceFolder.uri.fsPath;
         const candidates = [
@@ -257,22 +254,36 @@ export class VariantManager implements vscode.Disposable {
             path.join(workspaceFolder, '.vscode/cmake-variants.yaml')
         ];
 
-        let foundCandidate = false;
-        if (!filepath || !await fs.exists(filepath) || !candidates.includes(filepath)) {
-            for (const testpath of candidates) {
-                if (await fs.exists(testpath)) {
-                    filepath = testpath;
-                    foundCandidate = true;
-                    break;
-                }
+        if (filepath && candidates.includes(filepath) && await fs.exists(filepath)) {
+            return filepath;
+        }
+        for (const candidate of candidates) {
+            if (await fs.exists(candidate)) {
+                return candidate;
             }
-        } else {
-            foundCandidate = true;
+        }
+        return undefined;
+    }
+
+    async getOrCreateVariantsFile(): Promise<string> {
+        const existing = await this.findVariantsFile();
+        if (existing) {
+            return existing;
         }
 
+        const file = path.join(this.workspaceFolder.uri.fsPath, 'cmake-variants.json');
+        const contents = JSON.stringify(this.loadVariantsFromSettings(), null, 4);
+        await fs.writeFile(file, contents + '\n', { flag: 'wx' });
+        return file;
+    }
+
+    private async _reloadVariantsFile(filepath?: string) {
+        this.customVariantsFileExists = false;
+        const validate = await loadSchema('./schemas/variants-schema.json');
+
+        filepath = await this.findVariantsFile(filepath);
         let new_variants = this.loadVariantsFromSettings();
-        // Check once more that we have a file to read
-        if (foundCandidate && filepath && await fs.exists(filepath)) {
+        if (filepath) {
             this.customVariantsFileExists = true;
             const content = (await fs.readFile(filepath)).toString();
             try {

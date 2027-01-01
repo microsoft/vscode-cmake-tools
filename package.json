@@ -355,6 +355,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "cmake.editVariants",
+        "title": "%cmake-tools.command.cmake.editVariants.title%",
+        "when": "cmake:enableFullFeatureSet && !useCMakePresets",
+        "category": "CMake"
+      },
+      {
         "command": "cmake.setVariant",
         "title": "%cmake-tools.command.cmake.setVariant.title%",
         "when": "cmake:enableFullFeatureSet && !useCMakePresets",
@@ -1402,6 +1408,10 @@
         {
           "command": "cmake.compileFile",
           "when": "cmake:enableFullFeatureSet"
+        },
+        {
+          "command": "cmake.editVariants",
+          "when": "cmake:enableFullFeatureSet && !useCMakePresets"
         },
         {
           "command": "cmake.setVariant",
