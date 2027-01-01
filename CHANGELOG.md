@@ -3,6 +3,7 @@
 ## 1.26
 
 Features:
+- Add **CMake: Add Configure Arguments** to paste multiple arguments into `cmake.configureArgs` at once. [#2235](https://github.com/microsoft/vscode-cmake-tools/issues/2235) [@jam2342](https://github.com/jam2342)
 - Add a `cmakeArgs` option to `cmake` script debug launch configurations for passing arguments such as `-D` definitions to CMake. They are placed before `-P` so CMake applies them in script mode. [#5168](https://github.com/microsoft/vscode-cmake-tools/issues/5168) [@orshih6](https://github.com/orshih6)
 - Add checkbox filters for advanced and internal variables in the CMake Cache Editor, hiding both by default and combining them with text search. [#2676](https://github.com/microsoft/vscode-cmake-tools/issues/2676) [@Trighap52](https://github.com/Trighap52)
 

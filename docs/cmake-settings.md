@@ -108,6 +108,12 @@ Options that support substitution, in the table below, allow variable references
 | `cmake.useCMakePresets` | Controls when to use CMake presets. | `auto` | no |
 | `cmake.useVsDeveloperEnvironment` | Controls when to use Visual Studio Developer Environment for building. | `auto` | no |
 
+## Add configure arguments
+
+Run **CMake: Add Configure Arguments** and paste the arguments without the `cmake` executable. For example, `--debug-output -C "my files/cache.cmake"` appends three entries to the active folder's `cmake.configureArgs` setting. The command uses Windows quoting rules on Windows and POSIX quoting rules on macOS and Linux.
+
+If the folder inherits arguments from user or workspace settings, the command asks before copying them into the folder. Later changes to the inherited list won't affect that folder.
+
 ## Variable substitution
 
 Some settings support the replacement of special values in their string value by using a `${variable}` syntax.

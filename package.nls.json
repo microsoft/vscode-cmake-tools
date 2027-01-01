@@ -43,6 +43,7 @@
     "cmake-tools.command.cmake.install.title": "Install",
     "cmake-tools.command.cmake.installAll.title": "Install All Projects",
     "cmake-tools.command.cmake.buildWithTarget.title": "Build Target",
+    "cmake-tools.command.cmake.addConfigureArgs.title": "Add Configure Arguments",
     "cmake-tools.command.cmake.setDefaultTarget.title": "Set Build Target",
     "cmake-tools.command.cmake.cleanConfigure.title": "Delete Cache and Reconfigure",
     "cmake-tools.command.cmake.cleanConfigureWithDebugger.title": "Delete Cache and Reconfigure with CMake Debugger",
