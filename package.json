@@ -503,6 +503,12 @@
         "category": "CMake"
       },
       {
+        "command": "cmake.addConfigureArgs",
+        "title": "%cmake-tools.command.cmake.addConfigureArgs.title%",
+        "when": "cmake:enableFullFeatureSet",
+        "category": "CMake"
+      },
+      {
         "command": "cmake.setDefaultTarget",
         "title": "%cmake-tools.command.cmake.setDefaultTarget.title%",
         "when": "cmake:enableFullFeatureSet",
@@ -1410,6 +1416,10 @@
         {
           "command": "cmake.setVariantAll",
           "when": "cmake:multiProject && cmake:enableFullFeatureSet && !useCMakePresets"
+        },
+        {
+          "command": "cmake.addConfigureArgs",
+          "when": "cmake:enableFullFeatureSet"
         },
         {
           "command": "cmake.setDefaultTarget",

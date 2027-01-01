@@ -46,6 +46,7 @@ import { DirectoryContext } from '@cmt/workspace';
 import { ProjectStatus } from '@cmt/ui/projectStatus';
 import { PinnedCommands } from '@cmt/ui/pinnedCommands';
 import { TestCodeLensProvider } from './ui/testCodeLensProvider';
+import { splitCommandLine } from '@cmt/shlex';
 import { StatusBar } from '@cmt/status';
 import { DebugAdapterNamedPipeServerDescriptorFactory } from '@cmt/debug/cmakeDebugger/debugAdapterNamedPipeServerDescriptorFactory';
 import { getCMakeExecutableInformation } from '@cmt/cmakeExecutable';
@@ -2527,6 +2528,37 @@ export class ExtensionManager implements vscode.Disposable {
         return presetSelected ? configurePreset?.name ?? '' : '';
     }
 
+    async addConfigureArgs(): Promise<void> {
+        const folder = this.activeCMakeWorkspaceFolder();
+        if (!folder) {
+            return;
+        }
+
+        const input = await vscode.window.showInputBox({
+            prompt: localize('add.configure.args', 'Append arguments to cmake.configureArgs for {0}', folder.name),
+            placeHolder: '--debug-output -C "my files/cache.cmake"'
+        });
+        if (!input?.trim()) {
+            return;
+        }
+
+        const config = vscode.workspace.getConfiguration('cmake', folder.uri);
+        const current = config.get<string[]>('configureArgs', []);
+        const settings = config.inspect<string[]>('configureArgs');
+        const local = vscode.workspace.workspaceFile ? settings?.workspaceFolderValue : settings?.workspaceValue;
+        if (current.length && local === undefined) {
+            const copy = localize('copy.and.append', 'Copy and Append');
+            const choice = await vscode.window.showWarningMessage(
+                localize('copy.configure.args', 'This will copy inherited configure arguments into the settings for {0}.', folder.name),
+                { modal: true }, copy);
+            if (choice !== copy) {
+                return;
+            }
+        }
+
+        await config.update('configureArgs', [...current, ...splitCommandLine(input)], vscode.ConfigurationTarget.WorkspaceFolder);
+    }
+
     viewConfigureSettings(): void {
         void vscode.commands.executeCommand('workbench.action.openSettings', '@id:cmake.configureArgs, @id:cmake.configureEnvironment, @id:cmake.environment');
     }
@@ -2739,6 +2771,7 @@ async function setup(context: vscode.ExtensionContext, progress?: ProgressHandle
         'addPackagePreset',
         'addWorkflowPreset',
         'selectConfigurePreset',
+        'addConfigureArgs',
         'viewConfigureSettings',
         'selectBuildPreset',
         'viewBuildSettings',
